@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.audio.bgm
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 
 import com.android.purebilibili.core.ui.AppContentColors
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.android.purebilibili.core.ui.common.AppSelectionContainer as SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,12 +27,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage as AsyncImage
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.ui.*
 import com.android.purebilibili.core.ui.components.*
@@ -63,7 +66,6 @@ internal fun BgmDetailScreen(
     val comments by commentViewModel.commentState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var composer by rememberSaveable(musicId) { mutableStateOf(false) }
-    var submittedSessionId by remember(musicId) { mutableStateOf<Long?>(null) }
     var emotePackages by remember { mutableStateOf<List<EmotePackage>>(emptyList()) }
     LaunchedEffect(composer) {
         if (composer && emotePackages.isEmpty()) emotePackages = com.android.purebilibili.data.repository.CommentRepository.getEmotePackages().getOrDefault(emptyList())
@@ -76,10 +78,9 @@ internal fun BgmDetailScreen(
         }
     }
     LaunchedEffect(viewModel) { viewModel.messages.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() } }
-    LaunchedEffect(comments.isSending, comments.sendError, comments.composerDrafts.completedSessionId) {
-        if (submittedSessionId != null && !comments.isSending) {
-            submittedSessionId = null
-            comments.sendError?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    LaunchedEffect(commentViewModel, context) {
+        commentViewModel.sendErrorEvents.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
     LaunchedEffect(comments.composerDrafts.sessionId, comments.composerDrafts.completedSessionId) {
@@ -94,25 +95,39 @@ internal fun BgmDetailScreen(
         commentViewModel.beginCommentDraft()
         composer = true
     }
-    BgmDetailContent(
-        state = state, comments = comments, showVideos = showVideos,
-        onBack = onBack, onRetry = {
-            if (!state.updatingWish) { commentViewModel.clearForVideoChange(); viewModel.refresh() }
-        }, onVideosClick = onVideosClick,
-        onVideoClick = onVideoClick, onUserClick = onUserClick, onWish = viewModel::toggleWish,
-        onShare = {
-            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, "${state.detail?.musicTitle.orEmpty()} https://music.bilibili.com/h5/music-detail?music_id=${android.net.Uri.encode(musicId)}")
-            }, "分享音乐"))
-        },
-        onCompose = { compose() }, onReply = { compose(it) },
-        onSort = commentViewModel::setSortMode, onLoadMore = commentViewModel::loadComments,
-        onCommentClick = { root, target -> info?.let { onCommentClick(it.oid, root, target, resolveBgmCommentType(it)) } },
-        onCommentLike = commentViewModel::likeComment, onCommentHate = commentViewModel::hateComment,
-        onCommentDelete = commentViewModel::deleteComment, onCommentReport = commentViewModel::reportComment,
-        onLinkClick = onLinkClick, modifier = modifier,
+    CommentFraudFeedbackHost(
+        commentViewModel = commentViewModel,
+        onDeleteShadowBanned = commentViewModel::deleteCommentForFraudResult,
     )
+    CompositionLocalProvider(
+        com.android.purebilibili.feature.share.LocalReplyShareContext provides
+            com.android.purebilibili.feature.share.bgmReplyShareContext(
+                musicId = musicId,
+                title = state.detail?.musicTitle.orEmpty(),
+                cover = state.detail?.mvCover.orEmpty(),
+            ),
+    ) {
+        BgmDetailContent(
+            state = state, comments = comments, showVideos = showVideos,
+            onBack = onBack, onRetry = {
+                if (!state.updatingWish) { commentViewModel.clearForVideoChange(); viewModel.refresh() }
+            }, onVideosClick = onVideosClick,
+            onVideoClick = onVideoClick, onUserClick = onUserClick, onWish = viewModel::toggleWish,
+            onShare = {
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${state.detail?.musicTitle.orEmpty()} https://music.bilibili.com/h5/music-detail?music_id=${android.net.Uri.encode(musicId)}")
+                }, "分享音乐"))
+            },
+            onCompose = { compose() }, onReply = { compose(it) },
+            onSort = commentViewModel::setSortMode, onLoadMore = commentViewModel::loadComments,
+            onCommentClick = { root, target -> info?.let { onCommentClick(it.oid, root, target, resolveBgmCommentType(it)) } },
+            onCommentLike = commentViewModel::likeComment, onCommentHate = commentViewModel::hateComment,
+            onCommentDelete = commentViewModel::deleteComment,
+            menuCallbacks = commentViewModel.replyMenuCallbacks(),
+            onLinkClick = onLinkClick, modifier = modifier,
+        )
+    }
     val composerSessionId = comments.composerDrafts.sessionId
     val composerReplyRpid = comments.replyTarget?.rpid
     val composerDraft = comments.composerDrafts.drafts[commentComposerDraftKey(composerReplyRpid)]
@@ -134,7 +149,6 @@ internal fun BgmDetailScreen(
                 latest.composerDrafts.completedSessionId != composerSessionId &&
                 latest.replyTarget?.rpid == composerReplyRpid && !latest.isSending
             ) {
-                submittedSessionId = composerSessionId
                 commentViewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, images, sync)
                 commentViewModel.sendComment(text, images, sync)
             }
@@ -172,7 +186,7 @@ private fun BgmDetailContent(
     onCommentLike: (Long) -> Unit,
     onCommentHate: (Long) -> Unit,
     onCommentDelete: (Long) -> Unit,
-    onCommentReport: (Long, Int, String) -> Unit,
+    menuCallbacks: ReplyMenuCallbacks,
     onLinkClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -233,14 +247,24 @@ private fun BgmDetailContent(
                 val commentList: @Composable (Modifier, Boolean) -> Unit = { listModifier, includeDetails ->
                     LazyColumn(modifier = listModifier, state = listState, contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (includeDetails) {
-                            item("music-info") { BgmInfoCard(detail, onVideosClick, onVideoClick, onUserClick, Modifier.fillMaxWidth().padding(12.dp)) }
-                            item("heat-chart") { BgmHeatChart(detail.hotSongHeat?.songHeat.orEmpty(), Modifier.fillMaxWidth().padding(16.dp)) }
+                            item(key = "music-info", contentType = "music_info") { BgmInfoCard(detail, onVideosClick, onVideoClick, onUserClick, Modifier.fillMaxWidth().padding(12.dp)) }
+                            item(key = "heat-chart", contentType = "heat_chart") { BgmHeatChart(detail.hotSongHeat?.songHeat.orEmpty(), Modifier.fillMaxWidth().padding(16.dp)) }
                         }
                         if (commentsEnabled) {
-                            item("comment-sort") { CommentSortHeader(comments.replyCount, comments.sortMode, onSort) }
-                            items(comments.replies, key = { "reply-${it.rpid}" }) { reply ->
+                            item(key = "comment-sort", contentType = "comment_sort") { CommentSortHeader(comments.replyCount, comments.sortMode, onSort) }
+                            items(comments.replies, key = { "reply-${it.rpid}" }, contentType = { "reply_item" }) { reply ->
+                                val menuBindings = resolveReplyMenuBindings(
+                                    item = reply,
+                                    currentMid = comments.currentMid,
+                                    upMid = comments.upMid,
+                                    pinnedReplyIds = comments.pinnedReplyIds,
+                                    callbacks = menuCallbacks,
+                                )
                                 ReplyItemView(
                                     item = reply, onClick = { onCommentClick(reply.rpid, 0) },
+                                    upMid = comments.upMid,
+                                    showUpFlag = comments.showUpFlag,
+                                    isPinned = menuBindings.isPinned,
                                     onSubClick = { root, target -> onCommentClick(root.rpid, target) },
                                     onAvatarClick = { it.toLongOrNull()?.let(onUserClick) },
                                     isLiked = reply.rpid in comments.likedComments,
@@ -248,17 +272,20 @@ private fun BgmDetailContent(
                                     onLikeClick = { onCommentLike(reply.rpid) }, onHateClick = { onCommentHate(reply.rpid) },
                                     onReplyClick = { onReply(reply) }, onUrlClick = onLinkClick,
                                     onImagePreview = { images, index, _, _ -> previewImages = images; previewIndex = index },
-                                    onDeleteClick = if (comments.currentMid > 0 && reply.mid == comments.currentMid) ({ onCommentDelete(reply.rpid) }) else null,
-                                    onReportClick = { reason -> onCommentReport(reply.rpid, reason, "") },
+                                    onDeleteClick = if (comments.currentMid > 0L && resolveReplyMemberMid(reply) == comments.currentMid) ({ onCommentDelete(reply.rpid) }) else null,
+                                    onReportClick = menuBindings.onReportClick,
+                                    onCheckFraudClick = menuBindings.onCheckFraudClick,
+                                    canToggleTop = menuBindings.canToggleTop,
+                                    onToggleTopClick = menuBindings.onToggleTopClick,
                                 )
                             }
-                            item("comment-status") {
+                            item(key = "comment-status", contentType = "comment_status") {
                                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     when {
                                         comments.isRepliesLoading -> AppCircularProgressIndicator()
                                         comments.repliesError != null -> { AppText(comments.repliesError); AppTextButton(onClick = onLoadMore) { AppText("重试") } }
                                         comments.replies.isEmpty() -> {
-                                            EmptyState(message = "还没有评论，来聊聊这首音乐吧", enableEasterEgg = false)
+                                            EmptyState(message = "还没有评论，来聊聊这首音乐吧")
                                             AppTextButton(onClick = onCompose, modifier = Modifier.heightIn(min = 48.dp)) { AppText("写评论") }
                                         }
                                         !comments.isRepliesEnd -> AppTextButton(onClick = onLoadMore) { AppText("加载更多") }
@@ -300,7 +327,16 @@ private fun BgmInfoCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 AppSurface(onClick = { cover = true }, modifier = Modifier.size(80.dp), shape = RoundedCornerShape(12.dp)) {
-                    AsyncImage(FormatUtils.fixImageUrl(detail.mvCover), "音乐封面", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    val sizedCover = remember(detail.mvCover) {
+                        FormatUtils.buildSizedImageUrl(detail.mvCover, width = 240, height = 240)
+                    }
+                    AsyncImage(
+                        model = sizedCover,
+                        contentDescription = "音乐封面",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        colorFilter = rememberContentImageDimFilter(),
+                    )
                 }
                 Column(Modifier.weight(1f)) {
                     AppTextButton(onClick = {
@@ -316,7 +352,18 @@ private fun BgmInfoCard(
                     }
                     detail.artistsList.forEach { artist ->
                         AppTextButton(onClick = { if (artist.mid > 0) onUserClick(artist.mid) else copy(artist.name) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.heightIn(min = 48.dp)) {
-                            if (artist.face.isNotBlank()) AsyncImage(FormatUtils.fixImageUrl(artist.face), null, modifier = Modifier.size(24.dp))
+                            if (artist.face.isNotBlank()) {
+                                val sizedFace = remember(artist.face) {
+                                    FormatUtils.buildSizedImageUrl(artist.face, width = 96, height = 96)
+                                }
+                                AsyncImage(
+                                    model = sizedFace,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(24.dp).clip(CircleShape),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
                             AppText("${artist.identity}：${artist.name}", style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -357,7 +404,11 @@ private fun BgmInfoCard(
 private fun BgmVideos(detail: BgmDetailData, videos: List<BgmRecommendVideo>, onVideoClick: (String, Long, String) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier) {
         AppText("${detail.musicTitle} · 共${videos.size}条视频", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(16.dp))
-        if (videos.isEmpty()) AppText("暂无使用这首音乐的视频", modifier = Modifier.padding(24.dp))
+        if (videos.isEmpty()) AppEmptyState(
+            title = "暂无使用这首音乐的视频",
+            presentation = AppContentStatePresentation.INLINE,
+            modifier = Modifier.fillMaxWidth(),
+        )
         else BoxWithConstraints(modifier = Modifier.weight(1f)) {
             val density = androidx.compose.ui.platform.LocalDensity.current
             val columns = with(density) {

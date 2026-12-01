@@ -5,9 +5,10 @@ import com.android.purebilibili.core.ui.AppContentColors
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +25,9 @@ import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import com.android.purebilibili.core.ui.adaptive.onSecondaryClick
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -36,11 +39,15 @@ import com.android.purebilibili.core.ui.components.appGlassMenuSource
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.AppTypographyTokens
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.resolveGlobalWallpaperProtectiveColor
+import com.android.purebilibili.feature.home.components.cards.LocalWallpaperPalette
+import com.android.purebilibili.feature.home.components.cards.wallpaperCardBlurSample
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.LocalAnimatedVisibilityScope
 import com.android.purebilibili.core.ui.LocalSharedTransitionScope
@@ -52,7 +59,7 @@ internal data class LiveRoomCardUiModel(
     val title: String,
     val coverUrl: String,
     val hostName: String,
-    val viewerCount: Int,
+    val viewerCount: Int?,
     val areaName: String,
     val viewerText: String = "",
     val feedback: List<com.android.purebilibili.data.model.response.LiveFeedbackGroup> = emptyList(),
@@ -74,12 +81,20 @@ internal fun LiveRoomCard(
     val metrics = visualSpec.homeMetrics
     val sharedTransitionScope = LocalSharedTransitionScope.current
     val animatedVisibilityScope = LocalAnimatedVisibilityScope.current
-    val palette = rememberLiveChromePalette()
+    val cardColor = AppSurfaceTokens.cardContainer()
+    val wallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
+    val wallpaperSample = LocalWallpaperPalette.current?.blurredViewport.takeIf { wallpaperVisible }
+    val infoBackground = if (wallpaperVisible) {
+        val plate = resolveGlobalWallpaperProtectiveColor(cardColor, lightAlpha = 0.68f, darkAlpha = 0.75f)
+        if (wallpaperSample != null) {
+            Modifier.wallpaperCardBlurSample(wallpaperSample, wallpaperCoordinates = null).background(plate)
+        } else Modifier.background(plate)
+    } else Modifier
     val containerTransition = rememberLiveCardContainerTransition(
         roomId = model.roomId,
         title = model.title,
         hostName = model.hostName,
-        color = AppSurfaceTokens.cardContainer(),
+        color = cardColor,
         cornerRadius = metrics.cardRadiusDp.dp,
         onClick = onClick,
         enabled = enableSharedCoverTransition,
@@ -89,8 +104,8 @@ internal fun LiveRoomCard(
         modifier = modifier
             .fillMaxWidth()
             .then(containerTransition.modifier)
-            .liveSecondaryClick(onLongPress)
-            .combinedClickable(
+            .onSecondaryClick(onLongPress?.let { callback -> { _: Offset -> callback() } })
+            .appCombinedClickable(
                 onClick = containerTransition.onClick,
                 onLongClick = onLongPress,
                 role = Role.Button
@@ -98,38 +113,35 @@ internal fun LiveRoomCard(
     ) {
     AppSurface(
         shape = RoundedCornerShape(metrics.cardRadiusDp.dp),
-        color = AppSurfaceTokens.cardContainer(),
+        color = if (wallpaperVisible) Color.Transparent else cardColor,
         border = null,
         tonalElevation = AppSpacingTokens.None,
         shadowElevation = AppSpacingTokens.None,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(metrics.coverAspectRatio)
-                    .then(
-                        if (
-                            enableSharedCoverTransition &&
-                            !containerTransition.enabled &&
-                            sharedTransitionScope != null &&
-                            animatedVisibilityScope != null
-                        ) {
-                            with(sharedTransitionScope) {
-                                Modifier.sharedElement(
-                                    sharedContentState = rememberSharedContentState(
-                                        key = liveCoverSharedElementKey(model.roomId),
-                                    ),
-                                    animatedVisibilityScope = animatedVisibilityScope,
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
+            LiveRoomCover(
+                modifier = Modifier.fillMaxWidth(),
+                sharedElementModifier = if (
+                    enableSharedCoverTransition &&
+                    !containerTransition.enabled &&
+                    sharedTransitionScope != null &&
+                    animatedVisibilityScope != null
+                ) {
+                    with(sharedTransitionScope) {
+                        Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(
+                                key = liveCoverSharedElementKey(model.roomId),
+                            ),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
+                    dimInDarkTheme = true,
                     model = model.coverUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -155,29 +167,34 @@ internal fun LiveRoomCard(
                     AppText(
                         text = if (searchResult) model.hostName else model.areaName.ifBlank { "直播间" },
                         color = LiveStatusPalette.MediaContent.copy(alpha = 0.92f),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(AppSpacingTokens.Small))
-                    AppText(
-                        text = model.viewerText.ifBlank { "${formatLiveViewerCount(model.viewerCount)}人看过" },
-                        color = LiveStatusPalette.MediaContent,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontFeatureSettings = AppTypographyTokens.TabularNumerals
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 110.dp),
-                    )
+                    val viewerLabel = model.viewerText.ifBlank {
+                        model.viewerCount?.let { "${formatLiveViewerCount(it)}人看过" }.orEmpty()
+                    }
+                    if (viewerLabel.isNotEmpty()) {
+                        Spacer(Modifier.width(AppSpacingTokens.Small))
+                        AppText(
+                            text = viewerLabel,
+                            color = LiveStatusPalette.MediaContent,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = AppTypographyTokens.TabularNumerals
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp),
+                        )
+                    }
                 }
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = ((if (searchResult) 60 else visualSpec.roomCardDetailsMinHeightDp) * LocalDensity.current.fontScale).dp)
+                    .then(infoBackground)
                     .padding(start = 5.dp, top = 8.dp, end = 5.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -220,4 +237,16 @@ internal fun LiveRoomCard(
         }
     }
     }
+}
+
+@Composable
+internal fun LiveRoomCover(
+    modifier: Modifier = Modifier,
+    sharedElementModifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier.aspectRatio(LIVE_ROOM_COVER_ASPECT_RATIO).then(sharedElementModifier),
+        content = content,
+    )
 }

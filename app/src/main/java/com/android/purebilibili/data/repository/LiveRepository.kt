@@ -9,6 +9,8 @@ import com.android.purebilibili.data.model.response.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -94,6 +96,13 @@ data class LiveAreaRoomsPage(
     val hasMore: Boolean,
     val totalCount: Int = 0
 )
+
+internal const val LIVE_SEARCH_PAGE_SIZE = 30
+
+enum class LiveSearchType(val apiValue: String) {
+    ROOM("room"),
+    USER("user"),
+}
 
 data class LiveHeartbeatSession(
     val roomId: Long,
@@ -498,20 +507,47 @@ private fun JsonObject.array(name: String): JsonArray? {
     return this[name] as? JsonArray
 }
 
+internal const val AREA_INDEX_TTL_MS = 60_000L
+
+internal fun createLiveAreaIndexCache(
+    scope: kotlinx.coroutines.CoroutineScope = AppScope.ioScope,
+    nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+): OnDemandRequestCache<Unit, Result<List<LiveAreaParent>>> = OnDemandRequestCache(
+    maxEntries = 1,
+    maxAgeMs = AREA_INDEX_TTL_MS,
+    scope = scope,
+    nowMs = nowMs,
+    canCache = { it.isSuccess },
+)
+
 /**
  * 直播相关数据仓库
  * 从 VideoRepository 拆分出来，专注于直播功能
  */
 object LiveRepository {
     private val api = NetworkModule.api
+    private const val ROOM_INIT_TTL_MS = 30_000L
+    private val roomInitCache = OnDemandRequestCache<Long, LiveRoomInitData?>(
+        maxEntries = 32,
+        maxAgeMs = ROOM_INIT_TTL_MS,
+        canCache = { it != null },
+    )
 
-    private suspend fun resolveRealRoomId(roomId: Long): Long {
-        return try {
-            val resp = api.getLiveRoomInit(roomId)
-            resp.data?.roomId?.takeIf { it > 0L } ?: roomId
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            roomId
+    internal suspend fun resolveRealRoomId(roomId: Long): Long =
+        if (roomId <= 0L) roomId else getRoomInitData(roomId)?.roomId?.takeIf { it > 0L } ?: roomId
+
+    internal suspend fun getRoomInitData(roomId: Long): LiveRoomInitData? {
+        if (roomId <= 0L) return null
+        return roomInitCache.getOrLoad(roomId) {
+            try {
+                val resp = api.getLiveRoomInit(roomId)
+                resp.takeIf { it.code == 0 }?.data
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("LiveRepo", "Room identity request failed: ${e.message}")
+                null
+            }
         }
     }
 
@@ -565,29 +601,29 @@ object LiveRepository {
     suspend fun getLiveFeedHome(
         page: Int = 1,
         moduleSelect: Boolean = false,
+        onRoomsReady: suspend (LiveFeedHomeSnapshot) -> Unit = {},
     ): Result<LiveFeedHomeSnapshot> = withContext(Dispatchers.IO) {
         try {
             val resp = api.getLiveFeedIndex(buildLiveAppFeedParams(page = page, moduleSelect = moduleSelect))
             val data = resp.data
             if (resp.code != 0 || data == null) {
                 return@withContext if (page == 1) {
-                    fallbackLiveFeedHome()
+                    fallbackLiveFeedHome(onRoomsReady)
                 } else {
                     Result.failure(Exception(resp.message.ifBlank { "直播 feed 加载失败" }))
                 }
             }
             val snapshot = parseLiveFeedHomeSnapshot(data)
             val loggedIn = TokenManager.midCache?.let { it > 0 } == true || !TokenManager.sessDataCache.isNullOrBlank()
-            val resolved = if (page == 1 && loggedIn && needsLiveFollowSupplement(snapshot)) {
-                getAllFollowedLive().fold(
-                    onSuccess = { supplementLiveFollowSnapshot(snapshot, it.items, it.totalCount) },
-                    onFailure = { snapshot.copy(followError = it.message ?: "关注直播加载失败") },
-                )
-            } else snapshot
-            Result.success(resolved)
+            Result.success(completeLiveFeedHome(
+                snapshot = snapshot,
+                supplementFollow = page == 1 && loggedIn,
+                onRoomsReady = onRoomsReady,
+                loadFollowedRooms = { getAllFollowedLive() }
+            ))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            if (page == 1) fallbackLiveFeedHome() else Result.failure(e)
+            if (page == 1) fallbackLiveFeedHome(onRoomsReady) else Result.failure(e)
         }
     }
 
@@ -685,6 +721,67 @@ object LiveRepository {
         return AppSignUtils.signForAndroidApi(params)
     }
 
+    private fun signedLiveBrowseParams(vararg fields: Pair<String, String>): Map<String, String> {
+        val params = linkedMapOf(
+            "actionKey" to "appkey",
+            "build" to "8430300",
+            "version" to "8.43.0",
+            "channel" to "master",
+            "c_locale" to "zh_CN",
+            "s_locale" to "zh_CN",
+            "device" to "android",
+            "mobi_app" to "android",
+            "platform" to "android",
+            "disable_rcmd" to "0",
+            "ts" to AppSignUtils.getTimestamp().toString(),
+            "statistics" to """{"appId":1,"platform":3,"version":"8.43.0","abtest":""}""",
+        )
+        params.putAll(fields)
+        TokenManager.accessTokenCache?.takeIf(String::isNotBlank)?.let { params["access_key"] = it }
+        return AppSignUtils.signForAndroidHdLogin(params)
+    }
+
+    suspend fun searchLive(
+        keyword: String,
+        page: Int,
+        type: LiveSearchType,
+    ): Result<LiveAppSearchData> = withContext(Dispatchers.IO) {
+        try {
+            val params = signedLiveBrowseParams(
+                "page" to page.toString(),
+                "pagesize" to LIVE_SEARCH_PAGE_SIZE.toString(),
+                "keyword" to keyword,
+                "type" to type.apiValue,
+            )
+            val response = api.searchLiveApp(params)
+            if (response.code == 0) Result.success(response.data ?: LiveAppSearchData())
+            else Result.failure(IllegalStateException(response.message.ifBlank { "直播搜索失败" }))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun getLiveAreaNavigation(parentAreaId: Int): Result<List<LiveAreaNavigationTab>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val response = api.getLiveAreaNavigation(
+                    signedLiveBrowseParams(
+                        "parent_id" to parentAreaId.toString(),
+                        "need_entrance" to "1",
+                        "source_id" to "2",
+                    ),
+                )
+                if (response.code == 0) Result.success(response.data.orEmpty())
+                else Result.failure(IllegalStateException(response.message.ifBlank { "加载分区失败" }))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+
     suspend fun submitLiveFeedFeedback(
         roomId: Long,
         reason: com.android.purebilibili.data.model.response.LiveFeedbackReason,
@@ -711,18 +808,9 @@ object LiveRepository {
         }
     }
 
-    private fun buildLiveFavoriteTagParams(tags: List<LiveFavoriteTagEntry>? = null): Map<String, String> {
-        val params = buildLiveAppFeedParams(1, false).toMutableMap()
-        params.remove("sign")
-        params.remove("page")
-        params.remove("relation_page")
-        if (tags != null) params["tags"] = tags.joinToString(",") { it.areaId.toString() }
-        return AppSignUtils.signForAndroidApi(params)
-    }
-
     suspend fun getLiveFavoriteTags(): Result<List<LiveFavoriteTagEntry>> = withContext(Dispatchers.IO) {
         try {
-            val root = JSONObject(api.getLiveFavoriteTagsRaw(buildLiveFavoriteTagParams()).use { it.string() })
+            val root = JSONObject(api.getLiveFavoriteTagsRaw(signedLiveBrowseParams()).use { it.string() })
             if (root.optInt("code", -1) != 0) return@withContext Result.failure(Exception(root.optString("message", "获取常用标签失败")))
             val tags = root.optJSONObject("data")?.optJSONArray("tags")
             Result.success(buildList {
@@ -742,7 +830,8 @@ object LiveRepository {
 
     suspend fun setLiveFavoriteTags(tags: List<LiveFavoriteTagEntry>): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val root = JSONObject(api.setLiveFavoriteTagsRaw(buildLiveFavoriteTagParams(tags)).use { it.string() })
+            val tagIds = tags.joinToString(",") { it.areaId.toString() }
+            val root = JSONObject(api.setLiveFavoriteTagsRaw(signedLiveBrowseParams("tags" to tagIds)).use { it.string() })
             if (root.optInt("code", -1) == 0) Result.success(Unit)
             else Result.failure(Exception(root.optString("message", "保存常用标签失败")))
         } catch (e: CancellationException) {
@@ -794,8 +883,11 @@ object LiveRepository {
         return AppSignUtils.signForAndroidApi(params)
     }
 
-    private suspend fun fallbackLiveFeedHome(): Result<LiveFeedHomeSnapshot> {
+    private suspend fun fallbackLiveFeedHome(
+        onRoomsReady: suspend (LiveFeedHomeSnapshot) -> Unit,
+    ): Result<LiveFeedHomeSnapshot> {
         val recommend = getRecommendedLiveRooms().getOrElse { emptyList() }
+        onRoomsReady(LiveFeedHomeSnapshot(rooms = recommend, hasMore = recommend.size >= 20))
         val followedPage = getAllFollowedLive().getOrNull()
         val follow = followedPage?.items.orEmpty()
         val areas = getLiveAreaIndex().getOrElse { emptyList() }
@@ -821,40 +913,10 @@ object LiveRepository {
 
     // 分区索引复用：并发调用共享同一个 in-flight 请求（去重），成功结果缓存短 TTL，
     // 失败不入缓存——下次调用会重新请求，避免把一次失败固化成长期空数据。
-    private val areaIndexMutex = kotlinx.coroutines.sync.Mutex()
-    private var areaIndexCache: List<LiveAreaParent>? = null
-    private var areaIndexCachedAt = 0L
-    private var areaIndexInFlight: kotlinx.coroutines.Deferred<Result<List<LiveAreaParent>>>? = null
+    private val areaIndexRequests = createLiveAreaIndexCache()
 
-    private const val AREA_INDEX_TTL_MS = 60_000L
-
-    suspend fun getLiveAreaIndex(): Result<List<LiveAreaParent>> {
-        // 先在锁内决定：命中缓存 / 复用 in-flight / 新建共享请求。
-        val start = areaIndexMutex.withLock {
-            val now = android.os.SystemClock.elapsedRealtime()
-            areaIndexCache?.takeIf { now - areaIndexCachedAt < AREA_INDEX_TTL_MS }?.let {
-                return Result.success(it)
-            }
-            val inFlight = areaIndexInFlight
-            if (inFlight != null) {
-                inFlight
-            } else {
-                val created = AppScope.ioScope.async { fetchLiveAreaIndex() }
-                areaIndexInFlight = created
-                created
-            }
-        }
-        val result = start.await()
-        areaIndexMutex.withLock {
-            // 无论成功失败都清 in-flight；只有成功才写缓存（失败不入缓存）。
-            if (areaIndexInFlight === start) areaIndexInFlight = null
-            result.getOrNull()?.let { areas ->
-                areaIndexCache = areas
-                areaIndexCachedAt = android.os.SystemClock.elapsedRealtime()
-            }
-        }
-        return result
-    }
+    suspend fun getLiveAreaIndex(): Result<List<LiveAreaParent>> =
+        areaIndexRequests.getOrLoad(Unit) { fetchLiveAreaIndex() }
 
     private suspend fun fetchLiveAreaIndex(): Result<List<LiveAreaParent>> = withContext(Dispatchers.IO) {
         try {
@@ -963,20 +1025,45 @@ object LiveRepository {
      */
     suspend fun getFollowedLive(page: Int = 1): Result<List<LiveRoom>> = getFollowedLivePage(page).map { it.items }
 
-    /** 首页关注条聚合各页，不把接口首批数据当作完整关注列表。 */
-    private suspend fun getAllFollowedLive(): Result<LivePagedResult<LiveRoom>> {
+    /** 聚合关注直播间各页，不把接口首批数据当作完整关注列表；已知总页数时剩余页并发拉取。 */
+    suspend fun getAllFollowedLive(): Result<LivePagedResult<LiveRoom>> {
         val rooms = linkedMapOf<Long, LiveRoom>()
-        var page = 1
         var total: Int? = null
+        fun merge(data: LivePagedResult<LiveRoom>) {
+            data.items.forEach { rooms[it.roomid] = it }
+            total = data.totalCount ?: total
+        }
+        val first = getFollowedLivePage(1).getOrElse { return Result.failure(it) }
+        merge(first)
+        if (!first.hasMore) {
+            return Result.success(LivePagedResult(rooms.values.toList(), false, 2, total))
+        }
+        if (first.totalPages >= 2) {
+            // 总页数已知：剩余页一次并发拉完，避免逐页串行拖慢关注条与整轮刷新。
+            var failed: Throwable? = null
+            val pageResults = coroutineScope {
+                (2..first.totalPages).map { page ->
+                    async { getFollowedLivePage(page) }
+                }.awaitAll()
+            }
+            pageResults.forEach { result ->
+                result.onSuccess(::merge).onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (failed == null) failed = error
+                }
+            }
+            if (rooms.isEmpty() && failed != null) return Result.failure(failed!!)
+            return Result.success(LivePagedResult(rooms.values.toList(), failed != null, first.totalPages + 1, total))
+        }
+        // 总页数未知：退回逐页串行，直到接口不再有下一页。
+        var page = 2
         while (true) {
-            val result = getFollowedLivePage(page)
-            val data = result.getOrElse {
+            val data = getFollowedLivePage(page).getOrElse {
                 if (rooms.isEmpty()) return Result.failure(it)
                 return Result.success(LivePagedResult(rooms.values.toList(), true, page, total))
             }
             val before = rooms.size
-            data.items.forEach { rooms[it.roomid] = it }
-            total = data.totalCount ?: total
+            merge(data)
             if (!data.hasMore || (data.items.isNotEmpty() && rooms.size == before)) {
                 return Result.success(LivePagedResult(rooms.values.toList(), false, page + 1, total))
             }
@@ -999,10 +1086,11 @@ object LiveRepository {
 
             val liveRooms = followedRooms.map { it.toLiveRoom() }
             val pageInfo = resp.data?.pageinfo
+            val totalPages = data.totalPage.takeIf { it > 0 } ?: pageInfo?.total_page ?: 0
             val hasMore = hasMoreFollowedLivePages(
                 page = page,
                 returnedRoomCount = rooms.size,
-                totalPages = data.totalPage.takeIf { it > 0 } ?: pageInfo?.total_page ?: 0,
+                totalPages = totalPages,
             )
 
             Result.success(
@@ -1010,7 +1098,8 @@ object LiveRepository {
                     items = liveRooms.distinctBy { it.roomid },
                     hasMore = hasMore,
                     nextPage = page + 1,
-                    totalCount = data.livingNum?.takeIf { it >= 0 }?.coerceAtLeast(liveRooms.size)
+                    totalCount = data.livingNum?.takeIf { it >= 0 }?.coerceAtLeast(liveRooms.size),
+                    totalPages = totalPages,
                 )
             )
         } catch (e: Exception) {
@@ -1020,9 +1109,9 @@ object LiveRepository {
         }
     }
 
-    suspend fun getRoomH5Info(roomId: Long): Result<LiveRoomH5Snapshot> = withContext(Dispatchers.IO) {
+    suspend fun getRoomH5Info(roomId: Long, roomIdResolved: Boolean = false): Result<LiveRoomH5Snapshot> = withContext(Dispatchers.IO) {
         try {
-            val realRoomId = resolveRealRoomId(roomId)
+            val realRoomId = if (roomIdResolved) roomId else resolveRealRoomId(roomId)
             val json = JSONObject(api.getLiveRoomH5Info(realRoomId).string())
             if (json.optInt("code", -1) != 0) {
                 return@withContext Result.failure(Exception(json.optString("message", "获取直播间 H5 信息失败")))
@@ -1068,9 +1157,9 @@ object LiveRepository {
         }
     }
 
-    suspend fun getLiveDanmakuPermission(roomId: Long): Result<LiveDanmakuPermission> = withContext(Dispatchers.IO) {
+    suspend fun getLiveDanmakuPermission(roomId: Long, roomIdResolved: Boolean = false): Result<LiveDanmakuPermission> = withContext(Dispatchers.IO) {
         try {
-            val realRoomId = resolveRealRoomId(roomId)
+            val realRoomId = if (roomIdResolved) roomId else resolveRealRoomId(roomId)
             Result.success(parseLiveDanmakuPermission(api.getLiveDanmakuConfig(realRoomId).string()))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -1151,9 +1240,9 @@ object LiveRepository {
         }
     }
 
-    suspend fun getLiveRedPocketInfo(roomId: Long): Result<LiveRedPocketInfo?> = withContext(Dispatchers.IO) {
+    suspend fun getLiveRedPocketInfo(roomId: Long, roomIdResolved: Boolean = false): Result<LiveRedPocketInfo?> = withContext(Dispatchers.IO) {
         try {
-            val realRoomId = resolveRealRoomId(roomId)
+            val realRoomId = if (roomIdResolved) roomId else resolveRealRoomId(roomId)
             Result.success(parseLiveRedPocketInfo(api.getLiveLotteryInfo(realRoomId).string()))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -1161,9 +1250,9 @@ object LiveRepository {
         }
     }
 
-    suspend fun getLiveVoteSnapshot(roomId: Long): Result<LiveVoteSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun getLiveVoteSnapshot(roomId: Long, roomIdResolved: Boolean = false): Result<LiveVoteSnapshot> = withContext(Dispatchers.IO) {
         try {
-            val realRoomId = resolveRealRoomId(roomId)
+            val realRoomId = if (roomIdResolved) roomId else resolveRealRoomId(roomId)
             Result.success(
                 LiveVoteSnapshot(
                     current = parseLiveVotePanel(api.getLiveVotePanel(realRoomId).string()),
@@ -1230,6 +1319,108 @@ object LiveRepository {
             Result.failure(e)
         }
     }
+
+    internal suspend fun getLiveRoomMedal(userId: Long, anchorId: Long): Result<LiveRoomMedalStatus> =
+        requestLiveMedalData { api.getLiveRoomMedal(userId, anchorId) }.map { data ->
+            LiveRoomMedalStatus(
+                hasRoomMedal = data["up_medal"]?.let { it != kotlinx.serialization.json.JsonNull } == true,
+                displayed = data.obj("curr_show")?.let(::parseLiveRoomMedal),
+                roomMedalId = data.obj("lookup_v2")?.long("id")?.takeIf { it > 0L },
+                wearingMedalId = data.obj("curr_weared_v2")?.long("id")?.takeIf { it > 0L },
+            )
+        }
+
+    internal suspend fun getLiveMedalPanel(page: Int): Result<LiveRoomMedalPage> =
+        requestLiveMedalData { api.getLiveMedalPanel(page) }.map { data ->
+            val entries = data.array("special_list").orEmpty() + data.array("list").orEmpty()
+            LiveRoomMedalPage(
+                items = entries.mapNotNull { entry ->
+                    val item = entry as? JsonObject ?: return@mapNotNull null
+                    val info = item.obj("uinfo_medal") ?: return@mapNotNull null
+                    val id = info.long("id").takeIf { it > 0L } ?: return@mapNotNull null
+                    val badge = parseLiveRoomMedal(info) ?: return@mapNotNull null
+                    val progress = item.obj("medal")
+                    LiveRoomMedalEntry(
+                        id = id,
+                        anchorId = info.long("ruid"),
+                        anchorName = item.obj("anchor_info")?.string("nick_name").orEmpty(),
+                        medal = badge,
+                        wearing = progress?.int("wearing_status") == 1,
+                        intimacy = progress?.string("intimacy")?.toIntOrNull(),
+                        nextIntimacy = progress?.string("next_intimacy")?.toIntOrNull(),
+                        todayFeed = progress?.string("today_feed")?.toIntOrNull(),
+                        dailyLimit = progress?.string("day_limit")?.toIntOrNull(),
+                    )
+                }.distinctBy { it.id },
+                hasMore = (data.obj("page_info")?.get("has_more") as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull == "true",
+                total = data.string("total_number").toIntOrNull(),
+            )
+        }
+
+    private suspend fun requestLiveMedalData(
+        request: suspend () -> okhttp3.ResponseBody,
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        try {
+            val response = request().use { liveRepositoryJson.parseToJsonElement(it.string()).jsonObject }
+            if (response.int("code", -1) == 0) {
+                Result.success(response.obj("data") ?: JsonObject(emptyMap()))
+            } else {
+                Result.failure(IllegalStateException(response.string("message").ifBlank { "读取粉丝勋章失败" }))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    internal suspend fun updateLiveMedalWearing(medalId: Long?): Result<Unit> = withContext(Dispatchers.IO) {
+        val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(IllegalStateException("请先登录"))
+        val fields = mapOf("csrf" to csrf, "csrf_token" to csrf, "target_id" to "0", "room_id" to "0")
+        try {
+            val response = if (medalId == null) api.takeOffLiveMedal(fields)
+                else api.wearLiveMedal(fields + ("medal_id" to medalId.toString()))
+            if (response.code == 0) Result.success(Unit)
+            else Result.failure(IllegalStateException(response.message.ifBlank { "更新粉丝勋章失败" }))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    internal suspend fun getLiveMedalVisibility(): Result<LiveMedalVisibility> =
+        requestLiveMedalData { api.getLiveMedalVisibility() }.mapCatching { data ->
+            val configs = data.obj("configs")
+            fun hidden(option: LiveMedalVisibilityOption): Boolean {
+                val entry = checkNotNull(configs?.obj(option.apiKey)) { "直播勋章展示设置不可用" }
+                return entry.int("status") == 1
+            }
+            LiveMedalVisibility(
+                hideSpaceMedal = hidden(LiveMedalVisibilityOption.HIDE_SPACE_MEDAL),
+                showWearingOnly = hidden(LiveMedalVisibilityOption.SHOW_WEARING_ONLY),
+            )
+        }
+
+    internal suspend fun setLiveMedalVisibility(option: LiveMedalVisibilityOption, enabled: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(IllegalStateException("请先登录"))
+            try {
+                val response = api.updateLiveMedalVisibility(
+                    mapOf(
+                        "key" to option.apiKey, "status" to if (enabled) "1" else "0",
+                        "csrf" to csrf, "csrf_token" to csrf,
+                    ),
+                )
+                if (response.code == 0) Result.success(Unit)
+                else Result.failure(IllegalStateException(response.message.ifBlank { "更新勋章展示设置失败" }))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
 
     suspend fun setLiveSilentRule(
         type: String,
@@ -1420,7 +1611,8 @@ object LiveRepository {
         onlyAudio: Boolean = false
     ): Result<LivePlayUrlData> = withContext(Dispatchers.IO) {
         try {
-            val realRoomId = resolveRealRoomId(roomId)
+            // 取流接口接受短号，并在响应中返回真实房间身份。
+            val realRoomId = roomId
             com.android.purebilibili.core.util.Logger.d("LiveRepo", "🔴 Fetching live URL with quality for roomId=$roomId(real=$realRoomId), qn=$qn, onlyAudio=$onlyAudio")
 
             com.android.purebilibili.core.util.Logger.d("LiveRepo", "🔴 Using xlive API as primary stream source...")
@@ -1432,35 +1624,32 @@ object LiveRepository {
 
             if (resp.code == 0 && resp.data != null && hasPlayableLiveUrl(requireNotNull(resp.data))) {
                 val checkedRespData = requireNotNull(resp.data)
-                val xliveQualities = checkedRespData.playurl_info?.playurl?.gQnDesc.orEmpty()
-                if (onlyAudio || xliveQualities.isNotEmpty() || !checkedRespData.quality_description.isNullOrEmpty()) {
-                    return@withContext Result.success(checkedRespData)
-                }
-                val legacyResp = try {
-                    api.getLivePlayUrlLegacy(cid = realRoomId, qn = qn)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.w("LiveRepo", "Legacy API failed: ${e.message}")
-                    null
-                }
-                val mergedData = if (legacyResp?.code == 0 && legacyResp.data != null) {
-                    val checkedLegacyRespData = requireNotNull(legacyResp.data)
-                    checkedRespData.copy(
-                        quality_description = checkedLegacyRespData.quality_description,
-                        current_quality = checkedLegacyRespData.current_quality.takeIf { it > 0 } ?: checkedRespData.current_quality
-                    )
+                // 正常取流响应自带身份；旧 durl 响应缺少身份时仅解析一次。
+                // 画质名称从已有目录补齐，不为描述信息阻塞可播放地址。
+                if (checkedRespData.roomId > 0L) {
+                    Result.success(checkedRespData)
                 } else {
-                    checkedRespData
+                    val roomInit = getRoomInitData(roomId)
+                    Result.success(checkedRespData.copy(
+                        roomId = roomInit?.roomId?.takeIf { it > 0L } ?: roomId,
+                        uid = checkedRespData.uid.takeIf { it > 0L } ?: roomInit?.uid ?: 0L,
+                        liveStatus = checkedRespData.liveStatus ?: roomInit?.liveStatus,
+                        liveTime = checkedRespData.liveTime.takeIf { it > 0L } ?: roomInit?.liveTime ?: 0L,
+                        isPortrait = checkedRespData.isPortrait ?: roomInit?.isPortrait
+                    ))
                 }
-                com.android.purebilibili.core.util.Logger.d("LiveRepo", " Merged data: qualityList=${mergedData.quality_description?.map { it.desc }}")
-                Result.success(mergedData)
             } else {
                 if (onlyAudio) {
                     return@withContext Result.failure(Exception(resp.message.ifBlank { "无法获取直播音频地址" }))
                 }
+                // 旧接口按真实房间号取流；仅主接口无地址时解析一次，并补回身份字段。
+                val roomInit = getRoomInitData(roomId)
+                val legacyRoomId = roomInit?.roomId?.takeIf { it > 0L } ?: roomId
+                if (roomInit != null && roomInit.liveStatus != 1) {
+                    return@withContext Result.failure(Exception("当前直播间未开播"))
+                }
                 val legacyResp = try {
-                    api.getLivePlayUrlLegacy(cid = realRoomId, qn = qn)
+                    api.getLivePlayUrlLegacy(cid = legacyRoomId, qn = qn)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1474,7 +1663,13 @@ object LiveRepository {
                 ) {
                     val checkedLegacyRespData = requireNotNull(legacyResp.data)
                     com.android.purebilibili.core.util.Logger.w("LiveRepo", "🔴 xlive API unavailable, falling back to legacy durl response")
-                    Result.success(checkedLegacyRespData)
+                    Result.success(checkedLegacyRespData.copy(
+                        roomId = legacyRoomId,
+                        uid = roomInit?.uid ?: 0L,
+                        liveStatus = roomInit?.liveStatus,
+                        liveTime = roomInit?.liveTime ?: 0L,
+                        isPortrait = roomInit?.isPortrait
+                    ))
                 } else {
                     val reason = resp.message.ifBlank { "接口未返回可播放地址" }
                     Result.failure(Exception("获取直播流失败: $reason"))

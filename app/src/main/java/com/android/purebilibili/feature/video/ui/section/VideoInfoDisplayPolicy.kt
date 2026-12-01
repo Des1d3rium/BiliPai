@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.video.ui.section
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.AiSummaryData
 import com.android.purebilibili.data.model.response.ViewInfo
+import com.android.purebilibili.data.model.response.VideoStaff
 import java.util.Locale
 import java.util.TimeZone
 
@@ -99,6 +100,13 @@ internal fun resolveVideoDetailBadges(info: ViewInfo): List<String> {
 
 internal fun shouldShowCreatorTeamSection(info: ViewInfo): Boolean {
     return info.staff.isNotEmpty()
+}
+
+internal fun resolveCreatorTeamMembers(info: ViewInfo): List<VideoStaff> {
+    if (info.staff.isEmpty()) return emptyList()
+    val owner = info.staff.firstOrNull { it.mid == info.owner.mid }
+        ?: VideoStaff(mid = info.owner.mid, name = info.owner.name, face = info.owner.face, title = "UP主")
+    return listOf(owner) + info.staff.filter { it.mid != info.owner.mid }
 }
 
 /** 恰饭徽标超过该字数时改为标题上方独立一行，避免挤压标题。 */
@@ -199,20 +207,24 @@ internal fun resolveDynamicPublishTimeRowText(
  * 视频荣誉徽标文案(入站必刷/每周必看/全站排行榜/热门)。
  * 优先使用接口下发的 honor_name;缺省时按 type 拼 B 站官方文案。
  */
+private val HONOR_NUMBER_SPACING_REGEX = Regex("第\\s*(\\d+)\\s*([期名])")
+
 internal fun resolveVideoHonorChipText(
     type: Int,
     honorName: String,
     descContent: String?,
     weeklyRecommendNum: Int
 ): String? {
-    honorName.takeIf { it.isNotBlank() }?.let { return it }
+    honorName.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+        return HONOR_NUMBER_SPACING_REGEX.replace(raw, "第$1$2")
+    }
     return when (type) {
         1 -> "入站必刷收录"
         2 -> weeklyRecommendNum.takeIf { it > 0 }
-            ?.let { "第$it 期每周必看" }
+            ?.let { "第${it}期每周必看" }
             ?: "每周必看"
         3 -> descContent?.toIntOrNull()
-            ?.let { "全站排行榜最高第$it 名" }
+            ?.let { "全站排行榜最高第${it}名" }
             ?: "全站排行榜上榜作品"
         4 -> "热门"
         else -> null

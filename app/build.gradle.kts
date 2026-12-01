@@ -11,6 +11,8 @@ plugins {
     id("com.android.bilipai.compose-detached-owner-guard")
     // 弹窗退出后可能仍收到锚点布局回调，不再更新已移除的窗口。
     id("com.android.bilipai.compose-popup-window-guard")
+    // 剪贴板权限拒绝时，输入框的无障碍粘贴可用性查询返回不可用。
+    id("com.android.bilipai.compose-clipboard-read-guard")
     // Foundation 拖拽兼容补丁：在进入拖拽状态前过滤不受支持的输入类型。
     id("com.android.bilipai.compose-drag-start-guard")
     // 导航分发器被父级级联释放后，容忍子页面重复清理及延后的启用状态更新。
@@ -29,6 +31,7 @@ baselineProfile {
     automaticGenerationDuringBuild = false
     saveInSrc = true
     mergeIntoMain = true
+    dexLayoutOptimization = true
 }
 
 abstract class PrepareKspGeneratedDirTask : org.gradle.api.DefaultTask() {
@@ -132,7 +135,7 @@ android {
     }
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
 
@@ -142,8 +145,8 @@ android {
         targetSdk = 37
         // 版本名按发行计划确定；versionCode 每次发布单调 +1
         // 规范：docs/wiki/VERSIONING.md · 更新日志：CHANGELOG.md
-        versionCode = 551
-        versionName = "0.7.8"
+        versionCode = 631
+        versionName = "0.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -252,7 +255,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-        aidl = true
         // AGP 9 defaults this off; buildTypes use resValue("string", "app_name", ...)
         resValues = true
     }
@@ -316,6 +318,13 @@ android {
     }
 }
 
+// 本地 Release 让 Lint 分析先完成，再开始 R8 压缩，避免两个任务同时占用 Gradle 堆。
+if (providers.environmentVariable("CI").orNull != "true") {
+    tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
+        mustRunAfter("lintVitalAnalyzeRelease")
+    }
+}
+
 // AGP 中间产物改用 BiliPai-<version> 基名（避免 app-release.apk）；
 // 交付物再由 export 写成最终 `BiliPai-<version>[.dev].apk`。
 val biliApkVersionName: String = android.defaultConfig.versionName ?: "0"
@@ -323,6 +332,11 @@ base {
     archivesName.set("BiliPai-$biliApkVersionName")
 }
 androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // 缩小正式 APK 下载体积，原生库由系统在安装时解压。
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+
     onVariants(selector().all()) { variant ->
         val variantName = variant.name.lowercase()
         if (variantName == "release" || variantName == "dev") {
@@ -416,6 +430,9 @@ composeCompiler {
 }
 
 dependencies {
+    // System callback declarations are compile-time types, never APK implementations.
+    compileOnly(project(":system-animation-stubs"))
+    implementation("gsai.sdk:sharedview-kit:1.0.0.5")
     lintChecks(project(":ci-lint"))
     implementation(project(":brand-motion"))
     val material3Version = "1.5.0-alpha29"
@@ -453,18 +470,19 @@ dependencies {
     implementation("androidx.compose.runtime:runtime-tracing")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3:$material3Version")
-    implementation("androidx.compose.material3:material3-window-size-class:$material3Version") // [新增] 窗口大小类
     implementation("androidx.compose.material3.adaptive:adaptive:$material3AdaptiveVersion")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:$material3AdaptiveVersion")
+    implementation("androidx.compose.material3.adaptive:adaptive-navigation3:$material3AdaptiveVersion")
+    implementation("androidx.navigation3:navigation3-ui:1.2.1")
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
     implementation(libs.miuix.blur)
-    implementation(libs.miuix.shader)
+    implementation(libs.miuix.material)
     implementation(libs.miuix.squircle)
     implementation(libs.miuix.icons)
     implementation(project(":miuix-navigation"))
     // 图标扩展库 (全屏、设置图标等)
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(project(":material-icons"))
     implementation("androidx.compose.animation:animation")
     // Compose UI 1.12 requires AndroidClipboard for native text selection/paste.
     // rc14's wrapper only implements Clipboard and crashes in RSS/video note editors (#744).
@@ -485,6 +503,7 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-cache-control:3.6.3")
     implementation("io.coil-kt.coil3:coil-gif:3.6.3")  // 🔥 GIF 动图支持
+    implementation("com.caverock:androidsvg-aar:1.4")
     
     // --- 3.1 Palette (颜色提取 - 动态取色) ---
     implementation("androidx.palette:palette-ktx:1.0.0")
@@ -508,9 +527,6 @@ dependencies {
     // --- 3.5 Compose Cupertino (iOS 风格 UI 组件) ---
     // 提供 iOS 风格的 Switch、Button、Picker、Dialog 等组件
     implementation("io.github.alexzhirkevich:cupertino:0.1.0-alpha04")
-    implementation("io.github.alexzhirkevich:cupertino-adaptive:0.1.0-alpha04")
-    // 🍎 800+ iOS SF Symbols 风格图标
-    implementation("io.github.alexzhirkevich:cupertino-icons-extended:0.1.0-alpha04")
     
     // --- 3.6 Miuix Navigation ---
     // Miuix stack renderer and predictive-back driver.
@@ -531,6 +547,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-cast:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
     implementation(project(":dolby-ffmpeg-decoder"))
 
     // --- 5. Danmaku (弹幕引擎) ---
@@ -552,6 +571,8 @@ dependencies {
     // --- 8. Utils (工具类) ---
     // 二维码生成
     implementation("com.google.zxing:core:3.5.4")
+    // 端侧暂停画面文字识别（GMS 按需下发中文/拉丁模型，零主包模型体积）
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.2")
     // BiliPai 设备间二维码传输扫码
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
@@ -565,6 +586,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:$lifecycleVersion")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:$lifecycleVersion")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-navigation3:$lifecycleVersion")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:$lifecycleVersion")
     implementation("androidx.lifecycle:lifecycle-process:$lifecycleVersion")  // 🔋 ProcessLifecycleOwner 后台检测
     implementation("androidx.metrics:metrics-performance:1.0.0")
@@ -575,6 +597,8 @@ dependencies {
     // --- 8.2 Google Cast (CAF) ---
     implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
     implementation("androidx.mediarouter:mediarouter:1.8.1")
+    // --- 8.2.1 Wear OS 腕上伴生遥控通信 ---
+    implementation("com.google.android.gms:play-services-wearable:20.0.1")
 
     // --- 8.3 DLNA Local Proxy (投屏) ---
     // NanoHTTPD (Lightweight local proxy server)
@@ -587,10 +611,11 @@ dependencies {
     // --- 10. ProfileInstaller (启动优化) ---
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     
-    // --- 11. Firebase (崩溃追踪和分析) ---
+    // --- 11. Firebase (崩溃追踪、分析与可选 FCM 自建推送通道) ---
     implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
     implementation("com.google.firebase:firebase-crashlytics")
     implementation("com.google.firebase:firebase-analytics")
+    implementation("com.google.firebase:firebase-messaging")
 
     // --- 11. Debug (调试工具) ---
     debugImplementation("androidx.compose.ui:ui-test-manifest")
@@ -618,7 +643,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
     // AGP 9 使用内建 Kotlin 2.4；JUnit Platform 下必须使用同版本的 JUnit 5
     // 适配层，否则 kotlin.test.Test 不会落到 JVM 测试注解。
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:2.4.0")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:${libs.versions.kotlin.get()}")
     // MockK for Kotlin mocking
     testImplementation("io.mockk:mockk:1.13.9")
     // Coroutines testing

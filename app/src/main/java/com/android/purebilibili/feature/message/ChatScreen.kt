@@ -1,6 +1,7 @@
 // 聊天详情页面
 package com.android.purebilibili.feature.message
 
+import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
 import com.android.purebilibili.core.ui.AppContentColors
 import android.os.Build
 
@@ -14,7 +15,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -77,7 +79,22 @@ import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.FeedTitleHierarchy
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
-import com.android.purebilibili.core.ui.resolveAppPlayIcon
+import com.android.purebilibili.R
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import com.android.purebilibili.core.util.CardPositionManager
+import com.android.purebilibili.core.ui.transition.LocalVideoCardSharedElementSourceRoute
+import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
+import com.android.purebilibili.core.ui.transition.VideoCardSourceChromeSnapshot
+import com.android.purebilibili.core.ui.transition.VideoCardSourceCoverPresentation
+import com.android.purebilibili.core.ui.transition.rememberNativeVideoCardSnapshotController
+import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
+import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
+import com.android.purebilibili.core.ui.transition.withMeasuredCoverDecodeSize
+import kotlin.math.roundToInt
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.feedContentTypography
@@ -96,6 +113,7 @@ import com.android.purebilibili.data.model.response.EmoteInfo
 import com.android.purebilibili.data.model.response.PrivateMessageItem
 import com.android.purebilibili.data.repository.MessageSessionControlInfo
 import com.android.purebilibili.feature.home.HomeWallpaperBackdrop
+import com.android.purebilibili.feature.home.LocalRootOwnsMovingWallpaper
 import com.android.purebilibili.feature.home.resolveHomeWallpaperBackdropAppearance
 import com.android.purebilibili.feature.home.resolveHomeWallpaperUri
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoCardFrame
@@ -163,6 +181,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onNavigateToVideo: (String) -> Unit,
     onOpenBilibiliLink: (String) -> Unit = {},
+    showCloseButton: Boolean = false,
     viewModel: ChatViewModel = viewModel(factory = ChatViewModel.Factory(talkerId, sessionType))
 ) {
     val accountIdentity by com.android.purebilibili.core.store.TokenManager.accountIdentity.collectAsStateWithLifecycle()
@@ -189,7 +208,9 @@ fun ChatScreen(
     var followLatest by rememberSaveable(talkerId, sessionType, accountIdentity) { mutableStateOf(true) }
     var handledScrollVersion by remember(viewModel, accountIdentity) { mutableStateOf(uiState.scrollToLatestVersion) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(viewModel, lifecycleOwner, accountIdentity, showSettings) {
+    val chatWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
+    LaunchedEffect(viewModel, lifecycleOwner, accountIdentity, showSettings, chatWorkActive) {
+        if (!chatWorkActive) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (showSettings) return@repeatOnLifecycle
             while (isActive) {
@@ -272,18 +293,18 @@ fun ChatScreen(
         null
     }
 
-    val chatWallpaperBackdrop = if (chatThemeConfig.liquidGlassEnabled) {
-        rememberLayerBackdrop()
+    val chatWallpaperBackdropSource = if (chatThemeConfig.liquidGlassEnabled) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
     } else {
         null
     }
-    val chatContentBackdrop = if (chatThemeConfig.liquidGlassEnabled) {
-        rememberLayerBackdrop()
+    val chatContentBackdropSource = if (chatThemeConfig.liquidGlassEnabled) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
     } else {
         null
     }
-    val chatInputBackdrop = if (chatWallpaperBackdrop != null && chatContentBackdrop != null) {
-        rememberCombinedBackdrop(chatWallpaperBackdrop, chatContentBackdrop)
+    val chatInputBackdrop = if (chatWallpaperBackdropSource != null && chatContentBackdropSource != null) {
+        rememberCombinedBackdrop(chatWallpaperBackdropSource.backdrop, chatContentBackdropSource.backdrop)
     } else {
         null
     }
@@ -292,7 +313,7 @@ fun ChatScreen(
     val emoteBottomAvoidance = if (showEmotes) emotePanelHeight else 0.dp
 
     ChatWallpaperHost(
-        wallpaperBackdrop = chatWallpaperBackdrop,
+        wallpaperBackdropSource = chatWallpaperBackdropSource,
     ) { wallpaperContent ->
     AppScaffold(
         containerColor = Color.Transparent,
@@ -308,7 +329,14 @@ fun ChatScreen(
                 navigationIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIconButton(onClick = onBack) {
-                            AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                            if (showCloseButton) {
+                                AppIcon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.message_close_conversation),
+                                )
+                            } else {
+                                AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                            }
                         }
                         if (sessionType == 1) {
                             val face = uiState.userInfo?.face?.takeIf { it.isNotBlank() } ?: userFace
@@ -388,7 +416,7 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(chatContentBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
+                        .then(chatContentBackdropSource?.modifier ?: Modifier)
                 ) {
                     when {
                         uiState.isLoading -> {
@@ -423,6 +451,9 @@ fun ChatScreen(
                             )
                         }
                         else -> {
+                            val reversedMessages = remember(uiState.messages) {
+                                uiState.messages.asReversed()
+                            }
                             LazyColumn(
                                 state = listState,
                                 reverseLayout = true,
@@ -449,7 +480,7 @@ fun ChatScreen(
                                     }
                                 }
                                 items(
-                                    items = uiState.messages.asReversed(),
+                                    items = reversedMessages,
                                     key = ::chatMessageKey,
                                 ) { message ->
                                     MessageBubble(
@@ -514,19 +545,24 @@ fun ChatScreen(
                         }
                     }
 
-                    // 发送错误提示
-                    (uiState.sendError ?: uiState.notice)?.let { error ->
+                    // 发送/举报/会话控制反馈提示
+                    val feedbackEvent = uiState.sendNotice ?: uiState.sessionControlError
+                    feedbackEvent?.let { event ->
+                        LaunchedEffect(event.id, viewModel) {
+                            delay(3_000L)
+                            viewModel.consumeChatFeedback(event.id)
+                        }
                         AppSnackbar(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(16.dp),
                             action = {
-                                AppTextButton(onClick = { viewModel.clearSendError() }) {
+                                AppTextButton(onClick = { viewModel.consumeChatFeedback(event.id) }) {
                                     AppText("知道了")
                                 }
                             }
                         ) {
-                            AppText(error)
+                            AppText(event.message)
                         }
                     }
                 }
@@ -606,10 +642,11 @@ fun ChatScreen(
  */
 @Composable
 private fun ChatWallpaperHost(
-    wallpaperBackdrop: LayerBackdrop?,
+    wallpaperBackdropSource: com.android.purebilibili.core.ui.blur.ChromeBackdropSource?,
     content: @Composable (@Composable () -> Unit) -> Unit,
 ) {
     val wallpaperAllowed = LocalGlobalWallpaperBackdropVisible.current
+    val rootOwnsMovingWallpaper = wallpaperAllowed && LocalRootOwnsMovingWallpaper.current
     val context = LocalContext.current
     val configuredHomeWallpaperUri = com.android.purebilibili.core.ui.wallpaper.LocalHomeWallpaperSelection.current.uri
     val splashWallpaperUri by SettingsManager.getSplashWallpaperUri(context)
@@ -645,25 +682,28 @@ private fun ChatWallpaperHost(
     }
     val wallpaperVisible = wallpaperAppearance.visible && wallpaperUri.isNotBlank()
 
-    // Keep an opaque retained-navigation root. Its wallpaper is drawn inside the
-    // scaffold body so the external chrome source includes message content as well.
-    Box(modifier = Modifier.fillMaxSize().background(baseColor)) {
+    // 静态底图仍进入聊天顶栏采样。动态壁纸留在导航根层，聊天仅绘制保护色。
+    Box(modifier = Modifier.fillMaxSize().background(if (rootOwnsMovingWallpaper) Color.Transparent else baseColor)) {
         CompositionLocalProvider(
-            LocalGlobalWallpaperBackdropVisible provides wallpaperVisible,
+            LocalGlobalWallpaperBackdropVisible provides (wallpaperVisible || rootOwnsMovingWallpaper),
             LocalWallpaperPalette provides wallpaperPalette,
         ) {
             content {
                 Box(
                     Modifier.fillMaxSize()
-                        .then(wallpaperBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
+                        .then(wallpaperBackdropSource?.modifier ?: Modifier)
                 ) {
-                    HomeWallpaperBackdrop(
-                        wallpaperUri = wallpaperUri,
-                        appearance = wallpaperAppearance,
-                        baseColor = baseColor,
-                        isDataSaverActive = isDataSaverActive,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (rootOwnsMovingWallpaper) {
+                        Box(Modifier.fillMaxSize().background(baseColor.copy(alpha = if (isLightBackground) 0.16f else 0.22f)))
+                    } else {
+                        HomeWallpaperBackdrop(
+                            wallpaperUri = wallpaperUri,
+                            appearance = wallpaperAppearance,
+                            baseColor = baseColor,
+                            isDataSaverActive = isDataSaverActive,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -797,35 +837,37 @@ fun ChatInputBar(
                 AppContentColors.secondaryText()
             }
             if (liquidChromeActive) {
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    readOnly = isBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 40.dp, max = 112.dp)
-                        .focusRequester(inputFocus)
-                        .onFocusChanged { if (it.isFocused) onInputFocus() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    maxLines = 4,
-                    keyboardOptions = keyboardOptions,
-                    keyboardActions = keyboardActions,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = fieldTextColor),
-                    cursorBrush = SolidColor(AppContentColors.accent()),
-                    decorationBox = { innerTextField ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (text.text.isEmpty()) {
-                                AppText(
-                                    "发个消息聊聊呗~",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = placeholderColor,
-                                    maxLines = 1,
-                                )
+                com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        readOnly = isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp, max = 112.dp)
+                            .focusRequester(inputFocus)
+                            .onFocusChanged { if (it.isFocused) onInputFocus() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        maxLines = 4,
+                        keyboardOptions = keyboardOptions,
+                        keyboardActions = keyboardActions,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = fieldTextColor),
+                        cursorBrush = SolidColor(AppContentColors.accent()),
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (text.text.isEmpty()) {
+                                    AppText(
+                                        "发个消息聊聊呗~",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = placeholderColor,
+                                        maxLines = 1,
+                                    )
+                                }
+                                innerTextField()
                             }
-                            innerTextField()
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             } else {
                 com.android.purebilibili.core.ui.components.AppCompactInputField(
                     value = text,
@@ -974,18 +1016,14 @@ fun MessageBubble(
         if (isLargeVideoMessage && parsedCard != null) {
             MessageLargeVideoCard(
                 preview = parsedCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .combinedClickable(
-                        onClick = {
-                            when {
-                                parsedCard.bvid.isNotBlank() -> onVideoClick?.invoke(parsedCard.bvid)
-                                parsedCard.targetUrl.isNotBlank() -> onLinkClick?.invoke(parsedCard.targetUrl)
-                            }
-                        },
-                        onLongClick = if (message.msg_status != 1) onLongPress else null,
-                    )
-                    .messageSecondaryClick { if (message.msg_status != 1) onLongPress?.invoke() },
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    when {
+                        parsedCard.bvid.isNotBlank() -> onVideoClick?.invoke(parsedCard.bvid)
+                        parsedCard.targetUrl.isNotBlank() -> onLinkClick?.invoke(parsedCard.targetUrl)
+                    }
+                },
+                onLongPress = onLongPress,
             )
         } else if (!shouldUseLargeVideoLinkCard) {
             // 消息气泡
@@ -998,7 +1036,7 @@ fun MessageBubble(
                         .widthIn(max = resolveMessageBubbleMaxWidth(maxWidth))
                         .then(
                             if (message.msg_status != 1 && onLongPress != null) {
-                                Modifier.combinedClickable(
+                                Modifier.appCombinedClickable(
                                     onClick = {},
                                     onLongClick = onLongPress
                                 ).messageSecondaryClick { onLongPress() }
@@ -1050,7 +1088,7 @@ fun MessageBubble(
                                         .widthIn(max = 200.dp)
                                         .heightIn(max = 300.dp)
                                         .clip(AppShapes.container(ContainerLevel.Chip))
-                                        .combinedClickable(onClick = { onImageClick?.invoke(imageUrl) }, onLongClick = onLongPress)
+                                        .appCombinedClickable(onClick = { onImageClick?.invoke(imageUrl) }, onLongClick = onLongPress)
                                         .messageSecondaryClick { onLongPress?.invoke() },
                                     contentScale = ContentScale.Fit
                                 )
@@ -1072,7 +1110,7 @@ fun MessageBubble(
                                     modifier = Modifier
                                         .size(100.dp)
                                         .clip(AppShapes.container(ContainerLevel.Chip))
-                                        .combinedClickable(onClick = { onImageClick?.invoke(emoteUrl) }, onLongClick = onLongPress)
+                                        .appCombinedClickable(onClick = { onImageClick?.invoke(emoteUrl) }, onLongClick = onLongPress)
                                         .messageSecondaryClick { onLongPress?.invoke() },
                                     contentScale = ContentScale.Fit
                                 )
@@ -1167,7 +1205,9 @@ fun MessageBubble(
 @Composable
 private fun MessageLargeVideoCard(
     preview: MessageCardPreview,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongPress: (() -> Unit)? = null,
 ) {
     val cardShape = AppShapes.container(ContainerLevel.ProminentCard)
     val cardCorner = AppShapes.containerCornerDp(ContainerLevel.ProminentCard)
@@ -1177,18 +1217,69 @@ private fun MessageLargeVideoCard(
         defaultOnSurfaceVariant = AppContentColors.secondaryText(),
     )
 
+    val sourceRoute = LocalVideoCardSharedElementSourceRoute.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val cardCoordinates = remember(preview.bvid) { object { var value: LayoutCoordinates? = null } }
+    val coverCoordinates = remember(preview.bvid) { object { var value: LayoutCoordinates? = null } }
+    val infoCoordinates = remember(preview.bvid) { object { var value: LayoutCoordinates? = null } }
+    val nativeSnapshot = rememberNativeVideoCardSnapshotController(
+        key = preview.bvid,
+        enabled = preview.bvid.isNotBlank(),
+    )
+    val openVideo = openVideo@{
+        if (!CardPositionManager.isVideoNavigationDebounceActive()) {
+            val coordinates = cardCoordinates.value?.takeIf { it.isAttached }
+            if (preview.bvid.isBlank() || coordinates == null) {
+                onClick()
+                return@openVideo
+            }
+            val coverBounds = coverCoordinates.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot()
+            CardPositionManager.recordVideoCardPosition(
+                bvid = preview.bvid,
+                sourceRoute = sourceRoute,
+                bounds = coordinates.videoCardSourceBoundsInRoot(),
+                screenWidth = with(density) { configuration.screenWidthDp.dp.toPx() },
+                screenHeight = with(density) { configuration.screenHeightDp.dp.toPx() },
+                density = density.density,
+                sourceCornerDp = cardCorner.value.roundToInt(),
+                coverBounds = coverBounds,
+                infoBounds = infoCoordinates.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot(),
+                sourceLayout = VideoCardSourceLayout.STACKED,
+                sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
+                    title = preview.title,
+                    ownerName = preview.subtitle,
+                    durationText = preview.duration.takeIf { it > 0 }?.let(::formatDuration).orEmpty(),
+                    coverUrl = preview.cover,
+                    coverCacheKey = preview.cover,
+                    coverPresentation = VideoCardSourceCoverPresentation(
+                        showDurationOnCover = preview.duration > 0,
+                        cornerRadiusDp = cardCorner.value,
+                    ),
+                ).withMeasuredCoverDecodeSize(coverBounds),
+            )
+            nativeSnapshot.captureThen(onClick)
+        }
+    }
+
     Column(
         modifier = modifier
+            .onPlaced { cardCoordinates.value = it }
+            .videoCardSourceAnchor(preview.bvid, cardShape, landingStyle = NavigationReturnLandingStyle.VIDEO_CARD)
+            .then(nativeSnapshot.modifier)
             .clip(cardShape)
             .messageGlassContainer(
                 defaultContainerColor = AppSurfaceTokens.cardContainer(),
                 shape = cardShape,
-            ),
+            )
+            .appCombinedClickable(onClick = openVideo, onLongClick = onLongPress)
+            .messageSecondaryClick { onLongPress?.invoke() },
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(MESSAGE_LARGE_VIDEO_COVER_ASPECT_RATIO)
+                .onPlaced { coverCoordinates.value = it }
                 .clip(AppShapes.topRounded(cardCorner))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
@@ -1201,34 +1292,41 @@ private fun MessageLargeVideoCard(
                 )
             }
 
-            if (preview.duration > 0) {
-                VideoCardCoverDurationText(
-                    text = formatDuration(preview.duration),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(AppSpacingTokens.Small),
-                )
-            }
-
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(AppSpacingTokens.Small)
-                    .size(AppSpacingTokens.TripleExtraLarge),
-                contentAlignment = Alignment.Center,
+                    .fillMaxSize()
+                    .then(nativeSnapshot.coverOverlayModifier),
             ) {
-                AppIcon(
-                    imageVector = resolveAppPlayIcon(),
-                    contentDescription = "播放",
-                    modifier = Modifier.fillMaxSize(),
-                    tint = MediaContrastPalette.Foreground,
-                )
+                if (preview.duration > 0) {
+                    VideoCardCoverDurationText(
+                        text = formatDuration(preview.duration),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(AppSpacingTokens.Small),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(AppSpacingTokens.Small)
+                        .size(AppSpacingTokens.TripleExtraLarge),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIcon(
+                        painter = painterResource(R.drawable.ic_pili_tv_play),
+                        contentDescription = "播放",
+                        modifier = Modifier.fillMaxSize(),
+                        tint = MediaContrastPalette.Foreground,
+                    )
+                }
             }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onPlaced { infoCoordinates.value = it }
                 .clip(AppShapes.bottomRounded(cardCorner))
                 .background(AppSurfaceTokens.cardContainer())
                 .padding(
@@ -1239,6 +1337,7 @@ private fun MessageLargeVideoCard(
         ) {
             AppText(
                 text = preview.title.ifBlank { preview.kind.label },
+                tapToCopyEnabled = false,
                 style = contentTypography.title,
                 color = glassContentColors.titleColor,
                 maxLines = 2,
@@ -1248,6 +1347,7 @@ private fun MessageLargeVideoCard(
             preview.subtitle.takeIf { it.isNotBlank() }?.let { subtitle ->
                 AppText(
                     text = subtitle,
+                    tapToCopyEnabled = false,
                     style = contentTypography.author,
                     color = glassContentColors.subtitleColor,
                     maxLines = 1,
@@ -1290,7 +1390,7 @@ private fun MessageHorizontalVideoCard(
                 defaultContainerColor = AppSurfaceTokens.cardContainer(),
                 shape = cardShape,
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+            .appCombinedClickable(onClick = onClick, onLongClick = onLongPress)
             .messageSecondaryClick { onLongPress?.invoke() },
     ) {
         HorizontalVideoCardFrame(
@@ -1318,6 +1418,7 @@ private fun MessageHorizontalVideoCard(
                 overlineText?.takeIf { it.isNotBlank() }?.let {
                     AppText(
                         text = it,
+                        tapToCopyEnabled = false,
                         style = MaterialTheme.typography.labelMedium,
                         color = AppContentColors.accent(),
                         maxLines = 1,
@@ -1326,6 +1427,7 @@ private fun MessageHorizontalVideoCard(
                 }
                 AppText(
                     text = title,
+                    tapToCopyEnabled = false,
                     style = contentTypography.title,
                     maxLines = com.android.purebilibili.core.ui.videoCardTitleMaxLines(),
                     overflow = com.android.purebilibili.core.ui.videoCardTitleOverflow(),
@@ -1335,6 +1437,7 @@ private fun MessageHorizontalVideoCard(
                 supportingText?.takeIf { it.isNotBlank() }?.let {
                     AppText(
                         text = it,
+                        tapToCopyEnabled = false,
                         style = contentTypography.author,
                         color = glassContentColors.subtitleColor,
                         maxLines = 1,
@@ -1375,10 +1478,9 @@ fun VideoLinkPreviewCard(
             bvid = preview.bvid,
             duration = preview.duration,
         ),
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .messageSecondaryClick { onLongPress?.invoke() },
+        modifier = modifier.fillMaxWidth(),
+        onClick = onClick,
+        onLongPress = onLongPress,
     )
 }
 

@@ -19,6 +19,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalMediaQueryApi
+import androidx.compose.ui.UiMediaScope
+import androidx.compose.ui.mediaQuery
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -198,6 +201,7 @@ data class AppWindowAdaptiveInfo(
     ),
     val precisePointerConnected: Boolean = false,
     val hardwareKeyboardConnected: Boolean = false,
+    val gamepadConnected: Boolean = false,
 ) {
     val posture: AppFoldPosture
         get() = foldingFeature.posture
@@ -227,14 +231,14 @@ val LocalAppWindowAdaptiveInfo = compositionLocalOf {
  * Returns true only while the current activity is on a foldable's fully opened inner display.
  *
  * A window's width cannot distinguish an unfolded foldable from a tablet (or a large phone), and
- * it also changes while the activity rotates. WindowManager's folding posture is therefore the
- * only input used for foldable-specific orientation behavior.
+ * it also changes while the activity rotates. A flat posture requires a reported folding feature.
  */
 @Composable
 fun rememberIsFlatFoldable(): Boolean {
     return LocalAppWindowAdaptiveInfo.current.posture == AppFoldPosture.Flat
 }
 
+@OptIn(ExperimentalMediaQueryApi::class)
 @Composable
 fun rememberAppWindowAdaptiveInfo(
     windowSizeClass: WindowSizeClass,
@@ -242,51 +246,56 @@ fun rememberAppWindowAdaptiveInfo(
 ): AppWindowAdaptiveInfo {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val foldingFeatureInfo = remember(windowPosture) {
-        windowPosture.toAppFoldingFeatureInfo()
+    val mediaPosture = mediaQuery { this.windowPosture }
+    val foldingFeatureInfo = remember(windowPosture, mediaPosture) {
+        windowPosture.toAppFoldingFeatureInfo(mediaPosture)
     }
     val activity = remember(context) { context.findHostActivity() }
     val displayContext = remember(
         activity,
         configuration.screenWidthDp,
         configuration.screenHeightDp,
+        configuration.smallestScreenWidthDp,
         configuration.orientation,
         foldingFeatureInfo,
     ) {
         activity?.resolveAppDisplayContext(
             configuration = configuration,
             hasCurrentFoldingFeature = foldingFeatureInfo.posture != AppFoldPosture.None,
+            foldPosture = foldingFeatureInfo.posture,
         ) ?: resolveAppDisplayContext(
             AppDisplayContextInput(
                 currentWindowWidthDp = configuration.screenWidthDp,
                 currentWindowHeightDp = configuration.screenHeightDp,
+                smallestScreenWidthDp = configuration.smallestScreenWidthDp,
                 configurationOrientation = configuration.orientation,
                 hasCurrentFoldingFeature = foldingFeatureInfo.posture != AppFoldPosture.None,
+                foldPosture = foldingFeatureInfo.posture,
             )
         )
     }
-    val precisePointerConnected by produceState(
-        initialValue = context.hasPrecisePointer(),
+    val inputConnectionState by produceState(
+        initialValue = context.hasPrecisePointer() to
+            com.android.purebilibili.core.input.gamepad.GamepadControlEngine.hasConnectedGamepad(context),
         key1 = context,
     ) {
         val inputManager = context.getSystemService(InputManager::class.java)
             ?: return@produceState
+        fun refresh() {
+            value = context.hasPrecisePointer() to
+                com.android.purebilibili.core.input.gamepad.GamepadControlEngine.hasConnectedGamepad(context)
+        }
         val listener = object : InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceAdded(deviceId: Int) = refresh()
 
-            override fun onInputDeviceRemoved(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceRemoved(deviceId: Int) = refresh()
 
-            override fun onInputDeviceChanged(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceChanged(deviceId: Int) = refresh()
         }
         inputManager.registerInputDeviceListener(listener, null)
         awaitDispose { inputManager.unregisterInputDeviceListener(listener) }
     }
+    val (precisePointerConnected, gamepadConnected) = inputConnectionState
     val hardwareKeyboardConnected = configuration.keyboard != Configuration.KEYBOARD_NOKEYS
     val adaptiveInfo = remember(
         windowSizeClass,
@@ -294,6 +303,7 @@ fun rememberAppWindowAdaptiveInfo(
         displayContext,
         precisePointerConnected,
         hardwareKeyboardConnected,
+        gamepadConnected,
     ) {
         AppWindowAdaptiveInfo(
             windowSizeClass = windowSizeClass,
@@ -301,6 +311,7 @@ fun rememberAppWindowAdaptiveInfo(
             displayContext = displayContext,
             precisePointerConnected = precisePointerConnected,
             hardwareKeyboardConnected = hardwareKeyboardConnected,
+            gamepadConnected = gamepadConnected,
         )
     }
     val strategySnapshot = remember(adaptiveInfo) {
@@ -318,7 +329,10 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(): AppFoldingFeatureInfo {
+@OptIn(ExperimentalMediaQueryApi::class)
+private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
+    mediaPosture: UiMediaScope.WindowPosture,
+): AppFoldingFeatureInfo {
     val hinges = hingeList.map { hinge ->
         AppHingeFeature(
             orientation = if (hinge.isVertical) {
@@ -337,9 +351,29 @@ private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
             isFlat = hinge.isFlat,
         )
     }
-    val primary = selectPrimaryHingeFeature(hinges) ?: return AppFoldingFeatureInfo()
+    val halfOpenedHinges = hinges.filterNot { hinge -> hinge.isFlat }
+    val queriedOrientation = when {
+        mediaPosture.isTabletop -> AppHingeOrientation.Horizontal
+        mediaPosture.folds.any { fold ->
+            fold.state == UiMediaScope.FoldState.HalfOpened &&
+                fold.orientation == UiMediaScope.FoldOrientation.Vertical
+        } -> AppHingeOrientation.Vertical
+        else -> AppHingeOrientation.None
+    }
+    // The two APIs collect window layout independently. Use the reported geometry while the
+    // posture query is catching up, so a half-open window is never treated as fully unfolded.
+    val postureHinge = halfOpenedHinges.firstOrNull { hinge -> hinge.orientation == queriedOrientation }
+        ?: halfOpenedHinges.firstOrNull { hinge -> hinge.orientation == AppHingeOrientation.Horizontal }
+        ?: halfOpenedHinges.firstOrNull()
+    val primary = postureHinge ?: selectPrimaryHingeFeature(hinges)
+        ?: return AppFoldingFeatureInfo()
+    val posture = when (postureHinge?.orientation) {
+        AppHingeOrientation.Horizontal -> AppFoldPosture.Tabletop
+        AppHingeOrientation.Vertical -> AppFoldPosture.Book
+        else -> AppFoldPosture.Flat
+    }
     return AppFoldingFeatureInfo(
-        posture = resolveAppFoldPosture(isTabletop = isTabletop, hinges = hinges),
+        posture = posture,
         hingeOrientation = primary.orientation,
         hingeBounds = primary.bounds,
         isSeparating = hinges.any { hinge -> hinge.isSeparating },
@@ -348,16 +382,20 @@ private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
     )
 }
 
+internal fun isPrecisePointerSource(sources: Int): Boolean {
+    return (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+        (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE ||
+        (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD ||
+        (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+        (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
+}
+
 private fun Context.hasPrecisePointer(): Boolean {
     val inputManager = getSystemService(InputManager::class.java) ?: return false
     return inputManager.inputDeviceIds.any { deviceId ->
         val device = inputManager.getInputDevice(deviceId) ?: return@any false
         val deviceEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 || device.isEnabled
-        deviceEnabled && (
-            device.supportsSource(InputDevice.SOURCE_MOUSE) ||
-                device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
-                device.supportsSource(InputDevice.SOURCE_TOUCHPAD)
-            )
+        deviceEnabled && isPrecisePointerSource(device.sources)
     }
 }
 
@@ -440,9 +478,22 @@ fun rememberAdaptiveGridColumns(
 ): Int {
     val windowSizeClass = LocalWindowSizeClass.current
     return remember(windowSizeClass.widthDp, minColumnWidth, maxColumns) {
-        val columns = (windowSizeClass.widthDp / minColumnWidth).toInt()
-        columns.coerceIn(1, maxColumns)
+        resolveAdaptiveGridColumns(
+            widthDp = windowSizeClass.widthDp,
+            minColumnWidth = minColumnWidth,
+            maxColumns = maxColumns,
+        )
     }
+}
+
+/** 按最小列宽推导列数，供 [rememberAdaptiveGridColumns] 与矩阵测试共用。 */
+fun resolveAdaptiveGridColumns(
+    widthDp: Dp,
+    minColumnWidth: Dp,
+    maxColumns: Int,
+): Int {
+    val columns = (widthDp / minColumnWidth).toInt()
+    return columns.coerceIn(1, maxColumns)
 }
 
 /**

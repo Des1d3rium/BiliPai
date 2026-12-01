@@ -2,7 +2,7 @@ package com.android.purebilibili.feature.video.screen
 
 import com.android.purebilibili.core.ui.AppContentColors
 
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
@@ -13,7 +13,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.util.Rational
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.android.purebilibili.feature.audio.screen.MusicBackButton
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,7 +41,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -51,10 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.store.HomeSettings
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.rememberAppPlayerChromeProfile
 import com.android.purebilibili.feature.audio.player.AudioNowPlayingSession
+import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.feature.video.player.PlayMode
 import com.android.purebilibili.feature.video.state.rememberVideoPlayerState
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
@@ -74,7 +80,7 @@ internal fun resolveAudioPlayModeLabel(mode: PlayMode): String = when (mode) {
 internal fun shouldUseAudioModeLiquidPlayModeControl(
     supportsIndependentLiquidGlass: Boolean,
     androidNativeLiquidGlassEnabled: Boolean
-): Boolean = supportsIndependentLiquidGlass || androidNativeLiquidGlassEnabled
+): Boolean = androidNativeLiquidGlassEnabled
 
 internal enum class AudioModePlayPauseAction {
     PAUSE,
@@ -227,7 +233,7 @@ fun AudioModeScreen(
     val liquidPlayModeControlEnabled = shouldUseAudioModeLiquidPlayModeControl(
         supportsIndependentLiquidGlass =
             playerChromeProfile.effects.supportsIndependentLiquidGlass,
-        androidNativeLiquidGlassEnabled = homeSettings.androidNativeLiquidGlassEnabled,
+        androidNativeLiquidGlassEnabled = homeSettings.otherGlassEnabled,
     )
     val shouldCreateStandalonePlayer = remember(initialBvid) {
         shouldCreateAudioModeStandalonePlayer(
@@ -314,7 +320,15 @@ fun AudioModeScreen(
     } else {
         null
     }
-    val player = standalonePlayerState?.player ?: viewModel.currentPlayer
+    val player = standalonePlayerState?.player ?: (viewModel.currentPlayer as? ExoPlayer)
+    DisposableEffect(player) {
+        val audioModePlayer = player
+        val miniPlayerManager = MiniPlayerManager.getInstance(context)
+        audioModePlayer?.let(miniPlayerManager::enterAudioMode)
+        onDispose {
+            audioModePlayer?.let(miniPlayerManager::exitAudioMode)
+        }
+    }
 
     // 复用旧 Success 进入（如小横条展开）时播放器可能已被释放：无 player 且入口
     // 未携带 bvid 时，用缓存内容强制重载自愈，避免停留在只有封面的死页面。
@@ -336,6 +350,7 @@ fun AudioModeScreen(
         // 听视频没有画面入场过渡，媒体 prepare 不必等它；若沿用详情页入场时写入的
         // "暂不许 prepare"，切歌请求会挂起在准备阶段，表现为一直加载、切换不完成。
         viewModel.setPlaybackPreparationAllowed(true)
+        viewModel.setPlaybackStartAllowed(true)
         AudioNowPlayingSession.markListening()
         onDispose { viewModel.setAudioMode(false) }
     }
@@ -378,16 +393,18 @@ private fun AudioModeInitialState(
     onBack: () -> Unit,
     onRetry: () -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(com.android.purebilibili.feature.audio.lyrics.halcyon.PlayerPalette.Default.middle)) {
-        AppTextButton(
+    val fallbackBackground = com.android.purebilibili.feature.audio.lyrics.halcyon.PlayerPalette.Default.middle
+    Box(modifier = Modifier.fillMaxSize().background(fallbackBackground)) {
+        MusicBackButton(
             onClick = onBack,
+            glassTintColor = fallbackBackground,
+            isDarkEnvironment = true,
+            iconTint = Color.White,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 40.dp, start = 12.dp)
-                .height(48.dp)
-        ) {
-            AppText("返回", color = Color.White)
-        }
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
         Column(
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -422,6 +439,21 @@ internal fun AudioModeSleepTimerDialog(
     onSelectPreset: (Int?) -> Unit,
     onConfirmCustom: (Int) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fadeOutEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabled(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+    )
+    val fadeDurationSec by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSec(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+    )
+    val isLateNight = remember {
+        com.android.purebilibili.feature.audio.player.isCurrentlyLateNightForSleepSuggestion()
+    }
     var customInput by remember(currentMinutes) {
         mutableStateOf(formatAudioModeSleepTimerInput(currentMinutes))
     }
@@ -437,6 +469,11 @@ internal fun AudioModeSleepTimerDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (isLateNight && onSleepAfterCurrent != null && !sleepAfterCurrent) {
+                    com.android.purebilibili.feature.video.ui.components.LateNightSleepSuggestionCard(
+                        onEnableAfterCurrent = onSleepAfterCurrent,
+                    )
+                }
                 AppText(
                     text = "选择常用时长，或输入分钟数 / 小时:分钟，例如 90、1:30。",
                     color = AppContentColors.secondaryText(),
@@ -447,6 +484,21 @@ internal fun AudioModeSleepTimerDialog(
                         AppText(if (sleepAfterCurrent) "取消播完当前首后停止" else "播完当前首后停止")
                     }
                 }
+                com.android.purebilibili.feature.video.ui.components.SleepTimerFadePreferenceRow(
+                    fadeEnabled = fadeOutEnabled,
+                    onFadeEnabledChange = { enabled ->
+                        scope.launch {
+                            com.android.purebilibili.core.store.SettingsManager.setSleepTimerFadeOutEnabled(context, enabled)
+                        }
+                    },
+                    fadeDurationSec = fadeDurationSec,
+                    onFadeDurationSecChange = { seconds ->
+                        scope.launch {
+                            com.android.purebilibili.core.store.SettingsManager.setSleepTimerFadeDurationSec(context, seconds)
+                        }
+                    },
+                )
+                com.android.purebilibili.feature.audio.ambient.AmbientNoiseMixerSection()
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,7 @@ fun LiveSendDanmakuSheet(
     emoticonContent: (@Composable () -> Unit)? = null,
     emoticonPackages: List<com.android.purebilibili.data.repository.LiveEmoticonPackage> = emptyList(),
     modifier: Modifier = Modifier,
+    medalContent: (@Composable () -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -59,7 +61,7 @@ fun LiveSendDanmakuSheet(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
+            .then(if (showingEmoticons) Modifier else Modifier.imePadding())
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
@@ -112,11 +114,14 @@ fun LiveSendDanmakuSheet(
                             tint = if (canSend) AppContentColors.accent() else AppContentColors.secondaryText())
                     }
                 }
+                if (medalContent != null) {
+                    Box(Modifier.padding(horizontal = 16.dp)) { medalContent() }
+                }
                 if (!permission.canSend || message.text.length > maxLength) {
                     AppText(
                         if (!permission.canSend) permission.statusText else "弹幕最多 $maxLength 字",
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        color = AppContentColors.secondaryText(), fontSize = 12.sp,
+                        color = AppContentColors.secondaryText(), style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 if (emoticonContent != null) {

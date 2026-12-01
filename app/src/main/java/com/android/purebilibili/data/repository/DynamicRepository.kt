@@ -1,6 +1,7 @@
 // 文件路径: data/repository/DynamicRepository.kt
 package com.android.purebilibili.data.repository
 
+import com.android.purebilibili.core.network.AccountCookieSession
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.network.OPUS_DETAIL_FEATURES
 import com.android.purebilibili.core.network.WbiUtils
@@ -9,6 +10,7 @@ import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.data.model.response.DynamicFeedResponse
 import com.android.purebilibili.data.model.response.DynamicItem
+import com.android.purebilibili.data.model.response.DynamicStatModule
 import com.android.purebilibili.feature.article.shouldFetchArticleFallbackForOpus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -229,7 +231,13 @@ object DynamicRepository {
                 hasMore = data.has_more
                 receivedItemCount += data.items.size
                 // 折叠卡片仍保留在时间线中，供展开操作恢复对应内容。
-                items += if (blockGoods) data.items.filterNot(::isGoodsDynamic) else data.items
+                items += data.items.filterNot { item ->
+                    val blocked = blockGoods && isGoodsDynamic(item)
+                    if (blocked) {
+                        recordFilteredDynamic(item, com.android.purebilibili.core.store.ContentFilterReason.GOODS_DYNAMIC)
+                    }
+                    blocked
+                }
                 pagesFetched += 1
                 val fetchNext = if (useBaseline) {
                     shouldContinueDynamicIncrementalFetch(receivedItemCount, updateNum, hasMore, previousOffset, requestOffset)
@@ -274,12 +282,11 @@ object DynamicRepository {
             val webItem = fetchWebDetailItem(id = cleanedId)
             webItem?.let(candidates::add)
 
-            var opusFallbackCvId: Long? = null
-            if (shouldRequestOpusDetailForDynamicDetail(webItem = webItem, seedItem = seed)) {
-                val opusFetch = fetchOpusDetail(cleanedId)
-                opusFetch.item?.let(candidates::add)
-                opusFallbackCvId = opusFetch.fallbackCvId
-            }
+            val opusFetch = if (shouldRequestOpusDetailForDynamicDetail(webItem = webItem, seedItem = seed)) {
+                fetchOpusDetail(cleanedId)
+            } else null
+            opusFetch?.item?.let(candidates::add)
+            val opusFallbackCvId = opusFetch?.fallbackCvId
 
             val preferredAfterWeb = resolvePreferredDynamicDetailItem(candidates)
             if (preferredAfterWeb != null &&
@@ -302,6 +309,8 @@ object DynamicRepository {
                 fetchWebDetailItem(id = null, rid = rid, type = 2)?.let(candidates::add)
             }
 
+            val favorite = opusFetch?.item?.modules?.module_stat?.favorite
+                ?: candidates.firstNotNullOfOrNull { it.modules.module_stat?.favorite }
             seed?.let(candidates::add)
             val resolved = resolvePreferredDynamicDetailItem(candidates)
             if (resolved != null) {
@@ -326,7 +335,13 @@ object DynamicRepository {
                     seed,
                 )
                 ensureCurrentAccount(account.identity)
-                return@withContext Result.success(withMetadata)
+                val stats = withMetadata.modules.module_stat
+                val resolvedStats = if (stats == null && favorite == null) null else {
+                    (stats ?: DynamicStatModule()).copy(favorite = favorite)
+                }
+                return@withContext Result.success(
+                    withMetadata.copy(modules = withMetadata.modules.copy(module_stat = resolvedStats))
+                )
             }
 
             Result.failure(Exception("动态详情为空"))
@@ -338,19 +353,47 @@ object DynamicRepository {
         }
     }
 
+    internal suspend fun setOpusFavorite(
+        opusId: Long,
+        favorite: Boolean,
+        identity: AccountSessionIdentity,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val session = AccountCookieSession.main()
+            ensureCurrentAccount(identity)
+            val csrf = session.seed["bili_jct"]?.takeIf(String::isNotBlank) ?: error("请先登录")
+            val response = NetworkModule.api.favoriteOpusAction(
+                csrf = csrf,
+                body = buildFavoriteOpusRequest(opusId, favorite),
+                accountSession = session,
+            )
+            ensureCurrentAccount(identity)
+            check(response.code == 0) { response.message.ifBlank { if (favorite) "收藏失败" else "取消收藏失败" } }
+            Result.success(Unit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     private suspend fun fetchWebDetailItem(
         id: String? = null,
         rid: String? = null,
         type: Int? = null
     ): DynamicItem? {
-        return runCatching {
+        return try {
             val response = NetworkModule.dynamicApi.getDynamicDetail(
                 id = id,
                 rid = rid,
                 type = type
             )
             response.data?.item?.takeIf { response.code == 0 }
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private data class OpusDetailFetch(
@@ -359,7 +402,7 @@ object DynamicRepository {
     )
 
     private suspend fun fetchOpusDetail(dynamicId: String): OpusDetailFetch {
-        return runCatching {
+        return try {
             val response = NetworkModule.dynamicApi.getOpusDetail(
                 signDynamicWbi(
                     mapOf(
@@ -370,13 +413,16 @@ object DynamicRepository {
                 )
             )
             if (response.code != 0) {
-                return@runCatching OpusDetailFetch(item = null, fallbackCvId = null)
+                OpusDetailFetch(item = null, fallbackCvId = null)
+            } else {
+                OpusDetailFetch(
+                    item = response.data?.item,
+                    fallbackCvId = response.data?.fallback?.id?.takeIf { it > 0L }
+                )
             }
-            OpusDetailFetch(
-                item = response.data?.item,
-                fallbackCvId = response.data?.fallback?.id?.takeIf { it > 0L }
-            )
-        }.getOrElse { error ->
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             Logger.w(
                 tag = "DynamicRepository",
                 message = "解析图文动态全文失败: dynamicId=$dynamicId",
@@ -388,25 +434,37 @@ object DynamicRepository {
 
     private suspend fun signDynamicWbi(params: Map<String, String>): Map<String, String> {
         return try {
-            val navResp = NetworkModule.api.getNavInfo()
-            val wbiImg = navResp.data?.wbi_img
-            val imgKey = wbiImg?.img_url?.substringAfterLast("/")?.substringBefore(".") ?: ""
-            val subKey = wbiImg?.sub_url?.substringAfterLast("/")?.substringBefore(".") ?: ""
+            val cachedKeys = com.android.purebilibili.core.network.WbiKeyManager.getWbiKeys().getOrNull()
+            val (imgKey, subKey) = if (cachedKeys != null) {
+                cachedKeys
+            } else {
+                val navResp = NetworkModule.api.getNavInfo()
+                val wbiImg = navResp.data?.wbi_img
+                val img = wbiImg?.img_url?.substringAfterLast("/")?.substringBefore(".").orEmpty()
+                val sub = wbiImg?.sub_url?.substringAfterLast("/")?.substringBefore(".").orEmpty()
+                img to sub
+            }
             if (imgKey.isNotEmpty() && subKey.isNotEmpty()) {
                 WbiUtils.sign(params, imgKey, subKey)
             } else {
                 params
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             params
         }
     }
 
     private suspend fun fetchDesktopDetailItem(dynamicId: String): DynamicItem? {
-        return runCatching {
+        return try {
             val response = NetworkModule.dynamicApi.getDynamicDetailFallback(id = dynamicId)
             response.data?.item?.takeIf { response.code == 0 }
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
     
     /**
@@ -418,6 +476,9 @@ object DynamicRepository {
     ): Boolean {
         return feedPagination.hasMore(scope, type)
     }
+
+    internal fun snapshotPagination(scope: DynamicFeedScope, type: String = "all"): DynamicPaginationState =
+        feedPagination.snapshot(scope, type)
 
     fun syncPaginationAfterRefresh(
         scope: DynamicFeedScope,
@@ -440,7 +501,10 @@ object DynamicRepository {
         type: String = "all",
         advanceBaseline: Boolean = true
     ): Result<Int> = withContext(Dispatchers.IO) {
+        val account = paginationForAccount()
+        val feedPagination = account.feed
         try {
+            ensureCurrentAccount(account.identity)
             val updateBaseline = feedPagination.updateBaseline(scope, type)
             if (!advanceBaseline) {
                 // 轻量未读接口：只返回新动态条数，避免轮询时拉全量 feed。
@@ -448,10 +512,11 @@ object DynamicRepository {
                     type = type,
                     updateBaseline = updateBaseline
                 )
+                ensureCurrentAccount(account.identity)
                 if (updateResponse.code != 0) {
                     return@withContext Result.failure(
                         Exception(
-                            resolveDynamicFriendlyErrorMessage(
+                            resolveBiliApiFriendlyErrorMessage(
                                 updateResponse.code,
                                 updateResponse.message
                             )
@@ -463,14 +528,17 @@ object DynamicRepository {
                 return@withContext Result.success(updateData.update_num.coerceAtLeast(0))
             }
             val response = fetchDynamicFeedPageWithRetry {
+                ensureCurrentAccount(account.identity)
                 NetworkModule.dynamicApi.getDynamicFeed(
                     type = type,
                     offset = "",
                     updateBaseline = updateBaseline
                 )
             }.getOrElse { error ->
+                if (error is CancellationException) throw error
                 return@withContext Result.failure(error)
             }
+            ensureCurrentAccount(account.identity)
             val data = response.data ?: return@withContext Result.failure(Exception("动态更新数为空"))
             val nextBaseline = resolveDynamicUpdateCountBaseline(
                 currentBaseline = updateBaseline,
@@ -485,6 +553,8 @@ object DynamicRepository {
                 )
             }
             Result.success(data.update_num.coerceAtLeast(0))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             Result.failure(e)

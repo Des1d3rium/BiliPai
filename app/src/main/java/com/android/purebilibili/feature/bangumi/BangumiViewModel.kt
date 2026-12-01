@@ -24,6 +24,7 @@ import kotlinx.coroutines.ensureActive
  */
 sealed class BangumiListState {
     object Loading : BangumiListState()
+    @androidx.compose.runtime.Immutable
     data class Success(
         val items: List<BangumiItem>,
         val hasMore: Boolean = true,
@@ -37,6 +38,7 @@ sealed class BangumiListState {
  */
 sealed class BangumiDetailState {
     object Loading : BangumiDetailState()
+    @androidx.compose.runtime.Immutable
     data class Success(val detail: BangumiDetail) : BangumiDetailState()
     data class Error(val message: String) : BangumiDetailState()
 }
@@ -46,6 +48,7 @@ sealed class BangumiDetailState {
  */
 sealed class TimelineState {
     object Loading : TimelineState()
+    @androidx.compose.runtime.Immutable
     data class Success(val days: List<TimelineDay>) : TimelineState()
     data class Error(val message: String) : TimelineState()
 }
@@ -56,6 +59,7 @@ sealed class TimelineState {
 sealed class BangumiSearchState {
     object Idle : BangumiSearchState()
     object Loading : BangumiSearchState()
+    @androidx.compose.runtime.Immutable
     data class Success(
         val items: List<BangumiSearchItem>,
         val hasMore: Boolean = true,
@@ -69,10 +73,11 @@ sealed class BangumiSearchState {
  */
 sealed class MyFollowState {
     object Loading : MyFollowState()
+    @androidx.compose.runtime.Immutable
     data class Success(
         val items: List<FollowBangumiItem>,
         val hasMore: Boolean = true,
-        val total: Int = 0
+        val total: Int? = null
     ) : MyFollowState()
     data class Error(val message: String) : MyFollowState()
 }
@@ -87,6 +92,7 @@ enum class BangumiDisplayMode {
     SEARCH      // 搜索结果
 }
 
+@androidx.compose.runtime.Immutable
 data class BangumiUiState(
     val displayMode: BangumiDisplayMode = BangumiDisplayMode.LIST,
     val selectedType: Int = 1,
@@ -185,12 +191,7 @@ class BangumiViewModel : ViewModel() {
     private fun isActiveFollowRequest(session: BangumiFollowSession, generation: Long): Boolean =
         session == ensureFollowCacheSession() && generation == myFollowGeneration
     
-    init {
-        loadBangumiList()
-        loadHomeFeed()
-        // 首页只加载展示所需的追番页，不自动扫描全部追番。
-    }
-
+    // 详情入口只加载当前剧集；分类、时间表与追番由各自页面显式发起。
     fun loadHomeFeed() {
         val shouldShowTimeline = _uiState.value.selectedType == BangumiType.ANIME.value ||
             _uiState.value.selectedType == BangumiType.GUOCHUANG.value
@@ -661,7 +662,7 @@ class BangumiViewModel : ViewModel() {
                             myFollowStats = statsForType(it.myFollowStats, targetType, data.total),
                             myFollowState = MyFollowState.Success(
                                 items = data.list ?: emptyList(),
-                                hasMore = (data.list?.size ?: 0) >= data.ps,
+                                hasMore = data.hasNextPage(data.pn),
                                 total = data.total
                             )
                         )
@@ -704,7 +705,7 @@ class BangumiViewModel : ViewModel() {
                             myFollowStats = statsForType(it.myFollowStats, targetType, data.total),
                             myFollowState = MyFollowState.Success(
                                 items = currentState.items + (data.list ?: emptyList()),
-                                hasMore = (data.list?.size ?: 0) >= data.ps,
+                                hasMore = data.hasNextPage(data.pn),
                                 total = data.total
                             )
                         )
@@ -734,13 +735,13 @@ class BangumiViewModel : ViewModel() {
         }
     }
 
-    private fun updateMyFollowStatsForType(type: Int, total: Int) {
+    private fun updateMyFollowStatsForType(type: Int, total: Int?) {
         loadedFollowStatsTypes.add(type)
         _uiState.update { it.copy(myFollowStats = statsForType(it.myFollowStats, type, total)) }
     }
 
-    private fun statsForType(current: MyFollowStats, type: Int, total: Int): MyFollowStats {
-        val normalized = total.coerceAtLeast(0)
+    private fun statsForType(current: MyFollowStats, type: Int, total: Int?): MyFollowStats {
+        val normalized = total?.coerceAtLeast(0) ?: return current
         return if (type == MY_FOLLOW_TYPE_BANGUMI) {
             buildMyFollowStats(
                 bangumiTotal = normalized,

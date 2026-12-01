@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import com.android.purebilibili.feature.video.ui.components.commentSectionNotice
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
@@ -52,6 +54,7 @@ import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.android.purebilibili.core.ui.common.verticalPriorityHorizontalPagerSwipe
 import com.android.purebilibili.core.ui.components.AppHorizontalPager as HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -127,6 +130,8 @@ import com.android.purebilibili.feature.video.progress.PbpProgressData
 import com.android.purebilibili.feature.video.ui.components.CommentSortHeader
 import com.android.purebilibili.feature.video.ui.components.CommentSearchSheet
 import com.android.purebilibili.feature.video.ui.components.BottomInputBar
+import com.android.purebilibili.feature.video.ui.components.rememberVideoCommentBarGlassEnabled
+import com.android.purebilibili.feature.video.ui.components.resolveBottomInputBarContentBottomPadding
 import com.android.purebilibili.feature.video.ui.components.CollectionRow
 import com.android.purebilibili.feature.video.ui.components.CollectionSheet
 import com.android.purebilibili.feature.video.ui.components.PagesSelector
@@ -137,8 +142,9 @@ import com.android.purebilibili.feature.video.ui.components.rememberRelatedVideo
 import com.android.purebilibili.feature.video.ui.components.ReplyItemView
 import com.android.purebilibili.feature.video.ui.components.VideoInlineSubReplyDetailContent
 import com.android.purebilibili.feature.video.ui.components.rememberVideoCommentAppearance
+import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
 import com.android.purebilibili.feature.video.ui.components.resolveReplyItemContentType
-import com.android.purebilibili.feature.video.ui.components.shouldShowReplyTopAction
+import com.android.purebilibili.feature.video.ui.components.resolveReplyMenuBindings
 import com.android.purebilibili.feature.video.ui.components.videoCommentItemModifier
 import com.android.purebilibili.feature.video.ui.components.videoCommentSkeletonItems
 import com.android.purebilibili.feature.video.ui.section.ActionButtonsRow
@@ -261,18 +267,25 @@ internal fun TabletCinemaLayout(
         runCatching { TabletSideCurtainState.valueOf(curtainStateName) }
             .getOrDefault(resolveInitialCurtainState(configuration.screenWidthDp))
     }
-    var selectedTab by rememberSaveable(bvid, secondaryDefaultTab) {
-        mutableIntStateOf(resolveTabletCinemaDefaultTab(secondaryDefaultTab))
+    val detailRelatedVisible = rememberDetailRelatedVisibility().isVisible()
+    var selectedTab by rememberSaveable(bvid, secondaryDefaultTab, detailRelatedVisible) {
+        mutableIntStateOf(if (detailRelatedVisible) resolveTabletCinemaDefaultTab(secondaryDefaultTab) else 0)
     }
     val curtainPagerState = rememberPagerState(
         initialPage = selectedTab,
-        pageCount = { 2 }
+        pageCount = { if (detailRelatedVisible) 2 else 1 }
     )
     val curtainWidth by animateDpAsState(
         targetValue = resolveCurtainWidthDp(curtainState, policy).dp,
         animationSpec = tween(durationMillis = 240),
         label = "cinemaCurtainWidth"
     )
+
+    LaunchedEffect(detailRelatedVisible) {
+        if (!detailRelatedVisible && selectedTab != 0) {
+            selectedTab = 0
+        }
+    }
 
     LaunchedEffect(success?.related?.size, commentState.replyCount, commentState.isRepliesLoading) {
         selectedTab = resolveCinemaSideCurtainSelectedTab(
@@ -428,6 +441,7 @@ internal fun TabletCinemaLayout(
                 width = curtainWidth,
                 selectedTab = selectedTab,
                 pagerState = curtainPagerState,
+                includeRelatedTab = detailRelatedVisible,
                 onToggle = {
                     curtainStateName = when (curtainState) {
                         TabletSideCurtainState.OPEN -> TabletSideCurtainState.PEEK.name
@@ -607,6 +621,7 @@ private fun CinemaStagePlayer(
                     actions = VideoPlayerSectionActions(
                     resolveNextWatch = playbackActions.resolveNextWatch,
                     playNextWatch = playbackActions.playNextWatch,
+                        onSavePostcardToNote = playbackActions.openVideoNoteWithPostcard,
                         onJumpToLastPlayedPart = playbackActions.jumpToLastPlayedPart,
                         onDismissPartResumeNotice = playbackActions.dismissPartResumeNotice,
                         onToggleFullscreen = onToggleFullscreen,
@@ -615,6 +630,7 @@ private fun CinemaStagePlayer(
                         onHomeClick = onHomeClick,
                         menuActions = playbackActions.menuActions,
                         onQuickFavorite = { engagementActions.onFavoriteAction(true) },
+                        onSendSameDanmaku = playbackActions.sendSameDanmaku,
                         onDoubleTapLike = engagementActions.toggleLike,
                         onReloadVideo = playbackActions.reloadVideo,
                         onSwitchCdn = playbackActions.switchCdn,
@@ -1062,6 +1078,11 @@ private fun CinemaVideoIntroSection(
             VideoTitleWithDesc(
                 info = success.info,
                 videoTags = success.videoTags,
+                bgmList = com.android.purebilibili.feature.video.ui.section.resolveDisplayBgmList(
+                    bgmInfo = success.bgmInfo,
+                    bgmInfoList = success.bgmInfoList,
+                    videoTags = success.videoTags,
+                ),
                 sponsorLabel = success.sponsorVideoLabel,
                 trailingStatsContent = {
                     VideoSupplementStatsActions(
@@ -1124,6 +1145,7 @@ private fun CinemaSideCurtain(
     width: Dp,
     selectedTab: Int,
     pagerState: PagerState,
+    includeRelatedTab: Boolean = true,
     onToggle: () -> Unit,
     onTabSelected: (Int) -> Unit,
     success: VideoPlaybackUiState.Success?,
@@ -1211,12 +1233,14 @@ private fun CinemaSideCurtain(
                                     contentDescription = "comments"
                                 )
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            AppIconButton(onClick = { onTabSelected(1) }) {
-                                AppIcon(
-                                    imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                                    contentDescription = "related videos"
-                                )
+                            if (includeRelatedTab) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                AppIconButton(onClick = { onTabSelected(1) }) {
+                                    AppIcon(
+                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                                        contentDescription = "related videos"
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1227,27 +1251,32 @@ private fun CinemaSideCurtain(
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TabletSecondaryLiquidTabRow(
-                                    labels = listOf("评论", "相关推荐"),
-                                    selectedIndex = pagerState.tabSelectedPage,
-                                    onSelected = onTabSelected,
-                                    indicatorPositionProvider = {
-                                        pagerState.tabIndicatorPosition
-                                    },
-                                    isScrollInProgressProvider = { pagerState.isScrollInProgress },
-                                )
+                                if (includeRelatedTab) {
+                                    TabletSecondaryLiquidTabRow(
+                                        labels = listOf("评论", "相关推荐"),
+                                        selectedIndex = pagerState.tabSelectedPage,
+                                        onSelected = onTabSelected,
+                                        indicatorPositionProvider = {
+                                            pagerState.tabIndicatorPosition
+                                        },
+                                        isScrollInProgressProvider = { pagerState.isScrollInProgress },
+                                    )
+                                } else {
+                                    AppText(
+                                        text = "评论",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
 
                             HorizontalPager(
                                 state = pagerState,
-                                userScrollEnabled = shouldEnableVideoContentHorizontalPagerSwipe(
-                                            currentPage = pagerState.currentPage,
-                                            commentPageIndex = 0,
-                                            isPagerScrollInProgress = pagerState.isScrollInProgress,
-                                        ),
+                                userScrollEnabled = false,
                                 modifier = Modifier
                                     .fillMaxSize()
-
+                                    .verticalPriorityHorizontalPagerSwipe(pagerState),
                             ) { page ->
                                 when {
                                     success == null -> {
@@ -1259,7 +1288,7 @@ private fun CinemaSideCurtain(
                                         }
                                     }
 
-                                    page == 0 -> {
+                                    page == 0 || !includeRelatedTab -> {
                                         CinemaCommentsPane(
                                             success = success,
                                             commentState = commentState,
@@ -1432,12 +1461,23 @@ private fun CinemaCommentsPane(
             onCommentLike = commentActions.likeComment,
             onCommentHate = commentActions.hateComment,
             onReportComment = commentActions.reportComment,
+            onToggleTopComment = commentActions.toggleTopComment,
             onUrlClick = openCommentUrl,
             showIdentityDecorations = showIdentityDecorations,
             onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUpClick) ?: Unit }
         )
     } else {
-        val commentChromeBackdrop = rememberLayerBackdrop()
+        val commentGlassEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
+        val commentBarGlassEnabled = rememberVideoCommentBarGlassEnabled()
+        val commentListBottomPadding = resolveBottomInputBarContentBottomPadding(
+            showBar = true,
+            floatingLiquidGlass = commentBarGlassEnabled,
+            showActionButtonsFallback = false,
+        )
+        val commentChromeBackdropSource = if (commentGlassEnabled || commentBarGlassEnabled) {
+            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+        } else null
+        val commentChromeBackdrop = commentChromeBackdropSource?.backdrop
         var showCommentSearchSheet by remember { mutableStateOf(false) }
         Column(modifier = Modifier.fillMaxSize()) {
             CommentSortHeader(
@@ -1462,8 +1502,8 @@ private fun CinemaCommentsPane(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(commentChromeBackdrop),
-                    contentPadding = PaddingValues(bottom = 112.dp)
+                        .then(commentChromeBackdropSource?.modifier ?: Modifier),
+                    contentPadding = PaddingValues(bottom = commentListBottomPadding)
                 ) {
             commentSectionNotice(commentState.pageControl)
             commentState.voteCard?.let { card ->
@@ -1491,6 +1531,13 @@ private fun CinemaCommentsPane(
                 key = { "curtain_reply_${it.rpid}" },
                 contentType = { resolveReplyItemContentType(it) }
             ) { reply ->
+                val menuBindings = resolveReplyMenuBindings(
+                    item = reply,
+                    currentMid = commentState.currentMid,
+                    upMid = success.info.owner.mid,
+                    pinnedReplyIds = commentState.pinnedReplyIds,
+                    callbacks = commentActions.replyMenuCallbacks(),
+                )
                 ReplyItemView(
                     modifier = videoCommentItemModifier(),
                     avatarListState = listState.takeIf { avatarPushEnabled },
@@ -1499,7 +1546,7 @@ private fun CinemaCommentsPane(
                     upMid = success.info.owner.mid,
                     showUpFlag = commentState.showUpFlag,
                     showIdentityDecorations = showIdentityDecorations,
-                    isPinned = reply.rpid in commentState.pinnedReplyIds,
+                    isPinned = menuBindings.isPinned,
                     emoteMap = success.emoteMap,
                     onClick = {},
                     onSubClick = commentActions.openSubReply,
@@ -1519,13 +1566,10 @@ private fun CinemaCommentsPane(
                     isLiked = reply.rpid in commentState.likedComments,
                     isHated = reply.rpid in commentState.hatedComments,
                     onReplyClick = { playbackActions.replyTo(reply) },
-                    onReportClick = { reason -> commentActions.reportComment(reply.rpid, reason) },
-                    canToggleTop = shouldShowReplyTopAction(
-                        currentMid = commentState.currentMid,
-                        upMid = success.info.owner.mid,
-                        item = reply
-                    ),
-                    onToggleTopClick = { commentActions.toggleTopComment(reply) },
+                    onReportClick = menuBindings.onReportClick,
+                    canToggleTop = menuBindings.canToggleTop,
+                    onToggleTopClick = menuBindings.onToggleTopClick,
+                    onCheckFraudClick = menuBindings.onCheckFraudClick,
                     onDeleteClick = if (
                         commentState.currentMid > 0 && reply.mid == commentState.currentMid
                     ) {
@@ -1592,6 +1636,7 @@ private fun CinemaCommentsPane(
 
             BottomInputBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
+                floatingLiquidGlass = commentBarGlassEnabled,
                 isLiked = engagementState.isLiked,
                 likeStatusKnown = engagementState.likeStatusKnown,
                 isFavorited = engagementState.isFavorited,
@@ -1617,9 +1662,7 @@ private fun CinemaCommentsPane(
                     onCommentClick = { reply ->
                         playbackActions.replyTo(reply)
                     },
-                    onSubReplyClick = { rootReply ->
-                        commentActions.openSubReply(rootReply, 0L)
-                    },
+                    onSubReplyClick = commentActions.openSubReply,
                     onDismiss = { showCommentSearchSheet = false },
                     miuixBackdrop = commentChromeBackdrop,
                 )
@@ -1728,7 +1771,7 @@ private fun CinemaRelatedPane(
             visible = backToTopButtonEnabled && showBackToTop,
             onClick = {
                 scope.launch {
-                    listState.animateScrollToItem(0)
+                    listState.animateScrollToTop()
                 }
             },
             modifier = Modifier

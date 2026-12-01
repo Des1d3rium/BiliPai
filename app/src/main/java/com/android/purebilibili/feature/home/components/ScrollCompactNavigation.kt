@@ -23,7 +23,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
-import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import dev.chrisbanes.haze.HazeState
 import top.yukonga.miuix.kmp.blur.Backdrop
 import kotlin.math.roundToInt
@@ -51,23 +51,52 @@ internal fun ScrollCompactNavigation(
     blurEnabled: Boolean,
     hazeState: HazeState?,
     liquidGlassTuning: LiquidGlassTuning,
+    uiSkinDecoration: BottomBarUiSkinDecoration? = null,
     onExpand: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val reduceMotion = rememberSystemReduceMotion() ||
+    val reduceMotion = LocalSystemReduceMotion.current ||
         !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
+    val targetSpring = if (glassEnabled) {
+        if (compact) {
+            com.android.purebilibili.core.ui.motion.GlassMorphSprings.DockCollapseX
+        } else {
+            com.android.purebilibili.core.ui.motion.GlassMorphSprings.DockExpandX
+        }
+    } else if (compact) {
+        com.android.purebilibili.core.ui.motion.GlassMorphSprings.Return
+    } else {
+        com.android.purebilibili.core.ui.motion.GlassMorphSprings.Expand
+    }
     val progress = animateFloatAsState(
         targetValue = if (compact) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else com.android.purebilibili.core.ui.components.scrollFeedbackSpring(
             com.android.purebilibili.core.ui.components.LocalScrollFeedbackPreset.current,
-            damping = if (compact) 0.78f else 0.74f,
-            stiffness = 420f,
+            damping = targetSpring.dampingRatio,
+            stiffness = targetSpring.stiffness,
         ),
         label = "scrollCompactNavigation",
     )
     val accent = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation(
         com.android.purebilibili.core.ui.AppNavigationColorRole.BAR,
     )?.selectedContent ?: AppContentColors.selectionAccent(glassEnabled)
+    val morphClipShape = androidx.compose.runtime.remember(progress, expandedWidthPx, expandedHeightPx, buttonSizePx) {
+        object : androidx.compose.ui.graphics.Shape {
+            override fun createOutline(
+                size: androidx.compose.ui.geometry.Size,
+                layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                density: androidx.compose.ui.unit.Density,
+            ): androidx.compose.ui.graphics.Outline {
+                val amount = progress.value.coerceIn(0f, 1f)
+                val width = resolveScrollCompactExtent(expandedWidthPx, buttonSizePx, amount).toFloat()
+                val height = resolveScrollCompactExtent(expandedHeightPx, buttonSizePx, amount).toFloat()
+                val top = (expandedHeightPx - height) / 2f
+                return androidx.compose.ui.graphics.Outline.Rounded(
+                    RoundRect(Rect(0f, top, width, top + height), CornerRadius(height / 2f))
+                )
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize()
@@ -81,18 +110,13 @@ internal fun ScrollCompactNavigation(
                 .graphicsLayer {
                     val amount = progress.value.coerceIn(0f, 1f)
                     alpha = 1f - amount
-                    shape = GenericShape { _, _ ->
-                        val width = resolveScrollCompactExtent(expandedWidthPx, buttonSizePx, amount).toFloat()
-                        val height = resolveScrollCompactExtent(expandedHeightPx, buttonSizePx, amount).toFloat()
-                        val top = (expandedHeightPx - height) / 2f
-                        addRoundRect(RoundRect(Rect(0f, top, width, top + height), CornerRadius(height / 2f)))
+                    val shouldClip = shouldClipScrollCompactNavigation(progress.value)
+                    if (shouldClip) {
+                        shape = morphClipShape
                     }
                     // Morphing needs a mask; the fully expanded dock must allow the original
                     // indicator and shell to bloom outside their resting bounds.
-                    clip = shouldClipScrollCompactNavigation(progress.value)
-                    // The spring can grow past the expanded endpoint without stretching text.
-                    val rebound = (-progress.value).coerceIn(0f, 0.03f)
-                    scaleX = 1f + rebound * 0.55f
+                    clip = shouldClip
                 }
                 .then(if (compact) Modifier.clearAndSetSemantics {} else Modifier)
                 .pointerInput(compact) {
@@ -104,13 +128,13 @@ internal fun ScrollCompactNavigation(
         Box(
             Modifier
                 .layout { measurable, _ ->
-                    val width = resolveScrollCompactExtent(expandedWidthPx, buttonSizePx, progress.value)
-                    val height = resolveScrollCompactExtent(expandedHeightPx, buttonSizePx, progress.value)
+                    val amount = progress.value
+                    if (amount <= 0f) return@layout layout(expandedWidthPx, expandedHeightPx) {}
+                    val width = resolveScrollCompactExtent(expandedWidthPx, buttonSizePx, amount)
+                    val height = resolveScrollCompactExtent(expandedHeightPx, buttonSizePx, amount)
                     val placeable = measurable.measure(Constraints.fixed(width, height))
                     layout(expandedWidthPx, expandedHeightPx) {
-                        if (progress.value > 0f) {
-                            placeable.placeRelative(0, (expandedHeightPx - height) / 2)
-                        }
+                        placeable.placeRelative(0, (expandedHeightPx - height) / 2)
                     }
                 }
                 .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
@@ -128,16 +152,29 @@ internal fun ScrollCompactNavigation(
                     else Modifier.clearAndSetSemantics {}),
             contentAlignment = Alignment.Center,
         ) {
-            AppIcon(
-                imageVector = if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
-                    resolveHomeNavigationBarIcon(currentItem, true)
-                } else resolveMaterialBottomBarIcon(currentItem, true),
-                contentDescription = "$currentLabel，展开底栏",
-                tint = accent,
-                modifier = Modifier.graphicsLayer {
-                    alpha = ((progress.value - 0.2f) / 0.8f).coerceIn(0f, 1f)
-                },
-            )
+            val compactSkinIconPath = uiSkinDecoration?.iconPathFor(currentItem, selected = true)
+            if (compactSkinIconPath != null) {
+                BottomBarSkinIcon(
+                    iconPath = compactSkinIconPath,
+                    contentDescription = "$currentLabel，展开底栏",
+                    selected = true,
+                    size = resolveBottomBarCompactSkinHomeIconSize(),
+                    modifier = Modifier.graphicsLayer {
+                        alpha = ((progress.value - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                    },
+                )
+            } else {
+                AppIcon(
+                    imageVector = if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                        resolveHomeNavigationBarIcon(currentItem, true)
+                    } else resolveMaterialBottomBarIcon(currentItem, true),
+                    contentDescription = "$currentLabel，展开底栏",
+                    tint = accent,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = ((progress.value - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                    },
+                )
+            }
         }
     }
 }

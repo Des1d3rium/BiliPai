@@ -143,7 +143,13 @@ internal class AmbientFrameController(
     private var generation = 0L
     fun invalidate() { generation++; presentation.clear() }
 
-    suspend fun run(source: AmbientFrameSource, width: Int, height: Int, policy: () -> AmbientRunPolicy) {
+    suspend fun run(
+        source: AmbientFrameSource,
+        width: Int,
+        height: Int,
+        onFrame: ((ImageBitmap?) -> Unit)? = null,
+        policy: () -> AmbientRunPolicy,
+    ) {
         val session = ++generation
         sessionMutex.withLock {
             val analyzer = AmbientFrameAnalyzer()
@@ -155,6 +161,9 @@ internal class AmbientFrameController(
             var reportAt = clock()
             try {
                 while (currentCoroutineContext().isActive && generation == session) {
+                    if (!policy().active) {
+                        source.release()
+                    }
                     // snapshotFlow waits without a timer while hidden or paused on the final frame.
                     val config = awaitAmbientSamplePolicy(lastRefresh, policy)
                     val started = clock()
@@ -174,6 +183,7 @@ internal class AmbientFrameController(
                             delay(2000)
                             lastRefresh = -1
                             presentation.clear()
+                            onFrame?.invoke(null)
                         } else {
                             // Surface 暂不可用（全屏切换重建中）：短间隔重试，避免模糊条回落黑底后
                             // 还要等满一个采样周期才恢复。
@@ -181,9 +191,12 @@ internal class AmbientFrameController(
                         }
                         continue
                     } else {
-                        sample.getPixels(pixels, 0, w, 0, 0, w, h)
-                        val raw = sample.copy(Bitmap.Config.ARGB_8888, false) ?: continue
                         val analyzed = withContext(Dispatchers.Default) {
+                            // source 的复用缓冲在本轮处理完成前不会再次采样。
+                            // 像素读取、快照复制和分析在同一 worker 顺序执行。
+                            sample.getPixels(pixels, 0, w, 0, 0, w, h)
+                            val raw = sample.copy(Bitmap.Config.ARGB_8888, false)
+                                ?: return@withContext null
                             val crop = analyzer.analyze(pixels, w, h, started)
                             val glow = if (config.glow) {
                                 // HardwareBufferRenderer 仅 API 34+ 可用；失败或低版本回退 CPU 内核。
@@ -198,11 +211,12 @@ internal class AmbientFrameController(
                             } else {
                                 raw
                             }
-                            crop to glow
-                        }
-                        val result = analyzed.second
+                            Triple(raw, crop, glow)
+                        } ?: continue
+                        val raw = analyzed.first
+                        val result = analyzed.third
                         val contentBounds = capturedBounds?.let { bounds ->
-                            val crop = analyzed.first
+                            val crop = analyzed.second
                             androidx.compose.ui.geometry.Rect(
                                 bounds.left + bounds.width * crop.left / w,
                                 bounds.top + bounds.height * crop.top / h,
@@ -244,10 +258,12 @@ internal class AmbientFrameController(
                             if (generation != session || !policy().active || policy().refreshGeneration != config.refreshGeneration) continue
                             oldCurrent.copy(glow = blended.asImageBitmap())
                         } else oldCurrent
-                        presentation.current = AmbientRenderFrame(raw.asImageBitmap(), result.asImageBitmap(), clock(),
+                        val rawFrame = raw.asImageBitmap()
+                        presentation.current = AmbientRenderFrame(rawFrame, result.asImageBitmap(), clock(),
                             if (config.refreshGeneration != lastRefresh) 48L else analyzer.transitionMs,
                             config.refreshGeneration, capturedBounds,
                             contentBoundsInWindow = contentBounds)
+                        onFrame?.invoke(rawFrame)
                         presentation.failureFadeAt = null
                         failures = 0; frames++
                         lastRefresh = config.refreshGeneration

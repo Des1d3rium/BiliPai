@@ -9,7 +9,8 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import kotlinx.coroutines.CoroutineScope
@@ -57,11 +58,26 @@ class InteractiveHighlight(
 
     private val highlight = com.android.purebilibili.core.ui.components.AppPressHighlight()
 
-    val modifier: Modifier = Modifier.drawWithContent {
-        drawContent()
-        val pill = Path().apply {
-            addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(size.minDimension / 2f)))
+    val modifier: Modifier = Modifier.drawWithCache {
+        val pill = createClipPath(size)
+        onDrawWithContent {
+            drawContent()
+            drawHighlight(pill)
         }
+    }
+
+    /** 玻璃捕获层先照亮材质，再绘制选中内容，避免加亮混合改变图标与文字的主题色。 */
+    val backgroundModifier: Modifier = Modifier.drawWithCache {
+        val pill = createClipPath(size)
+        onDrawBehind { drawHighlight(pill) }
+    }
+
+    // 轮廓只随绘制尺寸重建；按压进度和指尖位置仍在绘制阶段读取。
+    private fun createClipPath(size: Size): Path = Path().apply {
+        addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(size.minDimension / 2f)))
+    }
+
+    private fun DrawScope.drawHighlight(pill: Path) {
         clipPath(pill) {
             highlight.draw(
                 this,
@@ -93,6 +109,15 @@ class InteractiveHighlight(
         positionJob = animationScope.launch {
             positionAnimation.animateTo(startPosition, positionAnimationSpec)
         }
+    }
+
+    /** 不可见时直接清理手势高光，不启动回程动画。 */
+    suspend fun cancel() {
+        pressJob?.cancel()
+        positionJob?.cancel()
+        pressProgressAnimation.snapTo(0f)
+        requestedPosition = startPosition
+        positionAnimation.snapTo(startPosition)
     }
     /** Compatibility observer for side rails without an indicator feedback callback. */
     val gestureModifier: Modifier = Modifier.pointerInput(this) {

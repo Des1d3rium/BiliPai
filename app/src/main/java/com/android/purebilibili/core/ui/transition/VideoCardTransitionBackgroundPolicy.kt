@@ -162,6 +162,8 @@ internal fun shouldApplyVideoCardTransitionSnapshotOnRouteShell(
 
 internal data class VideoCardTransitionBackgroundFrame(
     val blurRadiusPx: Float,
+    /** 模糊混合强度（引擎 BLUR_ALPHA 通道语义）：恒定半径下经 layerAlpha 合成渐进模糊。 */
+    val blurAlpha: Float = 1f,
     val scrimAlpha: Float,
     val contentScale: Float,
     val useLightScrimTint: Boolean = false,
@@ -173,6 +175,8 @@ internal data class VideoCardTransitionBackgroundFrame(
 
 internal data class VideoCardTransitionBackgroundState(
     val progressProvider: () -> Float = { 0f },
+    /** 背景遮罩独立深度（引擎 maskAlpha 通道）；null 时跟随 [progressProvider]。 */
+    val maskProgressProvider: (() -> Float)? = null,
     val sourceRouteProvider: () -> String? = { null },
     val sourceKeyProvider: () -> String? = { null },
     val phaseProvider: () -> VideoCardTransitionBackgroundPhase = {
@@ -193,7 +197,6 @@ internal data class VideoCardTransitionBackgroundState(
      * 默认值仅供未接入导航宿主的调用方兜底；导航宿主应显式选择返回策略。
      */
     val preferWholeCardReturnProvider: () -> Boolean = { true },
-    val returnContentFollowProgressEnabledProvider: () -> Boolean = { true },
     val motionTierProvider: () -> MotionTier = { MotionTier.Normal },
     val isLightBackgroundProvider: () -> Boolean = { false },
     val realtimeBlurEnabledProvider: () -> Boolean = { false },
@@ -388,10 +391,16 @@ internal fun resolveVideoCardTransitionBackgroundFrame(
     /** 设备物理屏圆角（px）；0 表示未知，走 24dp 兜底。 */
     deviceCornerRadiusPx: Float = 0f,
     scaleReduction: Float = VIDEO_CARD_TRANSITION_BACKGROUND_SCALE_REDUCTION,
+    /** 背景遮罩独立深度（引擎 maskAlpha 通道）；缺省跟随 progress。 */
+    maskProgress: Float = progress,
 ): VideoCardTransitionBackgroundFrame {
     val clamped = progress.coerceIn(0f, 1f)
     val depthProgress = resolveVideoCardTransitionDepthProgress(
         progress = clamped,
+        phase = phase,
+    )
+    val maskDepthProgress = resolveVideoCardTransitionDepthProgress(
+        progress = maskProgress.coerceIn(0f, 1f),
         phase = phase,
     )
     val blurStrength = resolveVideoCardTransitionBlurStrength(depthProgress)
@@ -436,8 +445,9 @@ internal fun resolveVideoCardTransitionBackgroundFrame(
             maxRadiusPx = maxBlurRadiusPx,
             quantumPx = blurQuantumPx,
         ),
+        blurAlpha = blurStrength,
         scrimAlpha = resolveVideoCardTransitionBackgroundScrimAlpha(
-            depthProgress = depthProgress,
+            depthProgress = maskDepthProgress,
             phase = phase,
             motionTier = motionTier,
             isLightBackground = isLightBackground,
@@ -669,6 +679,7 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
     realtimeBlurEnabledProvider: () -> Boolean = { false },
     scaleReductionProvider: () -> Float = { VIDEO_CARD_TRANSITION_RELATED_SCALE_REDUCTION },
     sourceBoundsProvider: () -> Rect? = { null },
+    wallpaperBackdropVisibleProvider: () -> Boolean = { false },
 ): Modifier {
     val view = LocalView.current
     val screenDensity = LocalDensity.current.density
@@ -726,7 +737,11 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
     return this
         .drawWithContent {
             val frame = frameState.value
-            if (shouldDrawVideoCardTransitionScaleGapFill(frame.contentScale)) {
+            if (shouldDrawVideoCardTransitionScaleGapFill(
+                    frame.contentScale,
+                    wallpaperBackdropVisibleProvider(),
+                )
+            ) {
                 drawRect(
                     resolveVideoCardTransitionScaleGapFillColor(
                         isLightBackground = frame.useLightScrimTint,
@@ -842,9 +857,14 @@ internal fun resolveVideoCardTransitionNavBackdropColor(
 /**
  * 景深 scale<1 时，缩放层四周会露出父级/窗口底色。
  * 用与 blur scrim 同向的不透明填充盖住空隙，避免预测性返回读成右侧白条。
+ * 全局壁纸开启时不画：不透明白/黑填充会压住壁纸底色，缩放边缘露出与壁纸
+ * 不一致的一圈实色；跳过后空隙露出主题 backing 色，与来源页壁纸观感连贯。
  */
-internal fun shouldDrawVideoCardTransitionScaleGapFill(contentScale: Float): Boolean {
-    return contentScale < 0.999f
+internal fun shouldDrawVideoCardTransitionScaleGapFill(
+    contentScale: Float,
+    wallpaperBackdropVisible: Boolean = false,
+): Boolean {
+    return contentScale < 0.999f && !wallpaperBackdropVisible
 }
 
 internal fun resolveVideoCardTransitionScaleGapFillColor(
@@ -915,6 +935,7 @@ internal fun shouldLiveRecordVideoCardTransitionSnapshot(
 @Composable
 internal fun Modifier.videoCardTransitionBackgroundEffect(
     progressProvider: () -> Float,
+    maskProgressProvider: (() -> Float)? = null,
     phaseProvider: () -> VideoCardTransitionBackgroundPhase,
     exposureProvider: () -> VideoCardTransitionExposure,
     isGestureRestoreInProgressProvider: () -> Boolean = { false },
@@ -925,6 +946,7 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
     sourceBoundsProvider: () -> Rect? = { null },
     snapshotHandle: VideoCardTransitionSnapshotHandle? = null,
     reuseJustRecordedSourceForHandoff: Boolean = false,
+    wallpaperBackdropVisibleProvider: () -> Boolean = { false },
 ): Modifier {
     val isHostOwnedSnapshot = snapshotHandle != null
     // A host-owned handle already supplies both resources; allocate the fallback only when
@@ -1109,6 +1131,8 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             return@drawWithContent
         }
         val activeProgress = progressProvider()
+        // 遮罩走独立弹簧通道（引擎 maskAlpha）：压暗先于模糊到位。
+        val activeMaskProgress = maskProgressProvider?.invoke() ?: activeProgress
         val activeMotionTier = motionTierProvider()
         val snapshotBlurActive = shouldUseVideoCardTransitionSnapshotBlur(
             exposure = activeExposure,
@@ -1147,7 +1171,7 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             drawContent()
             val isLight = isLightBackgroundProvider()
             val scrimAlpha = resolveVideoCardTransitionBackgroundScrimAlpha(
-                depthProgress = resolveVideoCardTransitionDepthProgress(activeProgress, activePhase),
+                depthProgress = resolveVideoCardTransitionDepthProgress(activeMaskProgress, activePhase),
                 phase = activePhase,
                 motionTier = activeMotionTier,
                 isLightBackground = isLight,
@@ -1168,6 +1192,7 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             density = density,
             deviceCornerRadiusPx = deviceCornerRadiusPx,
             scaleReduction = scaleReductionProvider(),
+            maskProgress = activeMaskProgress,
         )
 
         // OPENING 首录；预测/返回 DL stale 时重录。
@@ -1240,6 +1265,17 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             }
         }
 
+        // 恒定半径 + 合成混合，与 Host 层同语义：模糊只光栅化一次，
+        // 锐利原层垫底按混合强度叠合，不依赖 live 内容垫底。
+        val fixedBlurRadiusPx = if (frame.blurRadiusPx > 0.01f) {
+            resolveVideoCardTransitionMaxBlurRadiusPx(activeMotionTier, density)
+        } else {
+            0f
+        }
+        val blendPivot = resolveVideoCardTransitionBackgroundScalePivotOffset(
+            sourceBounds = sourceBoundsProvider(),
+            canvasSize = size,
+        )
         applyVideoCardTransitionSnapshotFrame(
             contentLayer = contentLayer,
             snapshotState = snapshotState,
@@ -1247,9 +1283,14 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             canvasSize = size,
             sourceBounds = sourceBoundsProvider(),
             layerAlpha = frozenLayerAlpha,
-            rasterScale = effectiveSnapshotHandle.prepareEffectLayer(this, frame.blurRadiusPx),
+            rasterScale = effectiveSnapshotHandle.prepareEffectLayer(this, fixedBlurRadiusPx),
+            blurRadiusPxOverride = fixedBlurRadiusPx,
         )
-        if (!liveHandoffActive && shouldDrawVideoCardTransitionScaleGapFill(frame.contentScale)) {
+        if (!liveHandoffActive && shouldDrawVideoCardTransitionScaleGapFill(
+                frame.contentScale,
+                wallpaperBackdropVisibleProvider(),
+            )
+        ) {
             drawRect(
                 resolveVideoCardTransitionScaleGapFillColor(
                     isLightBackground = frame.useLightScrimTint,
@@ -1257,6 +1298,12 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
                 )
             )
         }
+        effectiveSnapshotHandle.drawSharpSourceAligned(
+            scope = this,
+            contentScale = frame.contentScale,
+            pivot = blendPivot,
+            alpha = resolveVideoCardSharpSnapshotAlpha(frozenLayerAlpha, frame.blurAlpha),
+        )
         drawLayer(contentLayer)
         VideoCardTransitionDiagnostics.onSourceLayerDrawn()
 

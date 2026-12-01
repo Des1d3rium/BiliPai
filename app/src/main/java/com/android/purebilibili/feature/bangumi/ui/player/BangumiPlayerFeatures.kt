@@ -36,7 +36,7 @@ data class BangumiPlayerFeatures(
     val commentOnLeft: Boolean = false,
     val commentWidthDp: Int = 0,
     val commentCloseProgressProvider: () -> Float = { 0f },
-    val onCommentClick: () -> Unit = {},
+    val onCommentClick: (() -> Unit)? = null,
     val onDanmakuInputClick: () -> Unit = {},
     val isInPipMode: Boolean = false,
     val onPipClick: () -> Unit = {},
@@ -49,7 +49,13 @@ data class BangumiPlayerFeatures(
     val onSaveCover: () -> Unit = {},
     val onDownloadAudio: () -> Unit = {},
     val sleepTimerMinutes: Int? = null,
+    val sleepDeadlineMs: () -> Long? = { null },
     val onSleepTimerChange: (Int?) -> Unit = {},
+    val abLoopState: com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState =
+        com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState(),
+    val onSetAbLoopPointA: () -> Unit = {},
+    val onSetAbLoopPointB: () -> Unit = {},
+    val onClearAbLoop: () -> Unit = {},
     val subtitle: BangumiSubtitleState = BangumiSubtitleState(),
 )
 

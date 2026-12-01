@@ -1,7 +1,11 @@
 // 文件路径: feature/dynamic/DynamicScreen.kt
 package com.android.purebilibili.feature.dynamic
 
+import com.android.purebilibili.feature.dynamic.components.DynamicUserMenuAnchor
+
+import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation.tabIndicatorPosition
+import com.android.purebilibili.core.ui.common.verticalPriorityHorizontalPagerSwipe
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 
 import com.android.purebilibili.core.ui.AppContentColors
@@ -30,9 +34,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import com.android.purebilibili.core.ui.components.appActionClickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -49,7 +53,7 @@ import com.android.purebilibili.feature.dynamic.components.DynamicSelfAvatar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import com.android.purebilibili.core.ui.components.AppSurface
 import androidx.compose.material3.Button
 import com.android.purebilibili.core.ui.components.AppListItem
 import com.android.purebilibili.core.ui.components.AppRadioButton
@@ -68,6 +72,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.geometry.Offset
@@ -78,6 +83,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,7 +128,7 @@ import com.android.purebilibili.feature.dynamic.components.DynamicCardInteractio
 import com.android.purebilibili.feature.dynamic.components.DynamicCardNavigationActions
 import com.android.purebilibili.feature.dynamic.components.DynamicCardPresentation
 import com.android.purebilibili.feature.dynamic.components.DynamicSidebar
-import com.android.purebilibili.feature.dynamic.components.DynamicUserLiveBadge
+import com.android.purebilibili.feature.dynamic.components.DynamicUserAvatarWithLiveBadge
 import com.android.purebilibili.feature.dynamic.components.DynamicTopBarWithTabs
 import com.android.purebilibili.core.ui.rememberAppVisibilityOffIcon
 import com.android.purebilibili.core.ui.rememberAppVisibilityOnIcon
@@ -215,27 +222,31 @@ fun DynamicScreen(
     val context = LocalContext.current
     var pendingMessageShare by remember { mutableStateOf<com.android.purebilibili.data.model.response.DynamicItem?>(null) }
     val dynamicMenuScope = rememberCoroutineScope()
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val showFeedback: (String) -> Unit = { feedbackMessage ->
+        if (feedbackMessage.isNotBlank()) {
+            dynamicMenuScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = feedbackMessage,
+                    duration = androidx.compose.material3.SnackbarDuration.Short,
+                )
+            }
+        }
+    }
     val saveDynamicFallback: (com.android.purebilibili.data.model.response.DynamicItem) -> Unit = { item ->
         dynamicMenuScope.launch {
             val saved = saveDynamicImageToGallery(context, item)
-            android.widget.Toast.makeText(
-                context,
-                if (saved) "已保存动态图片" else "保存动态失败",
-                android.widget.Toast.LENGTH_SHORT,
-            ).show()
+            showFeedback(if (saved) "已保存动态图片" else "保存动态失败")
         }
     }
-    val checkDynamicFallback: (String) -> Unit = { id ->
-        viewModel.checkDynamic(id) { _, message ->
-            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-        }
+    val checkDynamicFallback: (String, String?) -> Unit = { id, text ->
+        onCheckDynamicClick?.invoke(id) ?: viewModel.checkDynamic(id, text)
     }
 
     val unfoldRelatedDynamics: (String) -> Unit = { id ->
         viewModel.unfoldRelatedDynamics(id) { _, message ->
-            if (message.isNotBlank()) {
-                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-            }
+            showFeedback(message)
         }
     }
 
@@ -245,6 +256,81 @@ fun DynamicScreen(
     val selfUser by viewModel.selfUser.collectAsStateWithLifecycle()
     val selfUid = accountIdentity.mid ?: 0L
     var showAuthorSearch by rememberSaveable(selfUid) { mutableStateOf(false) }
+    var showFilterSheet by remember(selfUid) { mutableStateOf(false) }
+    val persistedFeedTypeFilters by remember(context) {
+        com.android.purebilibili.core.store.home.DynamicSettingsStore.observeFeedTypeFilters(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.home.DynamicFeedTypeFilterPreferences()
+    )
+    var selectedFollowGroupTagId by remember(selfUid) { mutableStateOf<Long?>(null) }
+    val feedFilterState = remember(selectedFollowGroupTagId, persistedFeedTypeFilters) {
+        DynamicFeedFilterState(
+            selectedFollowGroupTagId = selectedFollowGroupTagId,
+            hideForward = persistedFeedTypeFilters.hideForward,
+            hideLottery = persistedFeedTypeFilters.hideLottery,
+            hideGoods = persistedFeedTypeFilters.hideGoods,
+            hideReserve = persistedFeedTypeFilters.hideReserve,
+            hideArticle = persistedFeedTypeFilters.hideArticle,
+            hideLiveRcmd = persistedFeedTypeFilters.hideLiveRcmd,
+        )
+    }
+    var followGroups by remember(selfUid) { mutableStateOf<List<com.android.purebilibili.data.model.response.RelationTagItem>>(emptyList()) }
+    var followGroupMembersCache by remember(selfUid) { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
+    var loadingGroupTagIds by remember(selfUid) { mutableStateOf<Set<Long>>(emptySet()) }
+    val selectedFollowGroupMembers = feedFilterState.selectedFollowGroupTagId?.let { followGroupMembersCache[it] }
+    val isLoadingSelectedGroupMembers = feedFilterState.selectedFollowGroupTagId?.let { it in loadingGroupTagIds } == true
+    val openFilterSheet: () -> Unit = {
+        showFilterSheet = true
+        if (followGroups.isEmpty() && selfUid > 0L) {
+            val requestUid = selfUid
+            dynamicMenuScope.launch {
+                com.android.purebilibili.data.repository.ActionRepository.getFollowGroupTags().onSuccess { tags ->
+                    if (TokenManager.accountIdentity.value.mid == requestUid) {
+                        followGroups = tags
+                            .filter { it.tagid != 0L }
+                            .sortedBy { it.tagid != -10L }
+                    }
+                }
+            }
+        }
+    }
+    val selectFollowGroup: (Long?) -> Unit = { tagId ->
+        selectedFollowGroupTagId = tagId
+        if (tagId != null && !followGroupMembersCache.containsKey(tagId) && tagId !in loadingGroupTagIds) {
+            val requestUid = selfUid
+            loadingGroupTagIds = loadingGroupTagIds + tagId
+            dynamicMenuScope.launch {
+                try {
+                    com.android.purebilibili.data.repository.ActionRepository.getFollowGroupMemberMids(tagId)
+                        .onSuccess { mids ->
+                            if (TokenManager.accountIdentity.value.mid == requestUid) {
+                                followGroupMembersCache = followGroupMembersCache + (tagId to mids)
+                            }
+                        }
+                } finally {
+                    if (TokenManager.accountIdentity.value.mid == requestUid) {
+                        loadingGroupTagIds = loadingGroupTagIds - tagId
+                    }
+                }
+            }
+        }
+    }
+    val updateFeedTypeFilter: (DynamicFeedFilterState) -> Unit = { next ->
+        selectedFollowGroupTagId = next.selectedFollowGroupTagId
+        dynamicMenuScope.launch {
+            com.android.purebilibili.core.store.home.DynamicSettingsStore.setFeedTypeFilters(
+                context = context,
+                filters = com.android.purebilibili.core.store.home.DynamicFeedTypeFilterPreferences(
+                    hideForward = next.hideForward,
+                    hideLottery = next.hideLottery,
+                    hideGoods = next.hideGoods,
+                    hideReserve = next.hideReserve,
+                    hideArticle = next.hideArticle,
+                    hideLiveRcmd = next.hideLiveRcmd,
+                ),
+            )
+        }
+    }
     val authorSearchSource = com.android.purebilibili.core.ui.components.rememberAppGlassMenuSource()
     var authorFeedTabEnabled by rememberSaveable(selfUid) { mutableStateOf(false) }
     val authorSearchLoading by viewModel.authorSearchLoading.collectAsStateWithLifecycle()
@@ -291,6 +377,12 @@ fun DynamicScreen(
         mutableStateOf(com.android.purebilibili.data.model.response.DynamicPublishDraft(text = ""))
     }
     var pendingReport by remember { mutableStateOf<com.android.purebilibili.feature.dynamic.components.DynamicManageAction.Report?>(null) }
+    var pendingQuickFilterFeedback by remember(selfUid) {
+        mutableStateOf<com.android.purebilibili.feature.plugin.QuickContentFilterTarget?>(null)
+    }
+    var editingQuickFilterTarget by remember(selfUid) {
+        mutableStateOf<com.android.purebilibili.feature.plugin.QuickContentFilterTarget?>(null)
+    }
     val manageActionCallback: (com.android.purebilibili.feature.dynamic.components.DynamicManageAction) -> Unit = { action ->
         com.android.purebilibili.feature.dynamic.components.dispatchDynamicManageAction(
             action = action,
@@ -302,33 +394,38 @@ fun DynamicScreen(
                 editingDraft = it.initialDraft
                 showPublishDialog = true
             },
-            onNotInterested = {
-                viewModel.handleManageAction(it) { _, message ->
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            onNotInterested = { notInterested ->
+                val matchedItem = (state.items + state.userItems + state.timelinePages.values.flatMap { it.items })
+                    .firstOrNull { it.id_str == notInterested.dynamicId }
+                viewModel.handleManageAction(notInterested) { success, message ->
+                    if (success && matchedItem != null) {
+                        pendingQuickFilterFeedback =
+                            com.android.purebilibili.feature.plugin.QuickContentFilterTarget.fromDynamic(matchedItem)
+                    } else {
+                        showFeedback(message)
+                    }
                 }
             },
             onOther = {
                 viewModel.handleManageAction(it) { _, message ->
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                    showFeedback(message)
                 }
             },
         )
     }
     //  [新增] 动态 Feed 布局模式（瀑布流 / 列表）
-    val dynamicFeedLayoutMode by SettingsManager.getDynamicFeedLayoutMode(context)
+    val dynamicFeedLayoutMode by remember(context) { SettingsManager.getDynamicFeedLayoutMode(context) }
         .collectAsStateWithLifecycle(initialValue = SettingsManager.DynamicFeedLayoutMode.WATERFALL)
 
-    val dynamicVisibleTabIds by SettingsManager.getDynamicTabVisibleTabs(context)
+    val dynamicVisibleTabIds by remember(context) { SettingsManager.getDynamicTabVisibleTabs(context) }
         .collectAsStateWithLifecycle(initialValue = defaultDynamicTabVisibleIds)
-    val dynamicTabOrder by SettingsManager.getDynamicTabOrder(context)
+    val dynamicTabOrder by remember(context) { SettingsManager.getDynamicTabOrder(context) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val dynamicTopBarCollapseOnScroll by SettingsManager
-        .getDynamicTopBarCollapseOnScroll(context)
+    val dynamicTopBarCollapseOnScroll by remember(context) { SettingsManager.getDynamicTopBarCollapseOnScroll(context) }
         .collectAsStateWithLifecycle(initialValue = false)
     // Keep the restored inset while DataStore reconnects after returning from a child page.
     var restoredTopActionsCollapsed by rememberSaveable { mutableStateOf(false) }
-    val dynamicTopActionsCollapsed by SettingsManager
-        .getDynamicTopActionsCollapsed(context)
+    val dynamicTopActionsCollapsed by remember(context) { SettingsManager.getDynamicTopActionsCollapsed(context) }
         .collectAsStateWithLifecycle(initialValue = restoredTopActionsCollapsed)
     SideEffect { restoredTopActionsCollapsed = dynamicTopActionsCollapsed }
     val visibleTabs = remember(dynamicVisibleTabIds, dynamicTabOrder, authorFeedTabEnabled) {
@@ -366,13 +463,15 @@ fun DynamicScreen(
     val displayedTabIndex = pagerState.settledPage.coerceIn(0, visibleTabs.lastIndex.coerceAtLeast(0))
     val displayedLogicalTab = resolveDynamicSettledLogicalTab(displayedTabIndex, visibleTabs)
         ?: activeSelectedTab
-    val shouldShowUpPanel = shouldShowDynamicUpPanel(displayedLogicalTab)
     val activeListState = listStates[displayedLogicalTab]
     val pagerMotionSpec = AppMotionTokens.emphasizedSpec<Float>()
 
     LaunchedEffect(activeSelectedTab, pagerState.pageCount) {
         val targetIndex = visibleTabs.indexOfFirst { it.logicalIndex == activeSelectedTab }
-        if (targetIndex in visibleTabs.indices && targetIndex != pagerState.settledPage) {
+        if (targetIndex in visibleTabs.indices &&
+            !pagerState.isTabSelectionInProgress &&
+            targetIndex != pagerState.settledPage
+        ) {
             animatePagerSelection(
                 pagerState = pagerState,
                 targetPage = targetIndex,
@@ -398,16 +497,11 @@ fun DynamicScreen(
 
     //  布局模式状态（侧边栏/横向）
     val displayMode by viewModel.displayMode.collectAsStateWithLifecycle()
+    val sidebarLiveUsersVisible by viewModel.sidebarLiveUsersVisible.collectAsStateWithLifecycle()
     val upListVisible by remember(context) {
         com.android.purebilibili.core.store.home.DynamicSettingsStore.observeUpListVisible(context)
     }.collectAsStateWithLifecycle(initialValue = true)
-    val shouldShowHorizontalUserList = remember(displayMode, displayedLogicalTab, upListVisible) {
-        upListVisible &&
-        shouldShowDynamicHorizontalUserList(
-            isHorizontalMode = displayMode.isHorizontalUserList(),
-            selectedTab = displayedLogicalTab
-        )
-    }
+    val shouldShowHorizontalUserList = upListVisible && displayMode.isHorizontalUserList()
 
     val appThemeConfig = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
     // 顶部高斯模糊使用独立 Haze 源；液态玻璃的 Backdrop 渐进模糊仍单独由
@@ -431,11 +525,13 @@ fun DynamicScreen(
         scope.launch {
             when (resolveDynamicTabReselectAction(displayedTabIndex, visibleIndex)) {
                 DynamicTabReselectAction.SCROLL_TO_TOP -> {
-                    activeListState?.animateScrollToItem(0)
+                    activeListState?.animateScrollToTop()
                 }
                 DynamicTabReselectAction.SWITCH_TAB -> {
                     // Reuse the shared pager-follow deformation: tap switching now drives the
                     // same indicator stretch, scale and settle motion as other tab docks.
+                    resolveDynamicSettledLogicalTab(visibleIndex, visibleTabs)
+                        ?.let(viewModel::setSelectedTab)
                     animatePagerSelection(pagerState, visibleIndex)
                 }
             }
@@ -451,7 +547,7 @@ fun DynamicScreen(
 
     val density = LocalDensity.current
     val statusBarHeight = WindowInsets.statusBars.getTop(density).let { with(density) { it.toDp() } }
-    val appNavigationSettings by SettingsManager.getAppNavigationSettings(context)
+    val appNavigationSettings by remember(context) { SettingsManager.getAppNavigationSettings(context) }
         .collectAsStateWithLifecycle(initialValue = AppNavigationSettings())
     val shouldAutoCollapseBottomBar = shouldAutoCollapseDynamicBottomBar(
         visibilityMode = appNavigationSettings.bottomBarVisibilityMode
@@ -483,7 +579,6 @@ fun DynamicScreen(
             } else {
                 0.dp
             }
-    val pullRefreshState = rememberPullToRefreshState()
 
     // GIF 图片加载器
     val gifImageLoader = context.imageLoader
@@ -517,7 +612,7 @@ fun DynamicScreen(
     }
     val handleUserSelection = remember(selectedUserId, displayedLogicalTab) {
         { clickedUserId: Long? ->
-            val targetTab = if (shouldShowDynamicUpPanel(displayedLogicalTab)) displayedLogicalTab else 0
+            val targetTab = resolveDynamicAuthorSelectionTab(displayedLogicalTab)
             // 番剧内的作者搜索回到全部；投稿和专栏的作者选择保留当前分类。
             if (targetTab == 0) authorFeedTabEnabled = true
             viewModel.setSelectedTab(targetTab)
@@ -564,6 +659,7 @@ fun DynamicScreen(
     val activeError = activePresentation.error
     // 分类直接过滤作者动态；当前页尚无匹配项时仍按原分页链路继续加载。
     val allowAutomaticLoadMore = isCurrentPage
+    val isSelectedUserFeedEmpty = isSelectedUserTabActive && filteredItems.isEmpty()
 
     var handledUserListRefreshBoundary by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(
@@ -593,6 +689,7 @@ fun DynamicScreen(
         activeError,
         currentHasMore,
         allowAutomaticLoadMore,
+        isSelectedUserFeedEmpty,
     ) {
         derivedStateOf {
             val state = activeListState ?: return@derivedStateOf false
@@ -608,6 +705,7 @@ fun DynamicScreen(
                 isLoading = activeLoading,
                 hasMore = currentHasMore,
                 error = activeError,
+                isSelectedUserFeedEmpty = isSelectedUserFeedEmpty,
             )
         }
     }
@@ -622,7 +720,9 @@ fun DynamicScreen(
         isCurrentPage,
         selectedUserId,
         isSelectedUserTabActive,
-        displayedLogicalTab
+        displayedLogicalTab,
+        // A page can advance without changing the filtered list or showing a loading frame.
+        state.userLoadedPageCount.takeIf { isSelectedUserTabActive },
     ) {
         if (isCurrentPage && shouldLoadMore) {
             if (isSelectedUserTabActive) {
@@ -663,6 +763,7 @@ fun DynamicScreen(
     }
 
     // 瀑布流 lane 会切换首个可见 item，index 不适合判断方向；改用 nested-scroll 增量。
+    val globalFeedScrollInProgress = LocalHomeFeedScrollInProgress.current
     val bottomBarScrollState = remember { mutableStateOf(DynamicBottomBarScrollState()) }
     val currentActiveListState by rememberUpdatedState(activeListState)
     val bottomBarScrollConnection = com.android.purebilibili.core.ui.rememberBottomBarScrollHideConnection(
@@ -684,6 +785,7 @@ fun DynamicScreen(
             }
         },
         hideState = bottomBarScrollState,
+        feedScrollInProgress = globalFeedScrollInProgress,
     )
 
     LaunchedEffect(filteredItems.size, activeLoading, displayedLogicalTab, isSelectedUserTabActive) {
@@ -707,13 +809,20 @@ fun DynamicScreen(
     }
 
     // 与推荐页共用「列表正在滑」信号，驱动底栏搜索胶囊展开/收起。
-    val globalFeedScrollInProgress = LocalHomeFeedScrollInProgress.current
     val isListScrollInProgress by remember(activeListState) {
         derivedStateOf { activeListState?.isScrollInProgress == true }
     }
-    if (isCurrentPage) {
-        SideEffect {
-            globalFeedScrollInProgress.value = isListScrollInProgress
+    LaunchedEffect(isCurrentPage, activeListState) {
+        if (!isCurrentPage) {
+            globalFeedScrollInProgress.value = false
+            return@LaunchedEffect
+        }
+        snapshotFlow { isListScrollInProgress }.collect { scrolling ->
+            if (!scrolling && !isSelectedUserTabActive) {
+                globalFeedScrollInProgress.value = false
+            } else if (scrolling) {
+                globalFeedScrollInProgress.value = true
+            }
         }
     }
     DisposableEffect(isCurrentPage) {
@@ -738,6 +847,12 @@ fun DynamicScreen(
 
     AppScaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            com.android.purebilibili.core.ui.components.AppSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = com.android.purebilibili.core.ui.LocalBottomBarContentPadding.current),
+            )
+        },
         containerColor = Color.Transparent // 透明背景以显示渐变
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -753,21 +868,28 @@ fun DynamicScreen(
             //  [新增] 模式切换动画
             val modeEnterFadeSpec = AppMotionTokens.emphasizedSpec<Float>()
             val modeExitFadeSpec = AppMotionTokens.standardSpec<Float>()
+            val modeMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
+                !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
             var activeDynamicBackdrop by remember { mutableStateOf<Backdrop?>(null) }
             AnimatedContent(
                 targetState = displayMode,
                 transitionSpec = {
-                    //  根据切换方向使用不同动画
-                    val slideDirection = if (targetState.isHorizontalUserList()) {
-                        // 从侧边栏切换到横向：向左滑出+淡出，向左滑入+淡入
-                        (slideInHorizontally { -it / 4 } + fadeIn(animationSpec = modeEnterFadeSpec)) togetherWith
-                        (slideOutHorizontally { it / 4 } + fadeOut(animationSpec = modeExitFadeSpec))
+                    if (!modeMotionEnabled) {
+                        (androidx.compose.animation.EnterTransition.None togetherWith
+                            androidx.compose.animation.ExitTransition.None).using(null)
                     } else {
-                        // 从横向切换到侧边栏：向右滑出+淡出，向右滑入+淡入
-                        (slideInHorizontally { it / 4 } + fadeIn(animationSpec = modeEnterFadeSpec)) togetherWith
-                        (slideOutHorizontally { -it / 4 } + fadeOut(animationSpec = modeExitFadeSpec))
+                        //  根据切换方向使用不同动画
+                        val slideDirection = if (targetState.isHorizontalUserList()) {
+                            // 从侧边栏切换到横向：向左滑出+淡出，向左滑入+淡入
+                            (slideInHorizontally { -it / 4 } + fadeIn(animationSpec = modeEnterFadeSpec)) togetherWith
+                            (slideOutHorizontally { it / 4 } + fadeOut(animationSpec = modeExitFadeSpec))
+                        } else {
+                            // 从横向切换到侧边栏：向右滑出+淡出，向右滑入+淡入
+                            (slideInHorizontally { it / 4 } + fadeIn(animationSpec = modeEnterFadeSpec)) togetherWith
+                            (slideOutHorizontally { -it / 4 } + fadeOut(animationSpec = modeExitFadeSpec))
+                        }
+                        slideDirection.using(SizeTransform(clip = false))
                     }
-                    slideDirection.using(SizeTransform(clip = false))
                 },
                 label = "displayModeTransition"
             ) { targetMode ->
@@ -801,10 +923,13 @@ fun DynamicScreen(
                             DynamicSidebar(
                                 chromeBackdrop = dynamicDockBackdrop,
                                 users = displayUsers,
-                                selectedUserId = selectedUserId,
+                                selectedUserId = selectedUserId.takeIf { isSelectedUserTabActive },
                                 selfUid = selfUid,
                                 isExpanded = isSidebarExpanded,
                                 userListState = sidebarUserListState,
+                                showLiveUsers = sidebarLiveUsersVisible,
+                                onToggleLiveUsers = viewModel::toggleSidebarLiveUsers,
+                                onLiveClick = onLiveClick,
                                 onUserClick = { userId ->
                                     handleUserSelection(userId)
                                     if (targetMode.isDrawer() && isSidebarExpanded) {
@@ -833,7 +958,7 @@ fun DynamicScreen(
                                 .fillMaxSize()
                                 .padding(padding)
                         ) {
-                        if (shouldShowUpPanel && !sidebarOnRight && (!targetMode.isDrawer() || isSidebarExpanded)) {
+                        if (!sidebarOnRight && (!targetMode.isDrawer() || isSidebarExpanded)) {
                             UpPanelSidebar()
                         }
 
@@ -858,12 +983,24 @@ fun DynamicScreen(
                             ) {
                             HorizontalPager(
                                 state = pagerState,
-                                userScrollEnabled = true,
+                                userScrollEnabled = false,
                                 modifier = Modifier
-                                    .fillMaxSize(),
+                                    .fillMaxSize()
+                                    .verticalPriorityHorizontalPagerSwipe(pagerState),
                                 key = { page -> resolveDynamicPagerTabKey(visibleTabs, page) }
                             ) { page ->
-                                val tab = visibleTabs.getOrNull(page) ?: return@HorizontalPager
+                                val pageScrollBarAllowed = remember(pagerState, page) {
+                                    derivedStateOf {
+                                        pagerState.settledPage == page && !pagerState.isScrollInProgress
+                                    }
+                                }
+                                CompositionLocalProvider(
+                                    com.android.purebilibili.core.ui.components.LocalScrollBarAllowed provides (
+                                        com.android.purebilibili.core.ui.components.LocalScrollBarAllowed.current &&
+                                            pageScrollBarAllowed.value
+                                    )
+                                ) {
+                                val tab = visibleTabs.getOrNull(page) ?: return@CompositionLocalProvider
                                 val pageListState = requireNotNull(listStates[tab.logicalIndex])
                                 val pagePresentation = remember(
                                     state,
@@ -872,12 +1009,28 @@ fun DynamicScreen(
                                 ) {
                                     resolveDynamicPagePresentation(state, tab.logicalIndex, selectedUserId)
                                 }
-                                val pageDividerIndex = remember(pagePresentation) {
+                                val pageFilteredItems = remember(
+                                    pagePresentation.items,
+                                    feedFilterState,
+                                    selectedFollowGroupMembers,
+                                ) {
+                                    filterDynamicFeedItems(
+                                        items = pagePresentation.items,
+                                        filter = feedFilterState,
+                                        selectedGroupMemberMids = selectedFollowGroupMembers,
+                                    )
+                                }
+                                LaunchedEffect(pagePresentation.items, feedFilterState) {
+                                    if (feedFilterState.hasTypeFilter) {
+                                        recordFilteredDynamicFeedTypeHits(pagePresentation.items, feedFilterState)
+                                    }
+                                }
+                                val pageDividerIndex = remember(pagePresentation, pageFilteredItems) {
                                     if (pagePresentation.isSelectedUserFeed) {
                                         -1
                                     } else {
                                         resolveOldContentDividerIndex(
-                                            displayKeys = pagePresentation.items.map(::dynamicFeedItemKey),
+                                            displayKeys = pageFilteredItems.map(::dynamicFeedItemKey),
                                             boundaryKey = pagePresentation.incrementalRefreshBoundaryKey,
                                             showDivider = pagePresentation.incrementalPrependedCount > 0
                                         )
@@ -896,10 +1049,11 @@ fun DynamicScreen(
                                 // Overlay top bar (not Scaffold-padded) — anchor indicator under chrome.
                                 val dynamicRefreshIndicatorTopInset =
                                     statusBarHeight + pageListTopExtra
+                                val pagePullRefreshState = rememberPullToRefreshState()
                                 AdaptivePullToRefreshBox(
-                                    isRefreshing = isRefreshing,
+                                    isRefreshing = isRefreshing && tab.logicalIndex == activeSelectedTab,
                                     onRefresh = { viewModel.refresh(tab.logicalIndex) },
-                                    state = pullRefreshState,
+                                    state = pagePullRefreshState,
                                     indicatorTopInset = dynamicRefreshIndicatorTopInset,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
@@ -916,7 +1070,7 @@ fun DynamicScreen(
                                         onOpenSelectedUser = {
                                             selectedUserId?.takeIf { it > 0L }?.let(onUserClick)
                                         },
-                                        filteredItems = pagePresentation.items,
+                                        filteredItems = pageFilteredItems,
                                         listState = pageListState,
                                         statusBarHeight = statusBarHeight,
                                         topPaddingExtra = pageListTopExtra,
@@ -938,7 +1092,7 @@ fun DynamicScreen(
                                         onOpenLink = onOpenLink,
                                         onSaveDynamicClick = onSaveDynamicClick ?: saveDynamicFallback,
                                         onShareToMessageClick = onShareToMessageClick ?: { pendingMessageShare = it },
-                                        onCheckDynamicClick = onCheckDynamicClick ?: checkDynamicFallback,
+                                        onCheckDynamicClick = checkDynamicFallback,
                                         onReserveClick = viewModel::toggleDynamicReserve,
                                         onLoginClick = onLoginClick,
                                         gifImageLoader = gifImageLoader,
@@ -946,17 +1100,17 @@ fun DynamicScreen(
                                         onRepostClick = { showRepostDialog = it },
                                         onLikeClick = { dynamicId ->
                                             viewModel.likeDynamic(dynamicId) { _, msg ->
-                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                showFeedback(msg)
                                             }
                                         },
                                         onWatchLaterClick = { aid ->
                                             viewModel.addToWatchLater(aid) { _, msg ->
-                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                showFeedback(msg)
                                             }
                                         },
                                         onDeleteClick = { action ->
                                             viewModel.deleteDynamic(action) { _, msg ->
-                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                showFeedback(msg)
                                             }
                                         },
                                         onManageAction = manageActionCallback,
@@ -965,6 +1119,7 @@ fun DynamicScreen(
                                         feedLayoutMode = dynamicFeedLayoutMode,
                                         modifier = Modifier.nestedScroll(bottomBarScrollConnection)
                                     )
+                                }
                                 }
                             }
                             }
@@ -983,6 +1138,8 @@ fun DynamicScreen(
                                     displayMode = displayMode,
                                     onDisplayModeChange = { viewModel.setDisplayMode(it) },
                                     authorSearchSource = authorSearchSource,
+                                    onFilterClick = openFilterSheet,
+                                    isFilterActive = feedFilterState.isActive,
                                     onAuthorSearchClick = {
                                         showAuthorSearch = true
                                         viewModel.prepareAuthorSearch()
@@ -1012,7 +1169,7 @@ fun DynamicScreen(
                                 onLoginClick = onLoginClick,
                                 onRetry = {
                                     if (isSelectedUserTabActive) {
-                                        selectedUserId?.let(viewModel::selectUser)
+                                        viewModel.retryDynamicFeed(displayedLogicalTab)
                                     } else {
                                         viewModel.refresh(displayedLogicalTab)
                                     }
@@ -1020,7 +1177,7 @@ fun DynamicScreen(
                                 modifier = Modifier.align(Alignment.Center)
                             )
 
-                            if (shouldShowUpPanel && targetMode.isDrawer() && !isSidebarExpanded) {
+                            if (targetMode.isDrawer() && !isSidebarExpanded) {
                                 AppSmallFloatingActionButton(
                                     onClick = { viewModel.toggleSidebar() },
                                     modifier = Modifier
@@ -1034,7 +1191,7 @@ fun DynamicScreen(
                                 }
                             }
                         }
-                        if (shouldShowUpPanel && sidebarOnRight && (!targetMode.isDrawer() || isSidebarExpanded)) {
+                        if (sidebarOnRight && (!targetMode.isDrawer() || isSidebarExpanded)) {
                             UpPanelSidebar()
                         }
                     }
@@ -1062,12 +1219,24 @@ fun DynamicScreen(
                         ) {
                         HorizontalPager(
                             state = pagerState,
-                            userScrollEnabled = true,
+                            userScrollEnabled = false,
                             modifier = Modifier
-                                .fillMaxSize(),
+                                .fillMaxSize()
+                                .verticalPriorityHorizontalPagerSwipe(pagerState),
                             key = { page -> resolveDynamicPagerTabKey(visibleTabs, page) }
                         ) { page ->
-                            val tab = visibleTabs.getOrNull(page) ?: return@HorizontalPager
+                            val pageScrollBarAllowed = remember(pagerState, page) {
+                                derivedStateOf {
+                                    pagerState.settledPage == page && !pagerState.isScrollInProgress
+                                }
+                            }
+                            CompositionLocalProvider(
+                                com.android.purebilibili.core.ui.components.LocalScrollBarAllowed provides (
+                                    com.android.purebilibili.core.ui.components.LocalScrollBarAllowed.current &&
+                                        pageScrollBarAllowed.value
+                                )
+                            ) {
+                            val tab = visibleTabs.getOrNull(page) ?: return@CompositionLocalProvider
                             val pageListState = requireNotNull(listStates[tab.logicalIndex])
                             val pagePresentation = remember(
                                 state,
@@ -1076,12 +1245,28 @@ fun DynamicScreen(
                             ) {
                                 resolveDynamicPagePresentation(state, tab.logicalIndex, selectedUserId)
                             }
-                            val pageDividerIndex = remember(pagePresentation) {
+                            val pageFilteredItems = remember(
+                                pagePresentation.items,
+                                feedFilterState,
+                                selectedFollowGroupMembers,
+                            ) {
+                                filterDynamicFeedItems(
+                                    items = pagePresentation.items,
+                                    filter = feedFilterState,
+                                    selectedGroupMemberMids = selectedFollowGroupMembers,
+                                )
+                            }
+                            LaunchedEffect(pagePresentation.items, feedFilterState) {
+                                if (feedFilterState.hasTypeFilter) {
+                                    recordFilteredDynamicFeedTypeHits(pagePresentation.items, feedFilterState)
+                                }
+                            }
+                            val pageDividerIndex = remember(pagePresentation, pageFilteredItems) {
                                 if (pagePresentation.isSelectedUserFeed) {
                                     -1
                                 } else {
                                     resolveOldContentDividerIndex(
-                                        displayKeys = pagePresentation.items.map(::dynamicFeedItemKey),
+                                        displayKeys = pageFilteredItems.map(::dynamicFeedItemKey),
                                         boundaryKey = pagePresentation.incrementalRefreshBoundaryKey,
                                         showDivider = pagePresentation.incrementalPrependedCount > 0
                                     )
@@ -1100,10 +1285,11 @@ fun DynamicScreen(
                             ).dp
                             val dynamicRefreshIndicatorTopInset =
                                 statusBarHeight + pageListTopExtra
+                            val pagePullRefreshState = rememberPullToRefreshState()
                             AdaptivePullToRefreshBox(
-                                isRefreshing = isRefreshing,
+                                isRefreshing = isRefreshing && tab.logicalIndex == activeSelectedTab,
                                 onRefresh = { viewModel.refresh(tab.logicalIndex) },
-                                state = pullRefreshState,
+                                state = pagePullRefreshState,
                                 indicatorTopInset = dynamicRefreshIndicatorTopInset,
                                 modifier = Modifier.fillMaxSize()
                             ) {
@@ -1120,7 +1306,7 @@ fun DynamicScreen(
                                     onOpenSelectedUser = {
                                         selectedUserId?.takeIf { it > 0L }?.let(onUserClick)
                                     },
-                                    filteredItems = pagePresentation.items,
+                                    filteredItems = pageFilteredItems,
                                     listState = pageListState,
                                     statusBarHeight = statusBarHeight,
                                     topPaddingExtra = pageListTopExtra,
@@ -1142,7 +1328,7 @@ fun DynamicScreen(
                                     onOpenLink = onOpenLink,
                                     onSaveDynamicClick = onSaveDynamicClick ?: saveDynamicFallback,
                                     onShareToMessageClick = onShareToMessageClick ?: { pendingMessageShare = it },
-                                    onCheckDynamicClick = onCheckDynamicClick ?: checkDynamicFallback,
+                                    onCheckDynamicClick = checkDynamicFallback,
                                     onReserveClick = viewModel::toggleDynamicReserve,
                                     onLoginClick = onLoginClick,
                                     gifImageLoader = gifImageLoader,
@@ -1150,17 +1336,17 @@ fun DynamicScreen(
                                     onRepostClick = { showRepostDialog = it },
                                     onLikeClick = { dynamicId ->
                                         viewModel.likeDynamic(dynamicId) { _, msg ->
-                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                            showFeedback(msg)
                                         }
                                     },
                                     onWatchLaterClick = { aid ->
                                         viewModel.addToWatchLater(aid) { _, msg ->
-                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                            showFeedback(msg)
                                         }
                                     },
                                     onDeleteClick = { action ->
                                         viewModel.deleteDynamic(action) { _, msg ->
-                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                            showFeedback(msg)
                                         }
                                     },
                                     onManageAction = manageActionCallback,
@@ -1172,6 +1358,7 @@ fun DynamicScreen(
                                     feedLayoutMode = dynamicFeedLayoutMode,
                                     modifier = Modifier.nestedScroll(bottomBarScrollConnection)
                                 )
+                            }
                             }
                         }
                         }
@@ -1196,6 +1383,8 @@ fun DynamicScreen(
                                     displayMode = displayMode,
                                     onDisplayModeChange = { viewModel.setDisplayMode(it) },
                                     authorSearchSource = authorSearchSource,
+                                    onFilterClick = openFilterSheet,
+                                    isFilterActive = feedFilterState.isActive,
                                     onAuthorSearchClick = {
                                         showAuthorSearch = true
                                         viewModel.prepareAuthorSearch()
@@ -1225,13 +1414,14 @@ fun DynamicScreen(
                                 }
                                 HorizontalUserList(
                                     users = displayUsers,
-                                    selectedUserId = selectedUserId,
+                                    selectedUserId = selectedUserId.takeIf { isSelectedUserTabActive },
                                     selfUid = selfUid,
                                     listState = horizontalUserListState,
                                     showHiddenUsers = showHiddenUsers,
                                     hiddenCount = hiddenUserIds.size,
                                     uplistUpdateMids = state.uplistUpdateMids,
                                     onUserClick = handleUserSelection,
+                                    onLiveClick = onLiveClick,
                                     onToggleShowHidden = { viewModel.toggleShowHiddenUsers() },
                                     onTogglePin = { viewModel.togglePinUser(it) },
                                     onToggleHidden = { viewModel.toggleHiddenUser(it) },
@@ -1252,7 +1442,7 @@ fun DynamicScreen(
                             onLoginClick = onLoginClick,
                             onRetry = {
                                 if (isSelectedUserTabActive) {
-                                    selectedUserId?.let(viewModel::selectUser)
+                                    viewModel.retryDynamicFeed(displayedLogicalTab)
                                 } else {
                                     viewModel.refresh(displayedLogicalTab)
                                 }
@@ -1276,53 +1466,40 @@ fun DynamicScreen(
                     .align(Alignment.BottomEnd)
                     .padding(end = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall, bottom = dynamicListBottomPadding + AppSpacingTokens.Medium),
             )
-            var oldContentLocatorDismissed by remember(oldContentDividerIndex) {
+            com.android.purebilibili.feature.plugin.QuickContentFilterHost(
+                pendingFeedback = pendingQuickFilterFeedback,
+                onDismissFeedback = { pendingQuickFilterFeedback = null },
+                editingTarget = editingQuickFilterTarget,
+                onOpenEditor = { editingQuickFilterTarget = it },
+                onDismissEditor = { editingQuickFilterTarget = null },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+            val locatorRefreshKey = "$displayedLogicalTab:${activePresentation.incrementalRefreshBoundaryKey}"
+            var oldContentLocatorDismissed by rememberSaveable(locatorRefreshKey) {
                 mutableStateOf(false)
             }
-            AnimatedVisibility(
-                visible = oldContentDividerIndex >= 0 && !oldContentLocatorDismissed,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(
-                        end = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall,
-                        bottom = dynamicListBottomPadding + AppSpacingTokens.Medium,
-                ),
-                enter = fadeIn() + scaleIn(initialScale = 0.92f),
-                exit = fadeOut() + scaleOut(targetScale = 0.92f),
-            ) {
-                // 与首页「撤销刷新」胶囊共用同一套悬浮玻璃样式（含关闭壁纸的退化形态）。
-                val locatorPillColors = com.android.purebilibili.feature.home.rememberHomeGlassPillColors(
-                    glassEnabled = appThemeConfig.liquidGlassEnabled,
-                    blurEnabled = appThemeConfig.headerBlurEnabled,
-                    emphasized = true,
-                    baseColor = com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer()
-                )
-                com.android.purebilibili.feature.home.components.HomeOverlayPillButton(
-                    overlayPillColors = locatorPillColors,
+            if (oldContentDividerIndex >= 0 && !oldContentLocatorDismissed) {
+                com.android.purebilibili.feature.home.components.LastPositionPill(
+                    refreshKey = locatorRefreshKey,
+                    visible = isCurrentPage,
+                    // 内容录制在 AnimatedContent 内，定位按钮在其外侧。
+                    backdrop = activeDynamicBackdrop,
+                    onDismiss = { oldContentLocatorDismissed = true },
                     onClick = {
                         val gridIndex = resolveDynamicRefreshDividerGridIndex(oldContentDividerIndex)
                         if (gridIndex >= 0) {
                             scope.launch { activeListState?.animateScrollToItem(gridIndex) }
                         }
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    AppText("定位上次刷新")
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .appActionClickable { oldContentLocatorDismissed = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AppIcon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "关闭",
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall,
+                            end = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall,
+                            top = statusBarHeight + AppSpacingTokens.Medium,
+                            bottom = dynamicListBottomPadding + AppSpacingTokens.Medium,
+                        ),
+                )
             }
         }
     }
@@ -1355,6 +1532,16 @@ fun DynamicScreen(
             }) { AppText("关闭") }
         }
     }
+    if (showFilterSheet) {
+        com.android.purebilibili.feature.dynamic.components.DynamicFilterSheet(
+            filterState = feedFilterState,
+            followGroups = followGroups,
+            isLoadingGroupMembers = isLoadingSelectedGroupMembers,
+            onFilterChange = updateFeedTypeFilter,
+            onSelectFollowGroup = selectFollowGroup,
+            onDismiss = { showFilterSheet = false },
+        )
+    }
     if (showAuthorSearch && !authorSearchGlassHandled) {
         com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchDialog(
             users = followedUsers,
@@ -1374,7 +1561,7 @@ fun DynamicScreen(
             onDismiss = { showRepostDialog = null },
             onRepost = { content, alsoComment, richContents, topic, onComplete ->
                 viewModel.repostDynamic(dynamicId, content, alsoComment, richContents, topic) { success, msg ->
-                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    showFeedback(msg)
                     if (success) showRepostDialog = null
                     onComplete(success)
                 }
@@ -1408,11 +1595,11 @@ fun DynamicScreen(
                 publishError = null
                 if (editId.isNullOrBlank()) {
                     viewModel.publishDynamic(draft = draft, context = context) { success, msg ->
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        showFeedback(msg)
                         if (success) {
                             dynamicMenuScope.launch {
                                 val clearResult = com.android.purebilibili.feature.dynamic.components.DynamicDraftStore.clear(context, selfUid)
-                                if (clearResult.isFailure) android.widget.Toast.makeText(context, "发布成功，但草稿清除失败", android.widget.Toast.LENGTH_LONG).show()
+                                if (clearResult.isFailure) showFeedback("发布成功，但草稿清除失败")
                                 submitting = false
                                 showPublishDialog = false
                                 editingDraft = com.android.purebilibili.data.model.response.DynamicPublishDraft(text = "")
@@ -1424,7 +1611,7 @@ fun DynamicScreen(
                     }
                 } else {
                     viewModel.editDynamic(context, editId, draft) { success, msg ->
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        showFeedback(msg)
                         submitting = false
                         if (success) {
                             showPublishDialog = false
@@ -1478,7 +1665,7 @@ fun DynamicScreen(
                             reasonType = selectedReason.type,
                             reasonDesc = otherDesc
                         ) { _, msg ->
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            showFeedback(msg)
                             pendingReport = null
                         }
                     }
@@ -1499,7 +1686,7 @@ fun DynamicScreen(
             item = shareItem,
             onDismiss = { pendingMessageShare = null },
             onResult = { _, message ->
-                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                showFeedback(message)
             },
         )
     }
@@ -1546,7 +1733,7 @@ internal fun DynamicList(
     onOpenLink: ((String) -> Unit)?,
     onSaveDynamicClick: ((com.android.purebilibili.data.model.response.DynamicItem) -> Unit)?,
     onShareToMessageClick: ((com.android.purebilibili.data.model.response.DynamicItem) -> Unit)?,
-    onCheckDynamicClick: ((String) -> Unit)?,
+    onCheckDynamicClick: ((String, String?) -> Unit)?,
     onReserveClick: (
         com.android.purebilibili.feature.dynamic.components.DynamicReserveAction,
         (Result<com.android.purebilibili.feature.dynamic.components.DynamicReserveResult>) -> Unit,
@@ -1569,7 +1756,26 @@ internal fun DynamicList(
     // Discard old-owner item animations, lane measurements and remembered card state together.
     // Refreshes within the same owner keep animateItem and prepend anchoring unchanged.
     key(selectedUserId.takeIf { isSelectedUserTabActive }) {
+    val visibleKeyCache = remember(listState) {
+        com.android.purebilibili.feature.home.HomeVisibleItemKeyCache()
+    }
+    val visibleKeys = remember(listState, visibleKeyCache) {
+        derivedStateOf {
+            visibleKeyCache.keys(listState.layoutInfo.visibleItemsInfo) { it.key }
+        }
+    }
     val dynamicCard: @Composable (com.android.purebilibili.data.model.response.DynamicItem) -> Unit = { item ->
+        val itemKey = "dynamic_${dynamicFeedItemKey(item)}"
+        val inViewport by remember(visibleKeys, itemKey) {
+            derivedStateOf { itemKey in visibleKeys.value }
+        }
+        // 预组合只准备卡片布局；屏外图片和 GIF 暂停，回到视口时沿用原缓存身份。
+        // 继承导航图片许可，三种材质共用，不改变转场中可见页面的首屏加载时机。
+        val imageLoadingAllowed =
+            com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed.current && inViewport
+        CompositionLocalProvider(
+            com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed provides imageLoadingAllowed,
+        ) {
         DynamicCardV2(
             item = item,
             gifImageLoader = gifImageLoader,
@@ -1592,7 +1798,7 @@ internal fun DynamicList(
                 interaction = DynamicCardInteractionActions(
                     onSaveDynamicClick = { onSaveDynamicClick?.invoke(item) },
                     onShareToMessageClick = { onShareToMessageClick?.invoke(item) },
-                    onCheckDynamicClick = { onCheckDynamicClick?.invoke(item.id_str) },
+                    onCheckDynamicClick = { onCheckDynamicClick?.invoke(item.id_str, item.modules.module_dynamic?.desc?.text) },
                     onReserveClick = onReserveClick,
                     onCommentClick = onCommentClick,
                     onRepostClick = onRepostClick,
@@ -1608,16 +1814,17 @@ internal fun DynamicList(
                 likeOverride = likeOverrides[item.id_str],
             ),
         )
+        }
     }
-    val showSkeleton = filteredItems.isEmpty() && activeLoading
+    val showSkeleton = filteredItems.isEmpty() && activeError == null &&
+        (activeLoading || (isSelectedUserTabActive && hasMore))
     val dynamicGridKeys = remember(filteredItems) {
         filteredItems.map { "dynamic_${dynamicFeedItemKey(it)}" }
     }
     val useManualPrependAnchor = remember(feedLayoutMode) {
         shouldUseDynamicManualPrependAnchor(feedLayoutMode)
     }
-    // 骨架与真实卡片共用同一个瀑布流、同一个 contentType，并各自挂 animateItem：
-    // 色块用固定色而非呼吸脉冲，切换时只剩「卡片淡入」这一件事，不再有灰块闪烁。
+    // 骨架使用固定色，作者分类跨页查找时沿用同一批占位。
     val skeletonBlockColor = rememberStaticSkeletonBlockColor()
 
     val dynamicHorizontalArrangement = Arrangement.spacedBy(resolveDynamicTimelineHorizontalSpacing())
@@ -1665,35 +1872,32 @@ internal fun DynamicList(
             }
         }
 
-        // 首屏骨架屏（列表为空且加载中时显示，对齐 BiliPai dynSkeleton）
-        // contentType 与真实卡片统一为 dynamic_card，并各自挂 animateItem：
-        // 数据到达时骨架淡出、卡片淡入，不再是「整批删除 + 整批新增」的硬切。
         if (showSkeleton) {
             items(
                 count = com.android.purebilibili.feature.dynamic.components.DYNAMIC_FEED_SKELETON_ITEM_COUNT,
                 key = { index -> "dynamic_skeleton_$index" },
-                contentType = { "dynamic_card" }
-            ) { _ ->
+                contentType = { "dynamic_skeleton" }
+            ) { index ->
                 com.android.purebilibili.feature.dynamic.components.DynamicFeedSkeletonCard(
-                    modifier = Modifier.animateItem(),
+                    modifier = when {
+                        !isSelectedUserTabActive -> Modifier.animateItem()
+                        index == 0 -> Modifier.semantics { contentDescription = "正在加载该 UP 的动态" }
+                        else -> Modifier
+                    },
                     blockColor = skeletonBlockColor,
                 )
             }
         }
 
         // 空状态
-        if (filteredItems.isEmpty() && !activeLoading && activeError == null) {
+        if (filteredItems.isEmpty() && !showSkeleton && activeError == null) {
             item(
                 key = "dynamic_empty_state",
                 contentType = "dynamic_empty_state",
                 span = StaggeredGridItemSpan.FullLine
             ) {
                 DynamicEmptyState(
-                    title = when {
-                        isSelectedUserTabActive && hasMore -> "正在加载该 UP 的动态"
-                        isSelectedUserTabActive -> "该 UP 暂无动态"
-                        else -> "暂无动态"
-                    },
+                    title = if (isSelectedUserTabActive) "该 UP 暂无动态" else "暂无动态",
                     subtitle = if (isSelectedUserTabActive) {
                         "仅显示当前分类的内容"
                     } else {
@@ -1705,12 +1909,12 @@ internal fun DynamicList(
         }
 
         // 动态卡片列表
-        // 每张卡都挂 animateItem：骨架淡出与卡片淡入同时发生，形成交叉淡入而不是硬切。
+        // 每张卡都挂 animateItem，保持结果进入列表时的淡入。
         if (oldContentDividerIndex in 0..filteredItems.size) {
             items(
                 count = oldContentDividerIndex,
                 key = { index -> dynamicGridKeys[index] },
-                contentType = { "dynamic_card" }
+                contentType = { index -> "dynamic_card_${filteredItems[index].type}" }
             ) { index ->
                 Box(modifier = Modifier.animateItem()) {
                     dynamicCard(filteredItems[index])
@@ -1729,7 +1933,9 @@ internal fun DynamicList(
                     val index = oldContentDividerIndex + offset
                     dynamicGridKeys[index]
                 },
-                contentType = { "dynamic_card" }
+                contentType = { offset ->
+                    "dynamic_card_${filteredItems[oldContentDividerIndex + offset].type}"
+                }
             ) { offset ->
                 Box(modifier = Modifier.animateItem()) {
                     dynamicCard(filteredItems[oldContentDividerIndex + offset])
@@ -1739,7 +1945,7 @@ internal fun DynamicList(
             items(
                 count = filteredItems.size,
                 key = { index -> dynamicGridKeys[index] },
-                contentType = { "dynamic_card" }
+                contentType = { index -> "dynamic_card_${filteredItems[index].type}" }
             ) { index ->
                 Box(modifier = Modifier.animateItem()) {
                     dynamicCard(filteredItems[index])
@@ -1888,7 +2094,7 @@ private fun DynamicEmptyState(
 
 @Composable
 private fun OldContentDivider(label: String) {
-    Surface(
+    AppSurface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Small),
@@ -1933,6 +2139,7 @@ private fun HorizontalUserList(
     hiddenCount: Int,
     uplistUpdateMids: Set<Long> = emptySet(),
     onUserClick: (Long?) -> Unit,
+    onLiveClick: (Long, String, String) -> Unit,
     onToggleShowHidden: () -> Unit,
     onTogglePin: (Long) -> Unit,
     onToggleHidden: (Long) -> Unit,
@@ -1960,18 +2167,54 @@ private fun HorizontalUserList(
                     user.name
                 }
 
-                com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { showMenu = true }, enabled = !isShortcut) {
+                val targetAlpha = resolveDynamicUpPanelItemAlpha(
+                    selectedUserId = selectedUserId,
+                    itemUid = user.uid,
+                    isLive = user.isLive,
+                    isHidden = user.isHidden,
+                )
+                val animatedAlpha by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = targetAlpha,
+                    label = "horizontalUserFocusAlpha",
+                )
+
+                DynamicUserMenuAnchor(user, enabled = !isShortcut, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .combinedClickable(
+                            .appCombinedClickable(
                                 onClick = appActionWithFeedback { onUserClick(user.uid) },
                                 onLongClick = if (glassMenuAvailable) null else ({ if (!isShortcut) showMenu = true })
                             )
                             .padding(AppSpacingTokens.ExtraSmall)
-                            .alpha(if (user.isHidden) 0.5f else 1f)
+                            .graphicsLayer { alpha = animatedAlpha }
                     ) {
-                        Box {
+                        DynamicUserAvatarWithLiveBadge(
+                            user = user,
+                            onLiveClick = onLiveClick,
+                            avatarModifier = avatarModifier,
+                            name = {
+                                AppText(
+                                    displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected)
+                                        AppContentColors.accent()
+                                    else
+                                        AppContentColors.secondaryText(),
+                                    maxLines = 2,
+                                    minLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    // 长昵称可换行；统一文字行高，避免 miuix 默认正文行高
+                                    // 挤占头像、直播标记和名称的纵向空间。
+                                    modifier = Modifier.widthIn(
+                                        min = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Large,
+                                        max = 128.dp,
+                                    )
+                                )
+                            },
+                        ) {
                             val hasUpdate = user.uid in uplistUpdateMids
                             Box(
                                 modifier = Modifier
@@ -1984,15 +2227,16 @@ private fun HorizontalUserList(
                                                 AppContentColors.accent(),
                                                 CircleShape
                                             )
-                                            // 有新动态的 UP：主题色圆环提示，比单独的小红点更显眼
-                                            hasUpdate -> Modifier.border(
+                                            // 直播和未读状态共用主题色圆环。
+                                            hasUpdate || user.isLive -> Modifier.border(
                                                 2.dp,
                                                 AppContentColors.accent(),
                                                 CircleShape
                                             )
                                             else -> Modifier
                                         }
-                                    ),
+                                    )
+                                    .padding(if (user.isLive) 3.dp else 0.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isDynamicUpPanelAllShortcut(user.uid)) {
@@ -2024,33 +2268,12 @@ private fun HorizontalUserList(
                                 )
                             }
                         }
-                        if (shouldShowDynamicUserLiveBadge(user.isLive)) {
-                            DynamicUserLiveBadge(modifier = Modifier.padding(top = AppSpacingTokens.Micro))
-                        }
-                        Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
-                        AppText(
-                            displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isSelected)
-                                AppContentColors.accent()
-                            else
-                                AppContentColors.secondaryText(),
-                            maxLines = 2,
-                            minLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            // 长昵称可换行；统一文字行高，避免 miuix 默认正文行高
-                            // 挤占头像、直播标记和名称的纵向空间。
-                            modifier = Modifier.widthIn(
-                                min = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Large,
-                                max = 128.dp,
-                            )
-                        )
                     }
 
                     AppDropdownMenu(
                         expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
+                        onDismissRequest = { showMenu = false },
+                        glassSource = menuSource,
                     ) {
                         AppDropdownMenuItem(
                             text = { AppText(if (user.isPinned) "取消置顶" else "置顶") },
@@ -2075,7 +2298,7 @@ private fun HorizontalUserList(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .padding(AppSpacingTokens.ExtraSmall)
-                            .combinedClickable(
+                            .appCombinedClickable(
                                 onClick = appActionWithFeedback(onToggleShowHidden),
                                 onLongClick = onToggleShowHidden
                             )

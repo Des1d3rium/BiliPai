@@ -584,6 +584,8 @@ object LogCollector {
     private const val MAX_LOG_MESSAGE_CHARS = 16 * 1024
     private val lock = Any()
     private val buffer = ArrayDeque<LogEntry>(MAX_ENTRIES)
+    private val entryDateFormatter: java.time.format.DateTimeFormatter =
+        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
     private val fileDateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
     private val diskWriter = Executors.newSingleThreadExecutor()
@@ -602,7 +604,9 @@ object LogCollector {
         val message: String
     ) {
         fun format(): String {
-            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()).format(Date(timestamp))
+            val time = java.time.Instant.ofEpochMilli(timestamp)
+                .atZone(java.time.ZoneId.systemDefault())
+                .format(entryDateFormatter)
             return "[$time] $level/$tag: $message"
         }
     }
@@ -1024,6 +1028,8 @@ object LogCollector {
                     appendLine("构建: ${BuildConfig.BUILD_TYPE} / ${BuildConfig.BUILD_COMMIT_SHA}")
                     appendLine("设备信息: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
                     appendLine("Android版本: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+                    appendLine("系统构建指纹: ${android.os.Build.FINGERPRINT}")
+                    appendLine("应用目标 API: ${context.applicationInfo.targetSdkVersion}")
                     appendLine("基础诊断: 默认保留，滚动上限 64KB")
                     appendLine("增强诊断: ${if (Logger.areVerboseRuntimeLogsEnabled()) "已开启" else "未开启"}")
                     appendLine("内容: ${if (crashContent.isNullOrBlank()) "无崩溃快照" else "最近崩溃快照"}；" +

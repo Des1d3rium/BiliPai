@@ -13,6 +13,8 @@ import com.android.purebilibili.core.ui.components.appElasticPress
 import com.android.purebilibili.core.ui.components.AppIcon
 
 import android.view.ViewGroup
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.content.Context
 import android.webkit.RenderProcessGoneDetail
 import android.widget.Toast
@@ -25,10 +27,12 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -37,16 +41,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppScaffold
+import com.android.purebilibili.core.ui.AppHapticScene
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.rememberAppBackIcon
+import com.android.purebilibili.core.ui.rememberAppHapticFeedback
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.util.BilibiliNavigationTarget
-import com.android.purebilibili.core.util.hasCommentLocation
 
 /**
  * WebViewScreen - 应用内浏览器
@@ -76,15 +82,31 @@ fun WebViewScreen(
     onMusicClick: ((musicId: String) -> Unit)? = null,
     onMatchClick: ((contestId: Long) -> Unit)? = null,
     onArticleCollectionClick: ((collectionId: Long) -> Unit)? = null,
-    onCommentLink: ((url: String) -> Unit)? = null,
+    onNativeLink: ((url: String) -> Unit)? = null,
+    topBarActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val scrollHaptics = rememberAppHapticFeedback(AppHapticScene.REFRESH)
     // 组合期读取明暗主题，factory 里不能再调用 @Composable。
     val shortReviewReport = remember(url) { isShortReviewReportUrl(url) }
     val darkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme()
     val webViewBackground = if (darkTheme) 0xFF101010.toInt() else 0xFFFFFFFF.toInt()
     val browserSession = remember(url) { BrowserPageSession() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(browserSession, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> browserSession.pause()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> browserSession.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     var currentPageUrl by remember(url) { mutableStateOf(url) }
     var canGoBack by remember(url) { mutableStateOf(false) }
     val openInitialUrlExternally = remember(url) { shouldOpenWebUrlExternally(url) }
@@ -124,7 +146,7 @@ fun WebViewScreen(
     var externalUrl by remember(url) { mutableStateOf<String?>(null) }
     val canNavigateBack = canGoBack && externalUrl == null && !rendererFailed
     val goBack = { if (canNavigateBack) browserSession.goBack() else onBack() }
-    androidx.activity.compose.BackHandler(enabled = canNavigateBack) { browserSession.goBack() }
+    com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = canNavigateBack) { browserSession.goBack() }
     val externalOpenGate = remember(url) { LinkOpenGate() }
     val openExternal by rememberUpdatedState<(String) -> Unit>({ targetUrl ->
         // Redirect callbacks can arrive repeatedly before Compose removes AndroidView.
@@ -139,8 +161,8 @@ fun WebViewScreen(
     })
 
     AppScaffold(
-        // 仅玻璃开启时避开网页背景录制；关闭后保留 MD3、Miuix 原有顶栏行为。
-        contentBackdropEnabled = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+        // WebView 有独立渲染树；玻璃图标和原生顶栏模糊都不能重复录制网页。
+        contentBackdropEnabled = false,
         topBar = {
             AppTopBar(
                 title = title ?: "浏览器",
@@ -150,6 +172,7 @@ fun WebViewScreen(
                     }
                 },
                 actions = {
+                    topBarActions?.invoke(this)
                     TextButton(onClick = { openExternal(externalUrl ?: currentPageUrl) }, modifier = Modifier.appElasticPress()) {
                         Text("外部打开")
                     }
@@ -252,7 +275,7 @@ fun WebViewScreen(
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         if (request?.isForMainFrame != true) return false
-                                        val requestUrl = request?.url?.toString() ?: return false
+                                        val requestUrl = request.url?.toString() ?: return false
                                         return handleBilibiliUrl(
                                             webView = view,
                                             urlString = requestUrl,
@@ -301,9 +324,9 @@ fun WebViewScreen(
                                             android.util.Log.d("WebViewScreen", "🔍 Scheme: $scheme, Host: $host")
 
                                             fun dispatchTarget(target: BilibiliNavigationTarget): Boolean {
-                                                if (target.hasCommentLocation) {
-                                                    if (onCommentLink != null) {
-                                                        onCommentLink(urlString)
+                                                if (target.requiresNativeLinkHandler) {
+                                                    if (onNativeLink != null) {
+                                                        onNativeLink(urlString)
                                                     } else {
                                                         val intent = android.content.Intent(
                                                             android.content.Intent.ACTION_VIEW,
@@ -362,6 +385,8 @@ fun WebViewScreen(
                                                     }
                                                     is BilibiliNavigationTarget.Search -> false
                                                     is BilibiliNavigationTarget.Article -> false
+                                                    is BilibiliNavigationTarget.Topic,
+                                                    is BilibiliNavigationTarget.FavoriteFolder -> false
                                                     is BilibiliNavigationTarget.PopularFeed -> false
                                                     is BilibiliNavigationTarget.CommentDetail -> false
                                                 }
@@ -412,6 +437,9 @@ fun WebViewScreen(
                             }.also { browserSession.attach(it, url) }
                         },
                         update = { webView ->
+                            webView.onScrollBoundary = {
+                                scrollHaptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                            }
                             // Compare the caller's request, not the current URL after redirects.
                             webView.setShortReviewReportTheme(if (shortReviewReport) darkTheme else null, webViewBackground)
                             webView.loadRequestedUrl(url)
@@ -464,6 +492,8 @@ private class BrowserPageSession {
 
     fun owns(view: WebView): Boolean = active === view
     fun goBack() { active?.goBack() }
+    fun pause() { active?.onPause() }
+    fun resume() { active?.onResume() }
 
     fun attach(view: BrowserWebView, requestedUrl: String) {
         active?.let { previous ->
@@ -490,6 +520,44 @@ internal fun isShortReviewReportUrl(url: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 private class BrowserWebView(context: Context) : WebView(context) {
+    var onScrollBoundary: (() -> Unit)? = null
+    private var horizontalTouchScroll: Boolean? = null
+    private val scrollGesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean = true
+
+        override fun onScroll(
+            e1: MotionEvent?,
+            e2: MotionEvent,
+            distanceX: Float,
+            distanceY: Float,
+        ): Boolean {
+            if (horizontalTouchScroll == null) {
+                horizontalTouchScroll = kotlin.math.abs(distanceX) > kotlin.math.abs(distanceY)
+            }
+            return true
+        }
+    }).apply { setIsLongpressEnabled(false) }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) horizontalTouchScroll = null
+        scrollGesture.onTouchEvent(event)
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            horizontalTouchScroll = null
+        }
+        return handled
+    }
+
+    override fun onScrollChanged(left: Int, top: Int, oldLeft: Int, oldTop: Int) {
+        super.onScrollChanged(left, top, oldLeft, oldTop)
+        val horizontal = horizontalTouchScroll ?: return
+        val delta = if (horizontal) left - oldLeft else top - oldTop
+        if (delta == 0) return
+        val direction = if (delta > 0) 1 else -1
+        val canContinue = if (horizontal) canScrollHorizontally(direction) else canScrollVertically(direction)
+        if (!canContinue) onScrollBoundary?.invoke()
+    }
+
     private var reportDarkTheme: Boolean? = null
     private var reportFileCallback: ValueCallback<Array<Uri>>? = null
     private var reportAllowsMultiple = false
@@ -568,9 +636,15 @@ private class BrowserWebView(context: Context) : WebView(context) {
     fun release(rendererGone: Boolean = false) {
         if (released) return
         released = true
+        onScrollBoundary = null
         finishReportFileSelection(emptyList())
         (parent as? ViewGroup)?.removeView(this)
-        if (!rendererGone) stopLoading()
+        if (!rendererGone) {
+            stopLoading()
+            onPause()
+            // 仅清 RAM 渲染缓存，不动磁盘缓存与登录 Cookie，减少退出网页后的进程常驻占用。
+            clearCache(false)
+        }
         webViewClient = WebViewClient()
         webChromeClient = null
         destroy()

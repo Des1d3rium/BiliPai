@@ -4,9 +4,16 @@ import com.android.purebilibili.core.network.CoreDataLog
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.store.TokenManager
 import okhttp3.CookieJar
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.util.Base64
 import java.util.UUID
 
@@ -19,9 +26,18 @@ enum class BiliGrpcProfile(
     DYNAMIC_PREVIEW_GUEST("android", false),
 }
 
+/** Keep transport status and numeric Bilibili business errors separate from display text. */
+class BiliGrpcException(
+    val httpCode: Int,
+    val grpcStatus: String?,
+    val grpcMessage: String?,
+) : IllegalStateException("请求失败：HTTP $httpCode，gRPC $grpcStatus，${grpcMessage.orEmpty()}") {
+    val businessCode: Int? =
+        if (httpCode in 200..299 && grpcStatus == "2") grpcMessage?.toIntOrNull() else null
+}
+
 // gRPC 直连客户端为共享网络能力，手机与 TV 的评论、私信分享均通过它调用。
 object BiliGrpcClient {
-    private const val APP_BASE_URL = "https://app.bilibili.com"
     private const val USER_AGENT =
         "Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2"
     private const val TRACE_ID = "11111111111111111111111111111111:1111111111111111:0:0"
@@ -34,16 +50,82 @@ object BiliGrpcClient {
             .build()
     }
 
-    fun request(
+    internal data class GrpcAccountSnapshot(
+        val buvid: String,
+        val sessData: String?,
+        val csrf: String?,
+        val mid: Long?,
+        val accessToken: String?,
+    )
+
+    internal fun snapshotAccountCredentials(
+        includeAccount: Boolean,
+        expectedAccountMid: Long? = null,
+    ): GrpcAccountSnapshot {
+        if (includeAccount) {
+            TokenManager.awaitRestore()
+        }
+        return synchronized(TokenManager) {
+            val buvid = resolveBuvid()
+            if (!includeAccount) {
+                GrpcAccountSnapshot(
+                    buvid = buvid,
+                    sessData = null,
+                    csrf = null,
+                    mid = null,
+                    accessToken = null,
+                )
+            } else {
+                val mid = TokenManager.midCache?.takeIf { it > 0L }
+                if (expectedAccountMid != null) {
+                    check(mid == expectedAccountMid) { "账号已切换，请重新操作" }
+                }
+                GrpcAccountSnapshot(
+                    buvid = buvid,
+                    sessData = TokenManager.sessDataCache?.takeIf { it.isNotBlank() },
+                    csrf = TokenManager.csrfCache?.takeIf { it.isNotBlank() },
+                    mid = mid,
+                    accessToken = TokenManager.accessTokenCache?.takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+
+    /** 请求随调用方协程取消，取消关联覆盖响应体读取阶段。 */
+    suspend fun requestCancellable(
         path: String,
         message: ByteArray,
         profile: BiliGrpcProfile = BiliGrpcProfile.ANDROID_HD,
+        baseUrl: String = "https://app.bilibili.com",
+        expectedAccountMid: Long? = null,
     ): ByteArray {
-        val url = "$APP_BASE_URL$path"
-        val buvid = resolveBuvid()
-        val request = Request.Builder()
+        val request = buildRequest(
+            path = path,
+            body = ProtoWire.frame(message).toRequestBody(grpcMediaType),
+            profile = profile,
+            baseUrl = baseUrl,
+            expectedAccountMid = expectedAccountMid,
+        )
+        val client = if (profile.includeAccount) NetworkModule.okHttpClient else dynamicPreviewClient
+        return client.newCall(request).awaitGrpcPayload(path)
+    }
+
+    internal fun buildRequest(
+        path: String,
+        body: okhttp3.RequestBody,
+        profile: BiliGrpcProfile = BiliGrpcProfile.ANDROID_HD,
+        baseUrl: String = "https://app.bilibili.com",
+        expectedAccountMid: Long? = null,
+    ): Request {
+        val url = "$baseUrl$path"
+        val snapshot = snapshotAccountCredentials(
+            includeAccount = profile.includeAccount,
+            expectedAccountMid = expectedAccountMid,
+        )
+        val buvid = snapshot.buvid
+        return Request.Builder()
             .url(url)
-            .post(ProtoWire.frame(message).toRequestBody(grpcMediaType))
+            .post(body)
             .header("content-type", "application/grpc")
             .header("grpc-encoding", "gzip")
             .header("gzip-accept-encoding", "gzip,identity")
@@ -51,48 +133,26 @@ object BiliGrpcClient {
             .header("bili-http-engine", "cronet")
             .header("x-bili-trace-id", TRACE_ID)
             .header("buvid", buvid)
-            .header("cookie", if (profile.includeAccount) buildCookieHeader() else "buvid3=$buvid")
-            .header("x-bili-metadata-bin", buildMetadataHeader(buvid, profile))
+            .header("cookie", if (profile.includeAccount) buildCookieHeader(snapshot) else "buvid3=$buvid")
+            .header("x-bili-metadata-bin", buildMetadataHeader(buvid, profile, snapshot.accessToken))
             .header("x-bili-device-bin", buildDeviceHeader(buvid, profile))
             .header("x-bili-fawkes-req-bin", buildFawkesHeader())
             .header("x-bili-network-bin", buildNetworkHeader())
             .header("x-bili-locale-bin", buildLocaleHeader())
             .apply {
-                if (profile.includeAccount) {
-                    TokenManager.accessTokenCache
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { header("authorization", "identify_v1 $it") }
+                if (profile.includeAccount && !snapshot.accessToken.isNullOrBlank()) {
+                    header("authorization", "identify_v1 ${snapshot.accessToken}")
                 }
             }
             .build()
-
-        val client = if (profile.includeAccount) NetworkModule.okHttpClient else dynamicPreviewClient
-        client.newCall(request).execute().use { response ->
-            val body = response.body.bytes()
-            val trailers = runCatching { response.trailers() }.getOrNull()
-            val grpcStatus = response.header("grpc-status")
-                ?: trailers?.get("grpc-status")
-            val grpcMessage = response.header("grpc-message")
-                ?: trailers?.get("grpc-message")
-
-            // HTTP 200 with standard gRPC status (0 or absent on HTTP success) is considered valid
-            val isStatusOk = grpcStatus == null || grpcStatus == "0"
-            if (!response.isSuccessful || !isStatusOk) {
-                CoreDataLog.w(
-                    "BiliGrpc",
-                    "gRPC request failed: path=$path http=${response.code} grpc=$grpcStatus message=${grpcMessage.orEmpty()}"
-                )
-                error("请求失败：HTTP ${response.code}，gRPC $grpcStatus，${grpcMessage.orEmpty()}")
-            }
-            return ProtoWire.unframe(body)
-        }
     }
 
     internal fun buildMetadataHeader(
         buvid: String = resolveBuvid(),
         profile: BiliGrpcProfile = BiliGrpcProfile.ANDROID_HD,
+        accessToken: String? = TokenManager.accessTokenCache,
     ): String {
-        val accessKey = TokenManager.accessTokenCache?.takeIf { profile.includeAccount && it.isNotBlank() }
+        val accessKey = accessToken?.takeIf { profile.includeAccount && it.isNotBlank() }
         val fields = mutableListOf<ByteArray>()
         if (!accessKey.isNullOrBlank()) {
             fields += ProtoWire.string(1, accessKey)
@@ -154,15 +214,17 @@ object BiliGrpcClient {
         return encodeBase64(locale)
     }
 
-    internal fun buildCookieHeader(): String {
-        val cookies = mutableListOf("buvid3=${resolveBuvid()}")
-        TokenManager.sessDataCache?.takeIf { it.isNotBlank() }?.let {
+    internal fun buildCookieHeader(
+        snapshot: GrpcAccountSnapshot = snapshotAccountCredentials(includeAccount = true),
+    ): String {
+        val cookies = mutableListOf("buvid3=${snapshot.buvid}")
+        snapshot.sessData?.takeIf { it.isNotBlank() }?.let {
             cookies += "SESSDATA=$it"
         }
-        TokenManager.csrfCache?.takeIf { it.isNotBlank() }?.let {
+        snapshot.csrf?.takeIf { it.isNotBlank() }?.let {
             cookies += "bili_jct=$it"
         }
-        TokenManager.midCache?.takeIf { it > 0L }?.let {
+        snapshot.mid?.takeIf { it > 0L }?.let {
             cookies += "DedeUserID=$it"
         }
         return cookies.joinToString("; ")
@@ -179,4 +241,41 @@ object BiliGrpcClient {
     internal fun encodeBase64(bytes: ByteArray): String {
         return Base64.getEncoder().encodeToString(bytes)
     }
+}
+
+internal suspend fun Call.awaitGrpcPayload(path: String): ByteArray = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val payload = try {
+                response.use {
+                    if (!continuation.isActive) return
+                    decodeGrpcResponse(it, path)
+                }
+            } catch (error: Exception) {
+                continuation.resumeWithException(error)
+                return
+            }
+            continuation.resume(payload)
+        }
+    })
+}
+
+private fun decodeGrpcResponse(response: Response, path: String): ByteArray {
+    val body = response.body.bytes()
+    val trailers = runCatching { response.trailers() }.getOrNull()
+    val grpcStatus = response.header("grpc-status") ?: trailers?.get("grpc-status")
+    val grpcMessage = response.header("grpc-message") ?: trailers?.get("grpc-message")
+    if (!response.isSuccessful || grpcStatus != null && grpcStatus != "0") {
+        CoreDataLog.w(
+            "BiliGrpc",
+            "gRPC request failed: path=$path http=${response.code} grpc=$grpcStatus message=${grpcMessage.orEmpty()}"
+        )
+        throw BiliGrpcException(response.code, grpcStatus, grpcMessage)
+    }
+    return ProtoWire.unframe(body)
 }

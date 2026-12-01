@@ -10,7 +10,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource
@@ -251,8 +250,9 @@ abstract class BasePlayerViewModel : ViewModel() {
             "Referer" to referer,
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
-        val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-            .setDefaultRequestProperties(headers)
+        val upstreamFactory = PlaybackHttpDataSourceFactory.create(
+            headers = headers,
+        )
         val cachedFactory = PlaybackMediaCache.buildCachedDataSourceFactory(context, upstreamFactory)
         val dataSourceFactory: DataSource.Factory = DefaultDataSource.Factory(context, cachedFactory)
         val mediaItem = MediaItem.Builder()
@@ -325,8 +325,9 @@ abstract class BasePlayerViewModel : ViewModel() {
             "Referer" to referer,
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
-        val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-            .setDefaultRequestProperties(headers)
+        val upstreamFactory = PlaybackHttpDataSourceFactory.create(
+            headers = headers,
+        )
         val dataSourceFactory: DataSource.Factory = NetworkModule.appContext?.let { context ->
             PlaybackMediaCache.buildCachedDataSourceFactory(context, upstreamFactory)
         } ?: upstreamFactory

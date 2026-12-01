@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.AlertDialog
+import com.android.purebilibili.core.ui.AppAlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.window.Popup
 import com.android.purebilibili.core.ui.AppShapes
@@ -100,7 +100,7 @@ fun PlayerSelectionPopup(
                 PlayerListPopupPlacement.END_BOTTOM -> com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.END_BOTTOM
                 PlayerListPopupPlacement.ANCHOR_END -> com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
             },
-            anchorBounds = popupAnchorBounds?.let { androidx.compose.ui.geometry.Rect(
+            anchorBounds = popupAnchorBounds?.takeUnless { anchorToGlassSource }?.let { androidx.compose.ui.geometry.Rect(
                 it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) },
             minWidth = minWidth.coerceAtMost(glassMaxWidth),
             maxWidth = glassMaxWidth,
@@ -137,7 +137,17 @@ fun PlayerSelectionPopup(
         .heightIn(max = height)
         .semantics { paneTitle = title }
 
-    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+    // 居中列表交给主题原生对话框：MD3 AlertDialog / Miuix WindowDialog。
+    // 玻璃已由上方入口处理；原生路径不再用菜单表面模拟居中对话框。
+    if (placement == PlayerListPopupPlacement.CENTER) {
+        AppAlertDialog(
+            onDismissRequest = onDismissRequest,
+            title = if (showTitle) { { Text(title) } } else null,
+            text = {
+                Column(modifier = menuModifier.verticalScroll(scrollState)) { content() }
+            },
+        )
+    } else if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
         // 和倍速 / 画面比例菜单一致的行为：点菜单外收起菜单，且这一下点击被遮罩吃掉、
         // 不穿透给下层按钮（否则会出现"关闭又被同一个点击重新打开"的闪烁）。
         // 做法：Popup 内容铺满全屏 —— 一层透明遮罩负责消费点击并关闭，菜单本身叠在其上。
@@ -155,6 +165,10 @@ fun PlayerSelectionPopup(
         // 必须用测量到的真实高度才能贴着锚点展开。
         val menuHeightPx = with(menuDensity) { height.roundToPx() }
         var menuMeasuredSize by remember { mutableStateOf(IntSize.Zero) }
+        com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+            enabled = true,
+            onBackCompleted = onDismissRequest,
+        )
         Popup(
             onDismissRequest = onDismissRequest,
             properties = PopupProperties(
@@ -251,15 +265,6 @@ fun PlayerSelectionPopup(
                 }
             }
         }
-    } else if (placement == PlayerListPopupPlacement.CENTER) {
-        AlertDialog(
-            onDismissRequest = onDismissRequest,
-            confirmButton = {},
-            title = if (showTitle) { { Text(title) } } else null,
-            text = {
-                Column(modifier = menuModifier.verticalScroll(scrollState)) { content() }
-            },
-        )
     } else {
         // 原生菜单从实际按钮边界定位；窗口坐标只在布局阶段换算，避免覆盖层偏移。
         val target = popupAnchorBounds ?: when (placement) {
@@ -270,6 +275,10 @@ fun PlayerSelectionPopup(
             PlayerListPopupPlacement.ANCHOR_END -> return
         }
         val origin = remember { mutableStateOf(Offset.Zero) }
+        com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+            enabled = true,
+            onBackCompleted = onDismissRequest,
+        )
         // 这层 fillMaxSize 只是为了拿窗口原点来做绝对定位，但调用方把本组件放在底栏的
         // Column 里，直接 fillMaxSize 会把 Column 撑到整屏高（198 -> 1260），导致
         // align(BottomStart) 的底栏跑到顶部。用 Popup 承载后，fillMaxSize 只作用于 Popup
@@ -364,6 +373,9 @@ internal fun PlayerNativeDropdownItem(
     onSelectedIndexChange: (Int) -> Unit,
 ) {
     val itemModifier = modifier.semantics(mergeDescendants = true) { selected = isSelected }
+    val selectWithFeedback = com.android.purebilibili.core.ui.components.appValueChangeWithFeedback<Int>(
+        onValueChange = onSelectedIndexChange,
+    )
     if (com.android.purebilibili.core.ui.components.LocalAppGlassMenuScope.current != null) {
         com.android.purebilibili.core.ui.components.AppDropdownMenuItem(
             modifier = itemModifier,
@@ -375,7 +387,7 @@ internal fun PlayerNativeDropdownItem(
             },
             enabled = enabled,
             trailingIcon = if (isSelected) { { Icon(Icons.Default.Check, contentDescription = null) } } else null,
-            onClick = { onSelectedIndexChange(index) },
+            onClick = { selectWithFeedback(index) },
         )
         return
     }
@@ -387,7 +399,7 @@ internal fun PlayerNativeDropdownItem(
                 isSelected = isSelected,
                 index = index,
                 enabled = enabled,
-                onSelectedIndexChange = onSelectedIndexChange,
+                onSelectedIndexChange = selectWithFeedback,
             )
         }
     } else {
@@ -405,7 +417,7 @@ internal fun PlayerNativeDropdownItem(
             trailingIcon = if (isSelected) {
                 { Icon(Icons.Default.Check, contentDescription = null) }
             } else null,
-            onClick = { onSelectedIndexChange(index) },
+            onClick = { selectWithFeedback(index) },
         )
     }
 }

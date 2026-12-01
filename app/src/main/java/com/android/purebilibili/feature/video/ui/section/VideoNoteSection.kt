@@ -5,7 +5,7 @@ import com.android.purebilibili.core.ui.AppContentColors
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -41,7 +41,7 @@ import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Surface
+import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppContentCard
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
@@ -344,7 +344,7 @@ fun VideoNoteEditorSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.85f)
                 .imePadding()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 16.dp)
         ) {
             AppText(
                 text = if (noteState.editorFromAiSummary) "AI 笔记草稿" else "视频笔记",
@@ -565,7 +565,7 @@ internal fun VideoNoteSidePanel(
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    Surface(
+    AppSurface(
         modifier = modifier,
         shape = VideoDetailShapes.field(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -690,7 +690,7 @@ internal fun VideoNotePreviewPane(
     richTextState: RichTextState,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    AppSurface(
         modifier = modifier,
         shape = VideoDetailShapes.field(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,

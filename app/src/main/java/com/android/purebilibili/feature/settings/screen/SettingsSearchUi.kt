@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.settings
 
+import android.os.Build
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.components.appElasticPress
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -35,49 +38,55 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.R
-import com.android.purebilibili.core.ui.rememberAppSettingsIcon
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import com.android.purebilibili.core.ui.adaptiveSquircleBackground
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppPreference
 import com.android.purebilibili.core.ui.components.AppPreferenceGroup
-import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchField
-import com.android.purebilibili.core.ui.components.AppSearchFieldPresentation
+import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchTopBarField
 import com.android.purebilibili.core.ui.components.AppSearchEntry
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.rememberAdaptivePreferenceIconContainerColor
 import com.android.purebilibili.core.ui.components.rememberAdaptivePreferenceIconContentColor
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.rememberAppSettingsIcon
+import com.android.purebilibili.core.ui.blur.shouldAllowHomeChromeLiquidGlass
 import com.android.purebilibili.core.ui.wallpaper.LocalGlobalWallpaperBackdropSource
 import com.android.purebilibili.feature.home.components.BottomBarMatchedReusableLiquidDock
+import com.android.purebilibili.feature.home.components.liquid.rememberCombinedBackdrop
 import top.yukonga.miuix.kmp.blur.Backdrop
 
 @Composable
-private fun settingsSearchWallpaperBackdrop(): Backdrop? {
-    // Search lives inside the page recording. Only the independent wallpaper source is
-    // safe here; passing the scroll/header source back into its child would sample itself.
-    val source = LocalGlobalWallpaperBackdropSource.current
-    return if (LocalAppThemeConfig.current.liquidGlassEnabled &&
-        LocalGlobalWallpaperBackdropVisible.current
-    ) source?.takeIf { it.isReady }?.backdrop else null
+internal fun useSettingsSearchContentBackdrop(): Boolean =
+    LocalAppThemeConfig.current.liquidGlassEnabled &&
+        shouldAllowHomeChromeLiquidGlass(Build.VERSION.SDK_INT)
+
+@Composable
+private fun settingsSearchBackdrop(contentBackdrop: Backdrop?): Backdrop? {
+    if (!LocalAppThemeConfig.current.liquidGlassEnabled) return null
+    val wallpaper = if (LocalGlobalWallpaperBackdropVisible.current) {
+        LocalGlobalWallpaperBackdropSource.current?.takeIf { it.isReady }?.backdrop
+    } else null
+    return if (wallpaper != null && contentBackdrop != null) {
+        rememberCombinedBackdrop(wallpaper, contentBackdrop)
+    } else contentBackdrop ?: wallpaper
 }
 
 @Composable
 internal fun SettingsSearchBarSection(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    state: TextFieldState,
     onSearch: () -> Unit = {},
     autoFocusEnabled: Boolean = true,
+    contentBackdrop: Backdrop? = null,
 ) {
     val placeholder = stringResource(R.string.settings_search_placeholder)
-    AppLiquidAwareSearchField(
-        query = query,
-        onQueryChange = onQueryChange,
+    AppLiquidAwareSearchTopBarField(
+        state = state,
         onSearch = onSearch,
         placeholder = placeholder,
-        presentation = AppSearchFieldPresentation.TOP_BAR,
-        backdrop = settingsSearchWallpaperBackdrop(),
-        captureShellForContent = false,
+        backdrop = settingsSearchBackdrop(contentBackdrop),
         autoFocusEnabled = autoFocusEnabled,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     )
@@ -87,53 +96,56 @@ internal fun SettingsSearchBarSection(
 internal fun SettingsHomeSearchEntry(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentBackdrop: Backdrop? = null,
 ) {
     val visualSpec = resolveSettingsVisualSpec()
     val placeholder = stringResource(R.string.settings_search_placeholder)
-    val entryModifier = modifier.padding(horizontal = visualSpec.screenHorizontalPadding)
-    // Material boundary: keep the disabled MD3/Miuix entry and its defaults intact.
-    if (!LocalAppThemeConfig.current.liquidGlassEnabled) {
-        AppSearchEntry(
-            onClick = onClick,
-            placeholder = placeholder,
-            modifier = entryModifier,
-        )
-        return
-    }
-    BottomBarMatchedReusableLiquidDock(
-        shape = CircleShape,
-        modifier = entryModifier,
-        backdrop = settingsSearchWallpaperBackdrop(),
-        reuseEnabled = true,
-        elasticFeedbackEnabled = true,
-        elasticFeedbackStrength = com.android.purebilibili.core.ui.components.APP_SEARCH_ELASTIC_FEEDBACK_STRENGTH,
-        useNeutralLiquidContainer = true,
-        captureShellForContent = false,
-    ) {
-        // Glass entry is a compact click target, independent of native input-field metrics.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = AppChromeSizeTokens.LiquidSearchFieldHeightDp.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val search = rememberSystemWindowNavigationControl(BiliPaiNavKey.SettingsSearch, CircleShape, onClick)
+    Box(modifier = modifier.padding(horizontal = visualSpec.screenHorizontalPadding).then(search.modifier)) {
+        // Material boundary: keep the disabled MD3/Miuix entry and its defaults intact.
+        if (!LocalAppThemeConfig.current.liquidGlassEnabled) {
+            AppSearchEntry(
+                onClick = search.onClick,
+                placeholder = placeholder,
+            )
+            return@Box
+        }
+        BottomBarMatchedReusableLiquidDock(
+            shape = CircleShape,
+            backdrop = settingsSearchBackdrop(contentBackdrop),
+            reuseEnabled = true,
+            elasticFeedbackEnabled = true,
+            elasticFeedbackStrength = com.android.purebilibili.core.ui.components.APP_SEARCH_ELASTIC_FEEDBACK_STRENGTH,
+            useNeutralLiquidContainer = true,
+            captureShellForContent = false,
+            // 矮胶囊按实际高度相对 64dp 基准缩放 lens，避免上下折射在中线相撞成黑线。
+            shellLensIntensity = com.android.purebilibili.feature.home.components.resolveFloatingDockGeometryScale(AppChromeSizeTokens.LiquidSearchFieldHeightDp.toFloat()),
         ) {
-            AppIcon(
-                Icons.Default.Search,
-                contentDescription = null,
-                tint = AppContentColors.secondaryText(),
-                modifier = Modifier.size(24.dp),
-            )
-            AppText(
-                text = placeholder,
-                color = AppContentColors.secondaryText(),
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // Glass entry is a compact click target, independent of native input-field metrics.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = AppChromeSizeTokens.LiquidSearchFieldHeightDp.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = search.onClick)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppIcon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = AppContentColors.secondaryText(),
+                    modifier = Modifier.size(24.dp),
+                )
+                AppText(
+                    text = placeholder,
+                    color = AppContentColors.secondaryText(),
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -157,7 +169,7 @@ internal fun SettingsSearchEmptyState(
             contentAlignment = Alignment.Center,
         ) {
             AppIcon(
-                imageVector = rememberAppSettingsIcon(),
+                imageVector = rememberSettingsVector(R.drawable.ph_gear_24) { rememberAppSettingsIcon() },
                 contentDescription = null,
                 tint = iconContentColor,
                 modifier = Modifier.size(28.dp),
@@ -201,8 +213,12 @@ internal fun SettingsSearchResultRow(
     }
     val context = LocalContext.current
     val valueFlow = remember(item, context) { item?.observeValue?.invoke(context) }
-    val seedValue = item?.readState?.invoke(settingsState)
-        ?: playbackSettingStateValue(result.settingId, settingsState)
+    val seedValue = if (result.settingId == SETTINGS_ICON_GLYPHS_SETTING_ID) {
+        stringResource(currentSettingsIconGlyphs().labelResId)
+    } else {
+        item?.readState?.invoke(settingsState)
+            ?: playbackSettingStateValue(result.settingId, settingsState)
+    }
     val currentValue = if (valueFlow != null) {
         val value by valueFlow.collectAsStateWithLifecycle(initialValue = seedValue)
         value

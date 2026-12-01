@@ -1,15 +1,15 @@
 package com.android.purebilibili.feature.plugin.js
 
 import com.android.purebilibili.feature.home.rememberFeedGridColumnPreference
-import com.android.purebilibili.feature.home.effectiveGridColumnCount
+import com.android.purebilibili.feature.home.effectiveGridColumnCountForWindow
 import com.android.purebilibili.feature.home.effectiveGridColumnCountCompact
 import com.android.purebilibili.feature.home.gridColumnPinchEnabled
 import com.android.purebilibili.core.util.LocalWindowSizeClass
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appCombinedClickable
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,28 +107,68 @@ fun BiliPaiJsPluginContentScreen(
     val store = remember(context) { BiliPaiJsPluginInstallStore.createDefault(context) }
     val runtime = remember(context) { BiliPaiJsRuntime(context) }
     val scope = rememberCoroutineScope()
-    var installed by remember(pluginId) {
-        mutableStateOf(store.listInstalledPlugins().firstOrNull { it.manifest.id == pluginId })
-    }
-    var selectedModule by remember(installed) {
-        mutableStateOf(installed?.manifest?.modules?.firstOrNull())
-    }
-    val preset = remember(pluginId, selectedModule) {
-        val module = selectedModule ?: return@remember null
-        BiliPaiJsLayoutPresetStore.readPreset(context, pluginId, resolveBiliPaiJsModuleId(module))
-    }
-    val paramValues = remember(pluginId, selectedModule) {
-        mutableStateMapOf<String, String>().apply {
-            val module = selectedModule ?: return@apply
-            val presetParams = preset?.params.orEmpty()
-            putAll(
-                resolveBiliPaiJsInitialParamValues(
-                    params = module.params,
-                    savedValues = readBiliPaiJsParamValues(context, pluginId, module),
-                    presetValues = presetParams
-                )
-            )
+    var installed by remember(pluginId) { mutableStateOf<InstalledBiliPaiJsPlugin?>(null) }
+    var selectedModule by remember(pluginId) { mutableStateOf<BiliPaiJsModule?>(null) }
+    var preset by remember(pluginId) { mutableStateOf<BiliPaiJsLayoutPreset?>(null) }
+    val paramValues = remember(pluginId) { mutableStateMapOf<String, String>() }
+    var pluginSeedLoaded by remember(pluginId) { mutableStateOf(false) }
+
+    LaunchedEffect(pluginId) {
+        pluginSeedLoaded = false
+        val loadedInstalled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            store.readInstalled(pluginId)
         }
+        installed = loadedInstalled
+        val initialModule = loadedInstalled?.manifest?.modules?.firstOrNull()
+        selectedModule = initialModule
+        if (initialModule != null) {
+            val (loadedPreset, initialParams) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val modulePreset = BiliPaiJsLayoutPresetStore.readPreset(
+                    context,
+                    pluginId,
+                    resolveBiliPaiJsModuleId(initialModule),
+                )
+                val resolvedParams = resolveBiliPaiJsInitialParamValues(
+                    params = initialModule.params,
+                    savedValues = readBiliPaiJsParamValues(context, pluginId, initialModule),
+                    presetValues = modulePreset?.params.orEmpty(),
+                )
+                modulePreset to resolvedParams
+            }
+            preset = loadedPreset
+            paramValues.clear()
+            paramValues.putAll(initialParams)
+        } else {
+            preset = null
+            paramValues.clear()
+        }
+        pluginSeedLoaded = true
+    }
+
+    LaunchedEffect(pluginId, selectedModule) {
+        if (!pluginSeedLoaded) return@LaunchedEffect
+        val module = selectedModule
+        if (module == null) {
+            preset = null
+            paramValues.clear()
+            return@LaunchedEffect
+        }
+        val (loadedPreset, initialParams) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val modulePreset = BiliPaiJsLayoutPresetStore.readPreset(
+                context,
+                pluginId,
+                resolveBiliPaiJsModuleId(module),
+            )
+            val resolvedParams = resolveBiliPaiJsInitialParamValues(
+                params = module.params,
+                savedValues = readBiliPaiJsParamValues(context, pluginId, module),
+                presetValues = modulePreset?.params.orEmpty(),
+            )
+            modulePreset to resolvedParams
+        }
+        preset = loadedPreset
+        paramValues.clear()
+        paramValues.putAll(initialParams)
     }
     val effectiveLayout = remember(pluginId, selectedModule, preset) {
         preset?.layout ?: selectedModule?.layout ?: BiliPaiJsLayouts.LIST
@@ -155,7 +195,7 @@ fun BiliPaiJsPluginContentScreen(
             defaultColumns = com.android.purebilibili.feature.home.resolveHomeFeedStoredColumnCount(
                 windowSizeClass.widthSizeClass,
                 homeSettings.effectiveGridColumnCountCompact,
-                homeSettings.effectiveGridColumnCount,
+                homeSettings.effectiveGridColumnCountForWindow(windowSizeClass),
             ).takeIf { it > 0 } ?: BILI_PAI_JS_GRID_COLUMNS,
             bounds = BILI_PAI_JS_PINCH_COLUMN_BOUNDS,
             minimumColumns = BILI_PAI_JS_PINCH_COLUMN_BOUNDS.first,
@@ -607,7 +647,7 @@ private fun BiliPaiJsPosterCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Card))
-            .combinedClickable(
+            .appCombinedClickable(
                 enabled = item.isPlayable || canOpenDetail || imageCandidates.isNotEmpty(),
                 onClick = { if (item.isPlayable) onPlay() else onOpen() },
                 onLongClick = {
@@ -748,7 +788,7 @@ private fun BiliPaiJsMediaItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Field))
-            .combinedClickable(
+            .appCombinedClickable(
                 enabled = item.isPlayable || canOpenDetail || imageCandidates.isNotEmpty(),
                 onClick = { if (item.isPlayable) onPlay() else onOpen() },
                 onLongClick = {

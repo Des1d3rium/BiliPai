@@ -15,19 +15,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppSwitch
 import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,18 +57,18 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.subtitle.SUBTITLE_GAP_HOLD_MS
 import com.android.purebilibili.feature.video.subtitle.SubtitleDisplayMode
 import com.android.purebilibili.feature.video.subtitle.SubtitleTrackOption
 import com.android.purebilibili.feature.video.subtitle.buildSubtitleTrackOptions
 import com.android.purebilibili.feature.video.subtitle.isSubtitleFeatureEnabledForUser
 import com.android.purebilibili.feature.video.subtitle.normalizeSubtitleDisplayMode
 import com.android.purebilibili.feature.video.subtitle.normalizeSubtitleVerticalOffsetFraction
-import com.android.purebilibili.feature.video.subtitle.resolveStickySubtitleText
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitleControlAvailability
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitleDisplayModeByAutoPreference
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitleDisplayOptions
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitlePositionPollingIdentity
-import com.android.purebilibili.feature.video.subtitle.resolveSubtitleTextAt
+import com.android.purebilibili.feature.video.subtitle.resolveSubtitleDisplayTextAt
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitleTextSizeSpec
 import com.android.purebilibili.feature.video.subtitle.resolveSubtitleTrackDisplayLabel
 import com.android.purebilibili.feature.video.subtitle.shouldKeepSubtitleOverlayMounted
@@ -193,7 +192,7 @@ fun PortraitSubtitleHost(
         "${pageBvid}_${pageCid}_${success.subtitlePrimaryLanguage}_${success.subtitleSecondaryLanguage}_" +
             "${success.subtitlePrimaryLikelyAi}_${success.subtitleSecondaryLikelyAi}_${subtitleAutoPreference.name}"
     }
-    var displayModePreference by rememberSaveable(sessionKey) {
+    var displayModePreference by rememberSaveable(pageBvid, pageCid) {
         mutableStateOf(
             resolveSubtitleDisplayModeByAutoPreference(
                 preference = subtitleAutoPreference,
@@ -207,7 +206,7 @@ fun PortraitSubtitleHost(
             )
         )
     }
-    var largeTextEnabled by rememberSaveable("${sessionKey}_large") {
+    var largeTextEnabled by rememberSaveable(pageBvid, pageCid) {
         mutableStateOf(false)
     }
 
@@ -232,62 +231,24 @@ fun PortraitSubtitleHost(
     val subtitleTimeline = remember(success.subtitlePrimaryCues, success.subtitleSecondaryCues, subtitleSession.timeOffsetMs) {
         com.android.purebilibili.feature.video.subtitle.subtitlePositionTimeline(
             success.subtitlePrimaryCues, success.subtitleSecondaryCues, subtitleSession.timeOffsetMs,
+            endHoldMs = SUBTITLE_GAP_HOLD_MS,
         )
     }
-    val positionMs by com.android.purebilibili.core.player.rememberPlaybackPosition(
+    val positionState = com.android.purebilibili.core.player.rememberPlaybackPosition(
         player = player,
         identity = pollingIdentity,
         enabled = overlayEnabled && subtitleSession.selectedTrackKey == null &&
             (primaryCueAvailable || secondaryCueAvailable),
         timeline = subtitleTimeline,
     )
-
-    val primaryRaw = if (shouldRenderPrimarySubtitle(displayMode)) {
-        resolveSubtitleTextAt(success.subtitlePrimaryCues, subtitlePositionForOffset(positionMs, subtitleSession.timeOffsetMs))
-    } else {
-        null
-    }
-    val secondaryRaw = if (shouldRenderSecondarySubtitle(displayMode)) {
-        resolveSubtitleTextAt(success.subtitleSecondaryCues, subtitlePositionForOffset(positionMs, subtitleSession.timeOffsetMs))
-    } else {
-        null
-    }
-    var stickyPrimary by remember(pollingIdentity, subtitleSession.timeOffsetMs) { mutableStateOf<String?>(null) }
-    var stickySecondary by remember(pollingIdentity, subtitleSession.timeOffsetMs) { mutableStateOf<String?>(null) }
-    var primaryBlankSince by remember(pollingIdentity, subtitleSession.timeOffsetMs) { mutableLongStateOf(-1L) }
-    var secondaryBlankSince by remember(pollingIdentity, subtitleSession.timeOffsetMs) { mutableLongStateOf(-1L) }
-    val primaryText = resolveStickySubtitleText(
-        currentText = primaryRaw,
-        previousText = stickyPrimary,
-        blankGapMs = if (primaryRaw.isNullOrBlank() && primaryBlankSince >= 0L) {
-            (positionMs - primaryBlankSince).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-    )
-    val secondaryText = resolveStickySubtitleText(
-        currentText = secondaryRaw,
-        previousText = stickySecondary,
-        blankGapMs = if (secondaryRaw.isNullOrBlank() && secondaryBlankSince >= 0L) {
-            (positionMs - secondaryBlankSince).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-    )
-    SideEffect {
-        if (!primaryRaw.isNullOrBlank()) {
-            stickyPrimary = primaryRaw
-            primaryBlankSince = -1L
-        } else if (primaryBlankSince < 0L) {
-            primaryBlankSince = positionMs
-        }
-        if (!secondaryRaw.isNullOrBlank()) {
-            stickySecondary = secondaryRaw
-            secondaryBlankSince = -1L
-        } else if (secondaryBlankSince < 0L) {
-            secondaryBlankSince = positionMs
-        }
-    }
+    val (primaryTextState, secondaryTextState) =
+        com.android.purebilibili.feature.video.subtitle.rememberSubtitleLineStates(
+            positionState = positionState,
+            primaryCues = success.subtitlePrimaryCues,
+            secondaryCues = success.subtitleSecondaryCues,
+            displayMode = displayMode,
+            timeOffsetMs = subtitleSession.timeOffsetMs,
+        )
 
     val keepMounted = shouldKeepSubtitleOverlayMounted(
         overlayEnabled = overlayEnabled,
@@ -355,9 +316,11 @@ fun PortraitSubtitleHost(
         subtitleAppearance == PlayerSubtitleAppearance()
     Box(modifier = modifier.fillMaxSize()) {
         if (keepMounted && subtitleSession.selectedTrackKey == null) {
+            val isTopPlacement = subtitleAppearance.placement ==
+                com.android.purebilibili.feature.video.ui.components.SubtitlePlacement.TOP
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(if (isTopPlacement) Alignment.TopCenter else Alignment.BottomCenter)
                     .offset {
                         IntOffset(
                             x = 0,
@@ -372,12 +335,18 @@ fun PortraitSubtitleHost(
                         if (glassLayout) Modifier
                             .fillMaxWidth(0.92f)
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = bottomPaddingDp.dp)
+                            .then(
+                                if (isTopPlacement) Modifier.statusBarsPadding().padding(top = subtitleAppearance.bottomPadding.dp)
+                                else Modifier.padding(bottom = bottomPaddingDp.dp)
+                            )
                             .padding(vertical = 6.dp)
                         else Modifier
                             .fillMaxWidth()
                             .padding(horizontal = subtitleAppearance.horizontalPadding.dp)
-                            .padding(bottom = (bottomPaddingDp + subtitleAppearance.bottomPadding).dp)
+                            .then(
+                                if (isTopPlacement) Modifier.statusBarsPadding().padding(top = subtitleAppearance.bottomPadding.dp)
+                                else Modifier.padding(bottom = (bottomPaddingDp + subtitleAppearance.bottomPadding).dp)
+                            )
                     )
                     .then(
                         if (subtitlePositionLocked) {
@@ -413,61 +382,14 @@ fun PortraitSubtitleHost(
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (glassLayout) {
-                    val shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.85f),
-                        offset = Offset(0f, 1.5f),
-                        blurRadius = 6f
-                    )
-                    val showPrimary = !primaryText.isNullOrBlank()
-                    val showSecondary = !secondaryText.isNullOrBlank()
-                    val secondaryAsPrimary = showSecondary && !showPrimary
-                    AppText(
-                        text = secondaryText.orEmpty(),
-                        color = Color.White.copy(alpha = if (showSecondary) 0.88f else 0f),
-                        fontSize = if (secondaryAsPrimary) {
-                            textSizeSpec.primarySp.sp
-                        } else {
-                            textSizeSpec.secondarySp.sp
-                        },
-                        fontWeight = if (secondaryAsPrimary) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 2,
-                        textAlign = TextAlign.Center,
-                        style = androidx.compose.ui.text.TextStyle(shadow = shadow),
-                        modifier = Modifier.then(
-                            if (showSecondary) Modifier else Modifier.height(0.dp)
-                        )
-                    )
-                    AppText(
-                        text = primaryText.orEmpty(),
-                        color = Color.White.copy(alpha = if (showPrimary) 1f else 0f),
-                        fontSize = textSizeSpec.primarySp.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        textAlign = TextAlign.Center,
-                        style = androidx.compose.ui.text.TextStyle(shadow = shadow),
-                        modifier = Modifier.then(
-                            if (showPrimary) Modifier else Modifier.height(0.dp)
-                        )
-                    )
-                } else {
-                    val showPrimary = !primaryText.isNullOrBlank()
-                    val showSecondary = !secondaryText.isNullOrBlank()
-                    val secondaryAsPrimary = showSecondary && !showPrimary
-                    if (showSecondary) PiliStyledSubtitleText(
-                        text = secondaryText.orEmpty(),
-                        baseFontSizeSp = if (secondaryAsPrimary) textSizeSpec.primarySp else textSizeSpec.secondarySp,
-                        appearance = subtitleAppearance,
-                        isFullscreen = false,
-                        color = Color(subtitleAppearance.textColor).copy(alpha = 0.88f),
-                    )
-                    if (showPrimary) PiliStyledSubtitleText(
-                        text = primaryText.orEmpty(),
-                        baseFontSizeSp = textSizeSpec.primarySp,
-                        appearance = subtitleAppearance,
-                        isFullscreen = false,
-                    )
-                }
+                com.android.purebilibili.feature.video.subtitle.PiliDualSubtitleLines(
+                    primaryTextProvider = { primaryTextState.value },
+                    secondaryTextProvider = { secondaryTextState.value },
+                    appearance = subtitleAppearance,
+                    primaryTextSizeSp = textSizeSpec.primarySp,
+                    secondaryTextSizeSp = textSizeSpec.secondarySp,
+                    isFullscreen = false,
+                )
             }
         }
 

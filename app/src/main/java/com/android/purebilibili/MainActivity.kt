@@ -1,10 +1,18 @@
 // 文件路径: app/src/main/java/com/android/purebilibili/MainActivity.kt
 package com.android.purebilibili
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
+import com.android.purebilibili.feature.privacy.authenticatePrivacyAccess
+
+import com.android.purebilibili.core.ui.components.AppSnackbarHost
+import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
 
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.collectAsState
 
+import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.app.PictureInPictureParams
 import android.app.HandoffActivityData
@@ -24,9 +32,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Rational
 import android.view.Gravity
+import android.view.Menu
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
@@ -36,9 +44,8 @@ import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
+import com.android.purebilibili.core.performance.bindPerformanceCapture
+import com.android.purebilibili.core.performance.PerformanceCapture
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,7 +53,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -57,7 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import com.android.purebilibili.core.ui.common.ProvideAppTextSelectionHost
-import com.android.purebilibili.core.ui.MaidLottieAnimationSettingsHost
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -67,9 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.doOnPreDraw
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ComposeView
@@ -83,17 +92,32 @@ import androidx.window.layout.WindowMetrics
 import androidx.window.layout.WindowMetricsCalculator
 import coil3.compose.AsyncImage
 import com.android.purebilibili.core.store.SettingsManager
+import androidx.compose.foundation.border
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import com.android.purebilibili.core.ui.adaptive.ExternalDropAction
+import com.android.purebilibili.core.ui.adaptive.buildAppKeyboardShortcutGroups
+import com.android.purebilibili.core.ui.adaptive.resolveExternalDropAction
+import com.android.purebilibili.core.ui.adaptive.resolveExternalDroppedText
+import com.android.purebilibili.core.ui.adaptive.AppShortcutAction
+import com.android.purebilibili.core.ui.adaptive.resolveAppShortcutAction
 import com.android.purebilibili.core.ui.LocalDetailedCommentTimeEnabled
 import com.android.purebilibili.core.coroutines.AppScope
 
 import com.android.purebilibili.core.theme.LocalDisplayMetricsSnapshot
 import com.android.purebilibili.core.theme.PureBiliBiliTheme
 import com.android.purebilibili.core.ui.blur.rememberRecoverableHazeState
+import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.core.ui.motion.emphasizedEnterTween
 import com.android.purebilibili.core.ui.performance.AppRuntimeVisualGuardTracker
 import com.android.purebilibili.core.ui.performance.applyPreferredDisplayMode
 import com.android.purebilibili.core.ui.wallpaper.SplashWallpaperLayout
 import com.android.purebilibili.core.ui.wallpaper.resolveSplashWallpaperLayout
+import com.android.purebilibili.core.ui.wallpaper.splashWallpaperContentScale
+import com.android.purebilibili.core.store.resolveSplashWallpaperScale
 import com.android.purebilibili.core.util.BilibiliNavigationTarget
 import com.android.purebilibili.core.util.BilibiliNavigationTargetParser
 import com.android.purebilibili.core.util.WindowWidthSizeClass
@@ -130,12 +154,12 @@ import com.android.purebilibili.core.util.BilibiliUrlParser
 import com.android.purebilibili.core.util.LocalWindowSizeClass
 import com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo
 import com.android.purebilibili.core.util.calculateWindowSizeClass
+import com.android.purebilibili.core.util.isBilibiliWebHost
 import com.android.purebilibili.core.util.rememberAppWindowAdaptiveInfo
 import com.android.purebilibili.core.util.resolveSafeAndroidPipRational
 import com.android.purebilibili.data.repository.VideoRepository
+import com.android.purebilibili.feature.agreement.UserAgreementStore
 import com.android.purebilibili.feature.cast.LocalProxyServer
-import com.android.purebilibili.feature.onboarding.USER_AGREEMENT_ACK_KEY
-import com.android.purebilibili.feature.settings.RELEASE_DISCLAIMER_ACK_KEY
 import com.android.purebilibili.feature.settings.completeAppUpdateDownload
 import com.android.purebilibili.feature.settings.downloadAppUpdateApk
 import com.android.purebilibili.feature.settings.failAppUpdateDownload
@@ -154,16 +178,18 @@ import com.android.purebilibili.feature.screenshot.AppScreenshotGestureBlockStat
 import com.android.purebilibili.feature.screenshot.AppScreenshotResult
 import com.android.purebilibili.feature.screenshot.AppScreenshotSavedImage
 import com.android.purebilibili.feature.screenshot.AppScreenshotRegionOverlay
+import com.android.purebilibili.feature.screenshot.AppScreenshotWatermarkContext
+import com.android.purebilibili.feature.screenshot.GlobalScreenshotPromptOverlay
 import com.android.purebilibili.feature.screenshot.appScreenshotGestureDetector
+import com.android.purebilibili.feature.screenshot.cacheWatermarkedScreenshotForShare
 import com.android.purebilibili.feature.screenshot.captureAndSaveAppScreenshotImage
 import com.android.purebilibili.feature.screenshot.captureCurrentAppWindow
+import com.android.purebilibili.feature.screenshot.composeAppScreenshotWithTopWatermark
 import com.android.purebilibili.feature.screenshot.cropAppScreenshotBitmap
 import com.android.purebilibili.feature.screenshot.saveAppScreenshotBitmapToGalleryUri
 import com.android.purebilibili.feature.screenshot.shareAppScreenshot
 import com.android.purebilibili.feature.screenshot.shouldOfferAppScreenshotShare
-import com.android.purebilibili.feature.privacy.PrivacyAuthenticationReason
-import com.android.purebilibili.feature.privacy.PrivacyAuthenticationRequest
-import com.android.purebilibili.feature.privacy.PrivacyAuthenticationResult
+import com.android.purebilibili.feature.screenshot.shouldTriggerGlobalScreenshotPrompt
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.core.player.PlaybackProgressManager
 import com.android.purebilibili.feature.video.handoff.PlaybackHandoffCodec
@@ -174,16 +200,27 @@ import com.android.purebilibili.feature.video.ui.overlay.FullscreenPlayerOverlay
 import com.android.purebilibili.feature.audio.player.AudioNowPlayingSession
 import com.android.purebilibili.feature.audio.screen.resolveAudioNowPlayingVisible
 import com.android.purebilibili.feature.video.player.PlaylistManager
+import com.android.purebilibili.feature.video.ui.overlay.LocalVideoMiniPlayerMotion
 import com.android.purebilibili.feature.video.ui.overlay.MiniPlayerOverlay
+import com.android.purebilibili.feature.video.ui.overlay.VideoMiniPlayerMotion
+import com.android.purebilibili.feature.video.ui.overlay.VideoMiniPlayerMotionLayer
+import com.android.purebilibili.feature.video.ui.overlay.MiniPlayerFullscreenExpansionLayer
 import com.android.purebilibili.navigation.AppNavigation
+import com.android.purebilibili.navigation.BilibiliLinkNavigationAction
 import com.android.purebilibili.navigation.ScreenRoutes
 import com.android.purebilibili.navigation.VideoRoute
+import com.android.purebilibili.navigation.needsPageCid
+import com.android.purebilibili.navigation.resolveBilibiliLinkNavigationAction
+import com.android.purebilibili.navigation.resolvePageCid
 import com.android.purebilibili.navigation3.BiliPaiNavKey
 import com.android.purebilibili.navigation3.toLegacyRoute
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import com.android.purebilibili.core.util.AnalyticsHelper
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -200,8 +237,6 @@ import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 
 private const val TAG = "MainActivity"
-private const val PREFS_NAME = "app_welcome"
-private const val KEY_FIRST_LAUNCH = "first_launch_shown"
 private const val STATE_MAIN_ACTIVITY_INTENT = "main_activity_intent"
 internal const val EXTRA_PENDING_NAVIGATION_ROUTE = "pending_navigation_route"
 internal const val EXTRA_OPEN_ACTIVE_PLAYBACK = "open_active_playback"
@@ -222,8 +257,10 @@ internal fun resolveShortcutRoute(host: String): String? {
         "dynamic" -> ScreenRoutes.Dynamic.route
         "favorite" -> ScreenRoutes.Favorite.route
         "history" -> ScreenRoutes.History.route
+        "personal_recap", "recap", "keepsake" -> ScreenRoutes.PersonalRecap.route
         "watch_later" -> ScreenRoutes.WatchLater.route
         "login" -> ScreenRoutes.Login.route
+        "settings" -> ScreenRoutes.Settings.route
         "playback" -> ScreenRoutes.PlaybackSettings.route
         "plugins" -> ScreenRoutes.PluginsSettings.createRoute()
         else -> null
@@ -240,10 +277,14 @@ internal fun resolvePluginInstallDeepLink(rawDeepLink: String): PluginInstallDee
     val normalizedHost = uri.host?.lowercase() ?: return null
     val normalizedPath = uri.path?.trim()?.trimEnd('/') ?: ""
 
+    if (normalizedScheme == "bilipai" && normalizedHost == "ext" && normalizedPath == "/preview") {
+        return PluginInstallDeepLinkRequest(pluginUrl = rawDeepLink.trim())
+    }
+
     val installLinkMatched = when (normalizedScheme) {
-        "bilipai" -> normalizedHost == "plugin" && normalizedPath == "/install"
+        "bilipai" -> (normalizedHost == "plugin" || normalizedHost == "ext") && normalizedPath == "/install"
         "https", "http" -> normalizedHost in PLUGIN_INSTALL_HTTPS_HOSTS &&
-            normalizedPath in setOf("/plugin/install", "/plugins/install")
+            normalizedPath in setOf("/plugin/install", "/plugins/install", "/ext/install")
         else -> false
     }
     if (!installLinkMatched) return null
@@ -334,6 +375,10 @@ internal fun resolveIntentLinkFallbackRoute(rawInput: String): String? {
 }
 
 internal fun resolveIntentLinkFallbackUrl(rawInput: String): String? {
+    if (BilibiliNavigationTargetParser.unwrapBrowserUrl(rawInput) != null) {
+        val action = resolveBilibiliLinkNavigationAction(rawInput)
+        if (action is BilibiliLinkNavigationAction.InAppWeb) return action.url
+    }
     val directCandidate = normalizeIntentLinkWebCandidate(rawInput)
     if (directCandidate != null) return directCandidate
 
@@ -356,8 +401,7 @@ private fun normalizeIntentLinkWebCandidate(rawInput: String): String? {
     val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase().orEmpty()
     if (scheme !in setOf("http", "https")) return null
-    val host = uri.host?.lowercase().orEmpty()
-    if (!host.contains("b23.tv") && !host.contains("bilibili.com")) return null
+    if (!isBilibiliWebHost(uri.host)) return null
     return candidate
 }
 
@@ -372,14 +416,15 @@ internal fun resolveMainActivityLinkNavigation(
 ): MainActivityLinkNavigation? {
     return when (target) {
         is BilibiliNavigationTarget.Video -> {
-            if (target.commentRootRpid > 0L || target.commentTargetRpid > 0L) {
+            if (target.commentRootRpid > 0L || target.commentTargetRpid > 0L || target.hasPlaybackLocation) {
                 MainActivityLinkNavigation(
                     pendingNavigationRoute = VideoRoute.resolveVideoRoutePath(
                         bvid = target.videoId,
-                        cid = 0L,
+                        cid = target.cid,
                         encodedCover = "",
                         startAudio = false,
                         autoPortrait = false,
+                        linkStartPositionMs = target.startPositionMs,
                         commentRootRpid = target.commentRootRpid,
                         commentTargetRpid = target.commentTargetRpid,
                     )
@@ -415,6 +460,12 @@ internal fun resolveMainActivityLinkNavigation(
         is BilibiliNavigationTarget.Search -> MainActivityLinkNavigation(
             pendingNavigationRoute = ScreenRoutes.Search.route,
             pendingSearchKeyword = target.keyword
+        )
+        is BilibiliNavigationTarget.Topic -> MainActivityLinkNavigation(
+            pendingNavigationRoute = ScreenRoutes.TopicDetail.createRoute(target.topicId)
+        )
+        is BilibiliNavigationTarget.FavoriteFolder -> MainActivityLinkNavigation(
+            pendingNavigationRoute = BiliPaiNavKey.SeasonSeriesDetail("favorite", target.mediaId, target.ownerMid).toLegacyRoute()
         )
 
         is BilibiliNavigationTarget.Space -> MainActivityLinkNavigation(
@@ -466,7 +517,7 @@ internal fun resolveMainActivityLinkNavigation(
                 pendingNavigationRoute = ScreenRoutes.WeeklySeries.createRoute(target.weeklyNumber)
             )
         } else {
-            MainActivityLinkNavigation()
+            null
         }
     }
 }
@@ -557,6 +608,15 @@ internal fun shouldUseRealtimeSplashBlur(
 }
 
 internal fun resolveSplashIconResIdForComponentClassName(className: String?): Int {
+    val simpleName = className?.substringAfterLast('.')
+    val themePrefix = when {
+        simpleName?.startsWith("MainActivityAliasBiliPaiTheme") == true -> "MainActivityAliasBiliPaiTheme"
+        simpleName?.startsWith("MainActivitySplashBiliPaiTheme") == true -> "MainActivitySplashBiliPaiTheme"
+        else -> null
+    }
+    if (themePrefix != null) {
+        return biliPaiThemeIconResources[simpleName!!.removePrefix(themePrefix).removeSuffix("NoIcon").toInt()]
+    }
     return when (className?.substringAfterLast('.')) {
         "MainActivityAliasBlueSnowMaid",
         "MainActivityAliasBlueSnowMaidNoIcon" -> R.mipmap.ic_launcher_blue_snow_maid
@@ -585,10 +645,22 @@ internal fun resolveSplashIconResIdForComponentClassName(className: String?): In
         "MainActivityAliasBlueSnowMaidFrontDark",
         "MainActivityAliasBlueSnowMaidFrontDarkNoIcon" -> R.mipmap.ic_launcher_blue_snow_maid_front_dark
         "MainActivitySplashBlueSnowMaidFrontDark" -> R.drawable.splash_icon_blue_snow_maid_front_dark
+        "MainActivityAlias3DLight",
+        "MainActivityAlias3DLightNoIcon",
+        "MainActivitySplashIcon3DLight" -> R.mipmap.ic_launcher_3d_light
+        "MainActivityAlias3DDark",
+        "MainActivityAlias3DDarkNoIcon",
+        "MainActivitySplashIcon3DDark" -> R.mipmap.ic_launcher_3d_dark
         "MainActivityAlias3DLauncher",
         "MainActivityAlias3D",
         "MainActivityAlias3DNoIcon",
         "MainActivitySplashIcon3D" -> R.mipmap.ic_launcher_3d
+        "MainActivityAliasBiliPaiViolet",
+        "MainActivityAliasBiliPaiVioletNoIcon",
+        "MainActivityAliasBiliPaiGreen",
+        "MainActivityAliasBiliPaiGreenNoIcon",
+        "MainActivityAliasBiliPaiInk",
+        "MainActivityAliasBiliPaiInkNoIcon",
         "MainActivityAliasBiliPai",
         "MainActivityAliasBiliPaiNoIcon",
         "MainActivitySplashBiliPai" -> R.mipmap.ic_launcher_bilipai
@@ -645,8 +717,6 @@ internal fun shouldShowCustomSplashOverlay(
     customSplashEnabled: Boolean,
     splashUri: String
 ): Boolean {
-    // Flyout animation and custom splash wallpaper can coexist:
-    // system splash flyout exits first, then custom wallpaper overlay fades out.
     return customSplashEnabled && splashUri.isNotEmpty()
 }
 
@@ -682,21 +752,12 @@ internal fun shouldStartLocalProxyOnAppLaunch(): Boolean = false
 
 internal fun shouldEnableSplashFlyoutAnimation(
     sdkInt: Int,
-    hasCompletedOnboarding: Boolean,
-    hasAcceptedReleaseDisclaimer: Boolean,
+    agreementAccepted: Boolean,
     splashIconAnimationEnabled: Boolean
 ): Boolean {
     if (!splashIconAnimationEnabled) return false
     if (sdkInt < Build.VERSION_CODES.S) return false
-    return hasCompletedOnboarding && hasAcceptedReleaseDisclaimer
-}
-
-internal fun shouldKeepSystemSplashForPreload(
-    runColdStartSplash: Boolean
-): Boolean {
-    // The native splash background is still the cold-start handoff when both the optional
-    // launcher icon animation and custom wallpaper are disabled.
-    return runColdStartSplash
+    return agreementAccepted
 }
 
 internal fun shouldApplySplashRealtimeBlur(
@@ -704,50 +765,36 @@ internal fun shouldApplySplashRealtimeBlur(
     progress: Float
 ): Boolean = useRealtimeBlur && splashExitBlurProgress(progress) > 0f
 
+internal fun isExplicitNavigationEntry(
+    action: String?,
+    hasViewData: Boolean,
+    hasSharedText: Boolean,
+    hasDirectTarget: Boolean,
+): Boolean = hasDirectTarget ||
+    (action == Intent.ACTION_VIEW && hasViewData) ||
+    (action == Intent.ACTION_SEND && hasSharedText)
+
 internal fun shouldRunColdStartSplash(savedInstanceStatePresent: Boolean): Boolean = !savedInstanceStatePresent
 
-internal fun splashExitDurationMs(): Long = 920L
+internal fun splashExitDurationMs(): Long = 300L
 internal fun splashExitTranslateYDp(): Float = 220f
 internal fun splashExitScaleEnd(): Float = 1.12f
 internal fun splashExitBlurRadiusEnd(): Float = 24f
-internal fun splashMaxKeepOnScreenMs(): Long = 1000L
-internal fun splashExitWaitTimeoutMs(): Long =
-    splashMaxKeepOnScreenMs() + splashExitDurationMs() + 500L
-internal fun customSplashHoldDurationMs(): Long = 1900L
-internal fun customSplashFadeDurationMs(): Int = 1450
+internal fun splashExitWaitTimeoutMs(): Long = splashExitDurationMs() + 500L
+internal fun customSplashFadeDurationMs(): Int = 250
 
 internal fun customSplashShouldRender(
     showSplash: Boolean,
     overlayAlpha: Float
 ): Boolean = showSplash || overlayAlpha > 0.01f
 
-internal fun customSplashFadeProgress(overlayAlpha: Float): Float {
-    return (1f - overlayAlpha).coerceIn(0f, 1f)
-}
-
-internal fun customSplashOverlayScale(fadeProgress: Float): Float {
-    val normalized = fadeProgress.coerceIn(0f, 1f)
-    return 1f + (0.024f * normalized.pow(1.08f))
-}
-
-internal fun customSplashOverlayScrimAlpha(fadeProgress: Float): Float {
-    val normalized = fadeProgress.coerceIn(0f, 1f)
-    return (0.14f * normalized.pow(1.2f)).coerceIn(0f, 0.16f)
-}
-
-internal fun customSplashExtraBlurDp(fadeProgress: Float): Float {
-    val normalized = fadeProgress.coerceIn(0f, 1f)
-    return (14f * normalized.pow(1.1f)).coerceAtLeast(0f)
-}
-
 internal fun splashExitTravelDistancePx(
-    splashHeightPx: Int,
+    iconCenterYPx: Float,
     targetSizePx: Int,
     minTravelPx: Float
 ): Float {
-    if (splashHeightPx <= 0) return minTravelPx
-    // Center icon needs to pass the top edge and leave some margin to feel like a full fly-out.
-    val dynamicTravel = (splashHeightPx / 2f) + targetSizePx + 24f
+    if (iconCenterYPx <= 0f) return minTravelPx
+    val dynamicTravel = iconCenterYPx + targetSizePx + 24f
     return max(minTravelPx, dynamicTravel)
 }
 
@@ -782,18 +829,16 @@ internal fun resolveSplashFlyoutTargetSizePx(
     density: Float,
 ): Int {
     val safeDensity = density.coerceAtLeast(0.1f)
-    val fallbackSizePx = (112f * safeDensity).roundToInt().coerceAtLeast(1)
-    if (systemIconWidthPx <= 0 || systemIconHeightPx <= 0) return fallbackSizePx
-
-    val shortSidePx = minOf(systemIconWidthPx, systemIconHeightPx)
-    val longSidePx = maxOf(systemIconWidthPx, systemIconHeightPx)
-    val isLauncherLikeSquare = longSidePx <= shortSidePx * 1.2f
-    val shortSideDp = shortSidePx / safeDensity
-    return if (isLauncherLikeSquare && shortSideDp in 72f..160f) {
-        shortSidePx
+    return if (hasSplashFlyoutIconSize(systemIconWidthPx, systemIconHeightPx, safeDensity)) {
+        minOf(systemIconWidthPx, systemIconHeightPx)
     } else {
-        fallbackSizePx
+        (112f * safeDensity).roundToInt().coerceAtLeast(1)
     }
+}
+
+private fun hasSplashFlyoutIconSize(widthPx: Int, heightPx: Int, density: Float): Boolean {
+    val shortSidePx = minOf(widthPx, heightPx)
+    return maxOf(widthPx, heightPx) <= shortSidePx * 1.2f && shortSidePx / density in 72f..160f
 }
 
 private fun applySplashFlyoutRoundedClip(view: View) {
@@ -813,19 +858,19 @@ private fun applySplashFlyoutRoundedClip(view: View) {
     view.invalidateOutline()
 }
 
-internal fun splashTrailPrimaryAlpha(progress: Float): Float {
-    val normalized = progress.coerceIn(0f, 1f)
-    if (normalized <= 0.08f) return 0f
-    val trailProgress = ((normalized - 0.08f) / 0.92f).coerceIn(0f, 1f)
-    return (0.34f * (1f - trailProgress).pow(1.15f)).coerceIn(0f, 1f)
+private fun splashTrailAlpha(trailProgress: Float, peakAlpha: Float, fadePower: Float): Float {
+    val fadeIn = (trailProgress / 0.18f).coerceIn(0f, 1f)
+    return peakAlpha * fadeIn * fadeIn * (1f - trailProgress).pow(fadePower)
 }
 
-internal fun splashTrailSecondaryAlpha(progress: Float): Float {
-    val normalized = progress.coerceIn(0f, 1f)
-    if (normalized <= 0.16f) return 0f
-    val trailProgress = ((normalized - 0.16f) / 0.84f).coerceIn(0f, 1f)
-    return (0.2f * (1f - trailProgress).pow(1.22f)).coerceIn(0f, 1f)
-}
+private fun splashProgressAfter(progress: Float, start: Float): Float =
+    ((progress - start) / (1f - start)).coerceIn(0f, 1f)
+
+internal fun splashTrailPrimaryAlpha(progress: Float): Float =
+    splashTrailAlpha(splashProgressAfter(progress, 0.08f), peakAlpha = 0.34f, fadePower = 1.15f)
+
+internal fun splashTrailSecondaryAlpha(progress: Float): Float =
+    splashTrailAlpha(splashProgressAfter(progress, 0.16f), peakAlpha = 0.2f, fadePower = 1.22f)
 
 @RequiresApi(Build.VERSION_CODES.S)
 private fun applySplashRealtimeBlur(
@@ -930,16 +975,31 @@ class MainActivity : AppCompatActivity() {
     //  小窗管理器
     private lateinit var miniPlayerManager: MiniPlayerManager
     private var hasCompletedInitialResume = false
+    private var preferredDisplayModeIdSnapshot: Int? = null
     private var splashFlyoutEnabledAtCreate = false
     private var splashExitCallbackTriggered = false
     private var systemSplashExited by mutableStateOf(false)
+    private var splashWallpaperExitStarted by mutableStateOf(false)
 
     /** TTFD 是否已上报（只上报一次）。 */
     private var ttfdReported = false
+    private var homeFirstCardDrawn by mutableStateOf(false)
+    private val markHomeFirstCardDrawn: () -> Unit = { homeFirstCardDrawn = true }
     private var systemInDarkThemeSnapshot by mutableStateOf(false)
     private var runtimeJankStats: JankStats? = null
     private val runtimeVisualGuardSession = Any()
     private var android17HandoffEnabled = false
+    private val systemScreenCaptureEvents = MutableStateFlow(0L)
+    private var screenCaptureCallbackRegistered = false
+    private val android14ScreenCaptureCallback: Any? by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.app.Activity.ScreenCaptureCallback {
+                systemScreenCaptureEvents.value = SystemClock.uptimeMillis()
+            }
+        } else {
+            null
+        }
+    }
 
     var currentWindowMetrics: WindowMetrics? by mutableStateOf(null)
     var maximumWindowMetrics: WindowMetrics? by mutableStateOf(null)
@@ -998,61 +1058,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun authenticatePrivacyAccess(
-        request: PrivacyAuthenticationRequest,
-        onResult: (PrivacyAuthenticationResult) -> Unit
-    ) {
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        val availability = BiometricManager.from(this).canAuthenticate(authenticators)
-        if (availability != BiometricManager.BIOMETRIC_SUCCESS) {
-            onResult(PrivacyAuthenticationResult.Failure(resolvePrivacyAuthenticationUnavailableMessage(request)))
-            return
-        }
-
-        var delivered = false
-        fun deliver(result: PrivacyAuthenticationResult) {
-            if (!delivered) {
-                delivered = true
-                onResult(result)
-            }
-        }
-
-        val prompt = BiometricPrompt(
-            this,
-            ContextCompat.getMainExecutor(this),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    deliver(PrivacyAuthenticationResult.Success)
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    val message = when (errorCode) {
-                        BiometricPrompt.ERROR_CANCELED,
-                        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
-                        BiometricPrompt.ERROR_USER_CANCELED -> "已取消解锁"
-                        else -> errString.toString().ifBlank { "解锁失败，请稍后重试" }
-                    }
-                    deliver(PrivacyAuthenticationResult.Failure(message))
-                }
-            }
-        )
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(request.reason.title)
-            .setSubtitle(request.reason.subtitle)
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        prompt.authenticate(promptInfo)
-    }
-
-    private fun resolvePrivacyAuthenticationUnavailableMessage(
-        request: PrivacyAuthenticationRequest
-    ): String {
-        return when (request.reason) {
-            PrivacyAuthenticationReason.OPEN_PRIVACY_CONTENT -> "请先设置系统锁屏后再解锁隐私内容"
-        }
-    }
-
     private fun refreshSystemThemeSnapshot(reason: String) {
         val currentSystemInDark = resolveMainActivitySystemInDarkTheme(
             resources.configuration.uiMode
@@ -1097,46 +1102,61 @@ class MainActivity : AppCompatActivity() {
         //  安装 SplashScreen
         val splashScreen = installSplashScreen()
         val runColdStartSplash = shouldRunColdStartSplash(savedInstanceStatePresent = savedInstanceState != null)
-        val welcomePrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val splashIconVisible = SettingsManager.isSplashIconAnimationEnabledSync(this)
-        val userAgreementAcked = welcomePrefs.getBoolean(USER_AGREEMENT_ACK_KEY, false)
-        val startupStyle = SettingsManager.getStartupAnimationStyleSync(this)
-        val maidStartupEnabled = com.android.purebilibili.core.store.shouldShowMaidStartup(
-            coldStart = runColdStartSplash,
-            agreementAccepted = userAgreementAcked,
-            iconAnimationEnabled = splashIconVisible,
-            style = startupStyle
-        )
-        val splashFlyoutEnabled = startupStyle == com.android.purebilibili.core.store.StartupAnimationStyle.ICON_FLYOUT &&
-            runColdStartSplash && shouldEnableSplashFlyoutAnimation(
+        val userAgreementAcked = UserAgreementStore.isAccepted(this)
+        val splashFlyoutEnabled = runColdStartSplash && shouldEnableSplashFlyoutAnimation(
             sdkInt = Build.VERSION.SDK_INT,
-            // Flyout only after mandatory user-agreement gate (covers both new and old users).
-            hasCompletedOnboarding = userAgreementAcked,
-            hasAcceptedReleaseDisclaimer = userAgreementAcked ||
-                welcomePrefs.getBoolean(RELEASE_DISCLAIMER_ACK_KEY, false),
+            agreementAccepted = userAgreementAcked,
             splashIconAnimationEnabled = splashIconVisible
-        )
-        val keepSystemSplashForPreload = shouldKeepSystemSplashForPreload(
-            runColdStartSplash = runColdStartSplash
-        )
+        ) && ValueAnimator.areAnimatorsEnabled()
         val splashFlyoutIconResId = resolveLaunchIconResId(this, intent, launcherInfo)
         splashFlyoutEnabledAtCreate = splashFlyoutEnabled
         Logger.d(
             TAG,
-            "🚀 Splash setup. coldStart=$runColdStartSplash, iconVisible=$splashIconVisible, keepForPreload=$keepSystemSplashForPreload, flyoutEnabled=$splashFlyoutEnabled, userAgreementAck=$userAgreementAcked, firstLaunchShown=${welcomePrefs.getBoolean(KEY_FIRST_LAUNCH, false)}, disclaimerAck=${welcomePrefs.getBoolean(RELEASE_DISCLAIMER_ACK_KEY, false)}, taskRoot=$isTaskRoot, savedState=${savedInstanceState != null}, intentFlags=0x${intent?.flags?.toString(16) ?: "0"}, launchIconResId=$splashFlyoutIconResId"
+            "🚀 Splash setup. coldStart=$runColdStartSplash, iconVisible=$splashIconVisible, flyoutEnabled=$splashFlyoutEnabled, userAgreementAck=$userAgreementAcked, taskRoot=$isTaskRoot, savedState=${savedInstanceState != null}, intentFlags=0x${intent?.flags?.toString(16) ?: "0"}, launchIconResId=$splashFlyoutIconResId"
         )
         
-        //  🚀 [启动优化] 立即开始预加载首页数据
-        // 这个必须尽早调用，利用开屏动画的时间并行加载数据
-        VideoRepository.preloadHomeData()
+        val launchIntent = intent
+        val explicitStartupNavigation = isExplicitNavigationEntry(
+            action = launchIntent?.action,
+            hasViewData = launchIntent?.data != null,
+            hasSharedText = launchIntent?.action == Intent.ACTION_SEND &&
+                !launchIntent?.getStringExtra(Intent.EXTRA_TEXT).isNullOrBlank(),
+            hasDirectTarget = launchIntent?.let {
+                !it.getStringExtra(EXTRA_PENDING_NAVIGATION_ROUTE).isNullOrBlank() ||
+                    it.getBooleanExtra(EXTRA_OPEN_ACTIVE_PLAYBACK, false) ||
+                    PlaybackHandoffCodec.fromIntent(it) != null
+            } == true,
+        )
+        if (runColdStartSplash && userAgreementAcked && !explicitStartupNavigation &&
+            launchIntent?.action == Intent.ACTION_MAIN
+        ) {
+            // 竖屏流优先时由目标页请求数据。偏好缓存缺失时，等导航确认入口。
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (SettingsManager.getCachedLaunchToPortraitFeedOnStartup(applicationContext) == false) {
+                    VideoRepository.preloadHomeData(this)
+                }
+            }
+        }
         
         super.onCreate(savedInstanceState)
+        bindPerformanceCapture(kind = "main")
         lifecycleScope.launch {
-            applyPreferredDisplayMode(SettingsManager.getScreenDisplayModeId(this@MainActivity).first())
+            SettingsManager.getScreenDisplayModeId(this@MainActivity).collect { preferredModeId ->
+                preferredDisplayModeIdSnapshot = preferredModeId
+                applyPreferredDisplayMode(preferredModeId)
+            }
         }
         //  初始调用，后续会根据主题动态更新
         enableEdgeToEdge()
         AppWindowSystemUiController.configureEdgeToEdgeHost(this)
+        com.android.purebilibili.core.ui.adaptive.installExternalDropTarget(this) { droppedLink ->
+            handleIntent(
+                Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, droppedLink)
+            )
+        }
         
         // 初始化小窗管理器
         miniPlayerManager = MiniPlayerManager.getInstance(this)
@@ -1145,35 +1165,7 @@ class MainActivity : AppCompatActivity() {
         }
         refreshSystemThemeSnapshot(reason = "create")
         
-        //  🚀 [启动优化] 保持 Splash 直到数据加载完成或超时
-        var isDataReady = false
-        val startTime = System.currentTimeMillis()
-
         refreshWindowMetrics()
-
-        splashScreen.setKeepOnScreenCondition {
-            if (!keepSystemSplashForPreload) {
-                return@setKeepOnScreenCondition false
-            }
-
-            // 检查数据是否就绪
-            if (VideoRepository.isHomeDataReady()) {
-                isDataReady = true
-            }
-            
-            // 计算耗时
-            val elapsed = System.currentTimeMillis() - startTime
-            
-            // 条件：数据未就绪 且 未超时(1400ms)
-            // 如果超时，强制进入（会显示骨架屏），避免用户以为死机
-            val shouldKeep = !isDataReady && elapsed < splashMaxKeepOnScreenMs()
-            
-            if (!shouldKeep) {
-                 Logger.d(TAG, "🚀 Splash dismissed. DataReady=$isDataReady, Elapsed=${elapsed}ms")
-            }
-            
-            shouldKeep
-        }
 
         if (splashFlyoutEnabled) {
             Logger.d(TAG, "🚀 Splash flyout exit listener registered")
@@ -1184,107 +1176,124 @@ class MainActivity : AppCompatActivity() {
                     val systemIconView = splashScreenViewProvider.iconView
                     val frameContainer = splashView as? FrameLayout
                         ?: error("Splash root is not a FrameLayout")
-                    val targetDrawableState = (systemIconView as? ImageView)
-                        ?.drawable
-                        ?.constantState
+                    val systemIconDrawable = (systemIconView as? ImageView)?.drawable
+                    val density = resources.displayMetrics.density
+                    val useSystemIcon = systemIconDrawable != null && systemIconView.parent === frameContainer &&
+                        hasSplashFlyoutIconSize(systemIconView.width, systemIconView.height, density)
                     val targetSizePx = resolveSplashFlyoutTargetSizePx(
                         systemIconWidthPx = systemIconView.width,
                         systemIconHeightPx = systemIconView.height,
-                        density = resources.displayMetrics.density,
+                        density = density,
                     )
+                    val rootLocation = IntArray(2).also(splashView::getLocationInWindow)
+                    val iconLocation = IntArray(2).also(systemIconView::getLocationInWindow)
+                    val iconCenterX = if (systemIconView.width > 0) {
+                        iconLocation[0] - rootLocation[0] + systemIconView.width / 2f
+                    } else splashView.width / 2f
+                    val iconCenterY = if (systemIconView.height > 0) {
+                        iconLocation[1] - rootLocation[1] + systemIconView.height / 2f
+                    } else splashView.height / 2f
                     Logger.d(
                         TAG,
                         "🚀 Splash exit target metrics. system=${systemIconView.width}x${systemIconView.height}, targetSizePx=$targetSizePx, useRealtimeBlur=${shouldUseRealtimeSplashBlur(Build.VERSION.SDK_INT, Build.MANUFACTURER.orEmpty())}"
                     )
 
-                    var nextInsertIndex = frameContainer.indexOfChild(systemIconView)
-                        .let { if (it >= 0) it + 1 else frameContainer.childCount }
-                    fun createFlyoutIconView(initialAlpha: Float): ImageView? {
-                        // Prefer the original high-density resource. The OEM iconView drawable can
-                        // already be a stretched/rasterized snapshot on customized Android builds.
-                        val drawable = if (splashFlyoutIconResId != 0) {
-                            AppCompatResources.getDrawable(
-                                this@MainActivity,
-                                splashFlyoutIconResId,
-                            )?.mutate()
-                        } else {
-                            targetDrawableState?.newDrawable(resources)?.mutate()
-                        } ?: return null
+                    val systemIconIndex = frameContainer.indexOfChild(systemIconView)
+                    var nextInsertIndex = when {
+                        useSystemIcon -> systemIconIndex
+                        systemIconIndex >= 0 -> systemIconIndex + 1
+                        else -> frameContainer.childCount
+                    }
+                    fun createFlyoutIconView(): ImageView? {
+                        val drawable = systemIconDrawable?.constantState?.takeIf { useSystemIcon }
+                            ?.newDrawable(resources)
+                            ?: splashFlyoutIconResId.takeIf { it != 0 }
+                                ?.let { AppCompatResources.getDrawable(this@MainActivity, it) }
+                            ?: systemIconDrawable?.constantState?.newDrawable(resources)
+                            ?: return null
                         return ImageView(this).apply {
                             scaleType = ImageView.ScaleType.CENTER_INSIDE
-                            alpha = initialAlpha
+                            alpha = 0f
                             applySplashFlyoutRoundedClip(this)
-                            setImageDrawable(drawable)
+                            setImageDrawable(drawable.mutate())
                             frameContainer.addView(
                                 this,
                                 nextInsertIndex++,
                                 FrameLayout.LayoutParams(
                                     targetSizePx,
                                     targetSizePx,
-                                    Gravity.CENTER
-                                )
+                                    Gravity.TOP or Gravity.LEFT,
+                                ).apply {
+                                    leftMargin = (iconCenterX - targetSizePx / 2f).roundToInt() - frameContainer.paddingLeft
+                                    topMargin = (iconCenterY - targetSizePx / 2f).roundToInt() - frameContainer.paddingTop
+                                },
                             )
                         }
                     }
-                    val secondaryTrailView = createFlyoutIconView(initialAlpha = 0f)
-                    val primaryTrailView = createFlyoutIconView(initialAlpha = 0f)
-                    val animatedTarget = createFlyoutIconView(initialAlpha = 1f)
-                        ?: error("Unable to create a square splash flyout icon")
-                    // Never clip or animate the OEM iconView directly: some devices expose a
-                    // full-height rectangular container here, which produces the giant leaking
-                    // rounded card seen on first cold start.
-                    systemIconView.alpha = 0f
-                    val targetType = resolveSplashFlyoutTargetType(
-                        hasSystemIcon = false,
-                        hasFallbackIcon = true,
-                    )
-                    Logger.d(
-                        TAG,
-                        "🚀 Splash exit animation start. targetType=$targetType, dedicatedSquareIcon=true"
-                    )
-                    val minTranslateYPx = splashExitTranslateYDp() * resources.displayMetrics.density
+                    val secondaryTrailView = createFlyoutIconView()
+                    val primaryTrailView = createFlyoutIconView()
+                    val replacementIcon = if (useSystemIcon) null else {
+                        createFlyoutIconView() ?: error("Unable to create a square splash flyout icon")
+                    }
+                    val animatedTarget = replacementIcon ?: systemIconView
+                    val targetType = resolveSplashFlyoutTargetType(useSystemIcon, replacementIcon != null)
+                    Logger.d(TAG, "🚀 Splash exit animation start. targetType=$targetType")
+                    val systemIconAlpha = systemIconView.alpha
+                    val initialTranslationY = animatedTarget.translationY
+                    val initialScaleX = animatedTarget.scaleX
+                    val initialScaleY = animatedTarget.scaleY
                     val translateYPx = splashExitTravelDistancePx(
-                        splashHeightPx = splashView.height,
+                        iconCenterYPx = iconCenterY,
                         targetSizePx = targetSizePx,
-                        minTravelPx = minTranslateYPx
+                        minTravelPx = splashExitTranslateYDp() * density,
                     )
                     val supportsRealtimeBlur = shouldUseRealtimeSplashBlur(Build.VERSION.SDK_INT, Build.MANUFACTURER.orEmpty())
                     var blurEffectEnabled = supportsRealtimeBlur
                     var lastAppliedBlurRadius = -1f
                     val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                         duration = splashExitDurationMs()
-                        interpolator = PathInterpolator(0.12f, 0.98f, 0.2f, 1.0f)
+                        interpolator = TimeInterpolator { AppMotionEasing.M1Standard.transform(it) }
                         addUpdateListener { valueAnimator ->
                             val progress = valueAnimator.animatedValue as Float
-                            val trailProgressPrimary = ((progress - 0.08f) / 0.92f).coerceIn(0f, 1f)
-                            val trailProgressSecondary = ((progress - 0.16f) / 0.84f).coerceIn(0f, 1f)
-                            animatedTarget.translationY = -translateYPx * progress
-                            animatedTarget.alpha = splashExitIconAlpha(progress)
-                            splashView.alpha = splashExitBackgroundAlpha(progress)
+                            // 超出图标尺寸的系统容器保留原位，先与对齐的方形图标交接。
+                            val handoffEnd = 0.14f
+                            val handoff = if (replacementIcon == null) 1f else (progress / handoffEnd).coerceIn(0f, 1f)
+                            val iconProgress = if (replacementIcon == null) progress else splashProgressAfter(progress, handoffEnd)
+                            if (replacementIcon != null && systemIconView.alpha > 0f) {
+                                systemIconView.alpha = systemIconAlpha * (1f - handoff)
+                            }
+                            animatedTarget.translationY = initialTranslationY - translateYPx * iconProgress
+                            val iconAlpha = if (replacementIcon == null) systemIconAlpha else handoff
+                            animatedTarget.alpha = iconAlpha * splashExitIconAlpha(iconProgress)
+                            val backgroundAlpha = splashExitBackgroundAlpha(progress)
+                            splashView.alpha = backgroundAlpha
+                            if (backgroundAlpha < 1f && !splashWallpaperExitStarted) {
+                                splashWallpaperExitStarted = true
+                            }
 
-                            val scale = 1f + (splashExitScaleEnd() - 1f) * progress
-                            animatedTarget.scaleX = scale
-                            animatedTarget.scaleY = scale
+                            val scale = 1f + (splashExitScaleEnd() - 1f) * iconProgress
+                            animatedTarget.scaleX = initialScaleX * scale
+                            animatedTarget.scaleY = initialScaleY * scale
 
                             primaryTrailView?.let { trail ->
-                                trail.translationY = -translateYPx * trailProgressPrimary
-                                trail.alpha = splashTrailPrimaryAlpha(progress)
+                                trail.translationY = -translateYPx * splashProgressAfter(iconProgress, 0.08f)
+                                trail.alpha = splashTrailPrimaryAlpha(iconProgress)
                                 trail.scaleX = scale * 1.03f
                                 trail.scaleY = scale * 1.03f
                             }
 
                             secondaryTrailView?.let { trail ->
-                                trail.translationY = -translateYPx * trailProgressSecondary
-                                trail.alpha = splashTrailSecondaryAlpha(progress)
+                                trail.translationY = -translateYPx * splashProgressAfter(iconProgress, 0.16f)
+                                trail.alpha = splashTrailSecondaryAlpha(iconProgress)
                                 trail.scaleX = scale * 1.06f
                                 trail.scaleY = scale * 1.06f
                             }
 
                             if (
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                                shouldApplySplashRealtimeBlur(blurEffectEnabled, progress)
+                                shouldApplySplashRealtimeBlur(blurEffectEnabled, iconProgress)
                             ) {
-                                val radius = splashExitBlurRadiusEnd() * splashExitBlurProgress(progress)
+                                val radius = splashExitBlurRadiusEnd() * splashExitBlurProgress(iconProgress)
                                 if (radius >= 0.5f && kotlin.math.abs(radius - lastAppliedBlurRadius) >= 1.0f) {
                                     lastAppliedBlurRadius = radius
                                     runCatching {
@@ -1318,14 +1327,15 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                         frameContainer.post {
-                            frameContainer.removeView(animatedTarget)
+                            replacementIcon?.let(frameContainer::removeView)
                             primaryTrailView?.let(frameContainer::removeView)
                             secondaryTrailView?.let(frameContainer::removeView)
                             splashScreenViewProvider.remove()
                             systemSplashExited = true
                         }
                     }
-                    animator.start()
+                    if (replacementIcon == null) animator.start()
+                    else frameContainer.doOnPreDraw { animator.start() }
                 }.onFailure {
                     Logger.e(TAG, "❌ Splash exit animation failed, removing splash immediately", it)
                     splashScreenViewProvider.remove()
@@ -1411,10 +1421,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             
-            //  首次启动检测已移交 AppNavigation 处理
-            // val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-            // var showWelcome by remember { mutableStateOf(!prefs.getBoolean(KEY_FIRST_LAUNCH, false)) }
-
             // 同步队列操作在后台也会读取保存范围，订阅跟随应用外壳的组合生命周期。
             LaunchedEffect(context) {
                 com.android.purebilibili.core.store.ContentDisplayPreferences.rememberPlayerAdjustments(context).collect { }
@@ -1456,82 +1462,26 @@ class MainActivity : AppCompatActivity() {
             val appGestureScreenshotEnabled = appThemeSettings.appGestureScreenshotEnabled
             val appScreenshotGestureMode = appThemeSettings.appScreenshotGestureMode
             val appScreenshotCaptureMode = appThemeSettings.appScreenshotCaptureMode
-            val blurIntensity by SettingsManager.getBlurIntensity(context)
-                .collectAsStateWithLifecycle(initialValue = BlurIntensity.THIN)
-            val headerBlurEnabled by SettingsManager.getHeaderBlurEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val bottomBarBlurEnabled by SettingsManager.getBottomBarBlurEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = false)
-            val progressiveTopBlurEnabled by SettingsManager.getProgressiveTopBlurEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val progressiveTopFadeEnabled by SettingsManager.getProgressiveTopFadeEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val hapticSettings by remember(context) { SettingsManager.getHapticSettings(context) }
-                .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.ui.AppHapticSettings())
-            val hapticFeedbackEnabled by SettingsManager.getHapticFeedbackEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val globalTextTapCopyEnabled by SettingsManager
-                .getGlobalTextTapCopyEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = false)
-            val detailedCommentTimeEnabled by remember(context) {
-                SettingsManager.getDetailedCommentTimeEnabled(context)
-            }.collectAsStateWithLifecycle(initialValue = false)
-            val commentReplyPreviewVisible by remember(context) {
-                SettingsManager.getCommentReplyPreviewVisible(context)
-            }.collectAsStateWithLifecycle(initialValue = true)
-            val globalDragFeedbackEnabled by SettingsManager
-                .getGlobalDragFeedbackEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val uiEntranceAnimationEnabled by SettingsManager
-                .getUiEntranceAnimationEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val runtimeVisualGuardEnabled by SettingsManager
-                .getRuntimeVisualGuardEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val nativeMiuixPopupsEnabled by com.android.purebilibili.core.store.player.PlayerSettingsStore
-                .getNativeMiuixPlayerPopups(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val liquidGlassEnabled by SettingsManager.getAndroidNativeLiquidGlassEnabled(context)
-                .collectAsStateWithLifecycle(initialValue = true)
-            val liquidControlsUseThemeColor by SettingsManager.getLiquidControlsUseThemeColor(context)
-                .collectAsStateWithLifecycle(initialValue = false)
-            val liquidSwitchThumbMode by SettingsManager.getLiquidSwitchThumbMode(context)
-                .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.ui.LiquidSwitchThumbMode.THEME)
-            val appThemeConfig = remember(
-                liquidGlassEnabled,
-                liquidControlsUseThemeColor,
-                liquidSwitchThumbMode,
-                blurIntensity,
-                headerBlurEnabled,
-                bottomBarBlurEnabled,
-                progressiveTopBlurEnabled,
-                progressiveTopFadeEnabled,
-                hapticFeedbackEnabled,
-                hapticSettings,
-                globalTextTapCopyEnabled,
-                uiEntranceAnimationEnabled,
-                globalDragFeedbackEnabled,
-                runtimeVisualGuardEnabled,
-                nativeMiuixPopupsEnabled,
-            ) {
-                AppThemeConfig(
-                    liquidGlassEnabled = liquidGlassEnabled,
-                    liquidControlsUseThemeColor = liquidControlsUseThemeColor,
-                    liquidSwitchThumbMode = liquidSwitchThumbMode,
-                    blurIntensity = blurIntensity,
-                    headerBlurEnabled = headerBlurEnabled,
-                    bottomBarBlurEnabled = bottomBarBlurEnabled,
-                    progressiveTopBlurEnabled = progressiveTopBlurEnabled,
-                    progressiveTopFadeEnabled = progressiveTopFadeEnabled,
-                    hapticFeedbackEnabled = hapticFeedbackEnabled,
-                    hapticSettings = hapticSettings,
-                    globalTextTapCopyEnabled = globalTextTapCopyEnabled,
-                    uiEntranceAnimationEnabled = uiEntranceAnimationEnabled,
-                    globalDragFeedbackEnabled = globalDragFeedbackEnabled,
-                    runtimeVisualGuardEnabled = runtimeVisualGuardEnabled,
-                    nativeMiuixPopupsEnabled = nativeMiuixPopupsEnabled,
-                )
-            }
+            val appScreenshotWatermarkEnabled = appThemeSettings.appScreenshotWatermarkEnabled
+            val globalScreenshotShareOverlayEnabled = appThemeSettings.globalScreenshotShareOverlayEnabled
+            val appThemeConfig by remember(context) {
+                SettingsManager.getAppThemeConfig(context)
+            }.collectAsStateWithLifecycle(initialValue = SettingsManager.DEFAULT_INITIAL_APP_THEME_CONFIG)
+            val commentDisplaySettings by remember(context) {
+                SettingsManager.getCommentDisplaySettings(context)
+            }.collectAsStateWithLifecycle(initialValue = SettingsManager.CommentDisplaySettings())
+            val replyPreviewReactions: com.android.purebilibili.feature.video.viewmodel.ReplyPreviewReactionViewModel =
+                androidx.lifecycle.viewmodel.compose.viewModel()
+            val replyTranslations: com.android.purebilibili.feature.video.viewmodel.ReplyTranslationViewModel =
+                androidx.lifecycle.viewmodel.compose.viewModel()
+            val subReplyPreviewLikesEnabled = commentDisplaySettings.subReplyPreviewLikesEnabled
+            val commentIpLocationEnabled = commentDisplaySettings.commentIpLocationEnabled
+            val commentSexEnabled = commentDisplaySettings.commentSexEnabled
+            val detailedCommentTimeEnabled = commentDisplaySettings.detailedCommentTimeEnabled
+            val commentReplyPreviewVisible = commentDisplaySettings.commentReplyPreviewVisible
+            val commentHideSearchKeywords = commentDisplaySettings.commentHideSearchKeywords
+            val liquidGlassEnabled = appThemeConfig.liquidGlassEnabled
+            val uiEntranceAnimationEnabled = appThemeConfig.uiEntranceAnimationEnabled
             
             // 4. 获取系统当前的深色状态
             val systemInDark = systemInDarkThemeSnapshot
@@ -1626,9 +1576,21 @@ class MainActivity : AppCompatActivity() {
                 windowSizeClass = windowSizeClass,
                 windowPosture = materialWindowAdaptiveInfo.windowPosture,
             )
+            val keyboardShortcutOverrides by com.android.purebilibili.core.store.KeyboardShortcutStore
+                .observe(this@MainActivity)
+                .collectAsState(initial = com.android.purebilibili.core.store.KeyboardShortcutStore.current)
+            val externalDragShareEnabled by remember {
+                SettingsManager.getExternalDragShareEnabled(this@MainActivity)
+            }.collectAsState(initial = false)
 
             // 6. 传入参数
+            com.android.purebilibili.core.theme.ThemeSwitchSnapshotHost(
+                preferredStyle = appThemeSettings.themeSwitchTransitionStyle,
+                animationsEnabled = uiEntranceAnimationEnabled,
+                systemReduceMotion = com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion(),
+            ) {
             PureBiliBiliTheme(
+                syncLauncherIcon = true,
                 themeTransitionEnabled = uiEntranceAnimationEnabled,
                 liquidGlassEnabled = liquidGlassEnabled,
                 uiStyle = appThemeSettings.uiStyle,
@@ -1649,6 +1611,7 @@ class MainActivity : AppCompatActivity() {
                 appFontWeightPreset = appFontWeightPreset,
                 appFontFileName = appFontFileName,
                 appIconStyle = appThemeSettings.appIconStyle,
+                appLineIconColor = appThemeSettings.appLineIconColor,
                 appListItemStyle = appThemeSettings.appListItemStyle,
             ) {
                 ProvideAppThemeConfig(config = appThemeConfig) {
@@ -1657,8 +1620,16 @@ class MainActivity : AppCompatActivity() {
                 ) {
                 ProvideUnifiedBlurIntensity {
                 ProvideAppTextSelectionHost {
+                    val motionHostView = androidx.compose.ui.platform.LocalView.current
+                    val miniPlayerMotion = remember(scope, motionHostView) {
+                        VideoMiniPlayerMotion(scope, motionHostView)
+                    }
                     //  📐 [平板适配] 提供全局 WindowSizeClass
                     CompositionLocalProvider(
+                        LocalVideoMiniPlayerMotion provides miniPlayerMotion,
+                        com.android.purebilibili.feature.home.LocalOnHomeFirstCardDrawn provides markHomeFirstCardDrawn,
+                        com.android.purebilibili.core.ui.blur.LocalProgressiveBlurRenderer provides
+                            com.android.purebilibili.core.ui.blur.rememberWindowProgressiveBlurRenderer(),
                         com.android.purebilibili.feature.settings.LocalSettingsThemeConfiguration provides appThemeSettings,
                         com.android.purebilibili.core.ui.LocalAdaptiveScaffoldHazeFactory provides
                             { userEnabled -> com.android.purebilibili.core.ui.blur.rememberAppScaffoldHazeHandle(userEnabled) },
@@ -1667,10 +1638,18 @@ class MainActivity : AppCompatActivity() {
                         com.android.purebilibili.core.ui.components.LocalContentImageSettings provides contentImages,
                         com.android.purebilibili.core.ui.components.LocalScrollFeedbackPreset provides scrollFeedbackPreset,
                         LocalDensity provides effectiveDensity,
+                        com.android.purebilibili.feature.video.viewmodel.LocalReplyPreviewReactions provides replyPreviewReactions,
+                        com.android.purebilibili.feature.video.viewmodel.LocalReplyTranslation provides replyTranslations,
+                        com.android.purebilibili.core.ui.LocalSubReplyPreviewLikesEnabled provides subReplyPreviewLikesEnabled,
+                        com.android.purebilibili.core.ui.LocalCommentIpLocationEnabled provides commentIpLocationEnabled,
+                        com.android.purebilibili.core.ui.LocalCommentSexEnabled provides commentSexEnabled,
                         LocalDetailedCommentTimeEnabled provides detailedCommentTimeEnabled,
                         com.android.purebilibili.core.ui.LocalCommentReplyPreviewVisible provides commentReplyPreviewVisible,
+                        com.android.purebilibili.core.ui.LocalCommentHideSearchKeywords provides commentHideSearchKeywords,
                         LocalWindowSizeClass provides windowSizeClass,
                         LocalAppWindowAdaptiveInfo provides appWindowAdaptiveInfo,
+                        com.android.purebilibili.core.ui.adaptive.LocalExternalDragShareEnabled provides externalDragShareEnabled,
+                        com.android.purebilibili.core.ui.adaptive.LocalKeyboardShortcutOverrides provides keyboardShortcutOverrides,
                         com.android.purebilibili.core.ui.LocalHingeSafeOverlayRegions provides
                             com.android.purebilibili.core.ui.adaptive.rememberHingeSafeOverlayRegions(
                                 adaptiveInfo = appWindowAdaptiveInfo
@@ -1680,13 +1659,73 @@ class MainActivity : AppCompatActivity() {
                             appThemeSettings.singleChoicePresentation,
                     ) {
                     com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityNoticeHost()
-                    MaidLottieAnimationSettingsHost {
+                    com.android.purebilibili.feature.comment.visibility.PostedCommentVisibilityHost()
                     val isPipRenderingActive =
                         isInPipMode || miniPlayerManager.shouldKeepPlaybackForPipTransition()
                     val isFullscreenPlayerLocked = AppScreenshotGestureBlockState.fullscreenPlayerLocked
                     var isAppScreenshotBlockedBySplash by remember { mutableStateOf(false) }
                     var isAppScreenshotSaving by remember { mutableStateOf(false) }
                     var appScreenshotRegionBitmap by remember { mutableStateOf<Bitmap?>(null) }
+                    var globalScreenshotPromptBitmap by remember { mutableStateOf<Bitmap?>(null) }
+                    var globalScreenshotPromptContext by remember { mutableStateOf<AppScreenshotWatermarkContext?>(null) }
+                    var isGlobalScreenshotPromptBusy by remember { mutableStateOf(false) }
+                    var lastGlobalScreenshotPromptAtMs by remember { mutableStateOf(0L) }
+                    val latestGlobalScreenshotOverlayEnabled by rememberUpdatedState(globalScreenshotShareOverlayEnabled)
+                    val latestGlobalScreenshotOverlayBlocked by rememberUpdatedState(
+                        isPipRenderingActive ||
+                            isAppScreenshotBlockedBySplash ||
+                            isAppScreenshotSaving ||
+                            appScreenshotRegionBitmap != null ||
+                            isGlobalScreenshotPromptBusy
+                    )
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            globalScreenshotPromptBitmap?.recycle()
+                            globalScreenshotPromptBitmap = null
+                            globalScreenshotPromptContext = null
+                        }
+                    }
+                    val resolveActiveScreenshotWatermarkContext: () -> AppScreenshotWatermarkContext? = {
+                        if (
+                            (isInVideoDetail || isInAudioModeRoute) &&
+                                ::miniPlayerManager.isInitialized &&
+                                !miniPlayerManager.isLiveMode
+                        ) {
+                            AppScreenshotWatermarkContext(
+                                title = miniPlayerManager.currentTitle.trim().takeIf { it.isNotEmpty() },
+                                bvid = miniPlayerManager.currentBvid?.trim()?.takeIf { it.isNotEmpty() },
+                            ).takeIf { it.hasVideoInfo }
+                        } else {
+                            null
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        systemScreenCaptureEvents.collect { capturedAtMs ->
+                            if (capturedAtMs <= 0L) return@collect
+                            if (
+                                !shouldTriggerGlobalScreenshotPrompt(
+                                    enabled = latestGlobalScreenshotOverlayEnabled,
+                                    blocked = latestGlobalScreenshotOverlayBlocked,
+                                    nowMs = capturedAtMs,
+                                    lastTriggerMs = lastGlobalScreenshotPromptAtMs,
+                                )
+                            ) {
+                                return@collect
+                            }
+                            lastGlobalScreenshotPromptAtMs = capturedAtMs
+                            val capturedContext = resolveActiveScreenshotWatermarkContext()
+                            val captured = runCatching {
+                                captureCurrentAppWindow(this@MainActivity)
+                            }.getOrElse {
+                                Logger.w(TAG, "系统截屏浮层捕获窗口失败", it)
+                                null
+                            } ?: return@collect
+                            globalScreenshotPromptBitmap?.recycle()
+                            globalScreenshotPromptBitmap = captured
+                            globalScreenshotPromptContext = capturedContext
+                            AnalyticsHelper.logFeatureAction("screenshot_watermark", "prompt_shown")
+                        }
+                    }
                     var brandFeedbackBottomInset by remember { mutableStateOf(0.dp) }
                     val appScreenshotSnackbarHostState = remember { SnackbarHostState() }
                     val isLandscapeAppScreenshot =
@@ -1714,6 +1753,7 @@ class MainActivity : AppCompatActivity() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned(miniPlayerMotion::recordOverlayHost)
                             .appScreenshotGestureDetector(
                                 enabled = appGestureScreenshotEnabled,
                                 mode = appScreenshotGestureMode,
@@ -1742,7 +1782,12 @@ class MainActivity : AppCompatActivity() {
                                                     }
                                                 } else {
                                                     val savedImage = runCatching {
-                                                        captureAndSaveAppScreenshotImage(this@MainActivity)
+                                                        captureAndSaveAppScreenshotImage(
+                                                            activity = this@MainActivity,
+                                                            includeBrandWatermark = appScreenshotWatermarkEnabled,
+                                                            isDarkTheme = useDarkTheme,
+                                                            watermarkContext = resolveActiveScreenshotWatermarkContext(),
+                                                        )
                                                     }.getOrElse {
                                                         Logger.e(TAG, "应用内截图失败", it)
                                                         AppScreenshotSavedImage(AppScreenshotResult.CaptureFailed)
@@ -1758,7 +1803,7 @@ class MainActivity : AppCompatActivity() {
                             )
                             .background(MaterialTheme.colorScheme.background)  // 📐 [修复] 防止平板端返回后出现黑边
                     ) {
-                    Surface(
+                    AppSurface(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
@@ -1795,16 +1840,100 @@ class MainActivity : AppCompatActivity() {
                             ) {
                                 refreshAndroid17HandoffAvailability()
                             }
-                            //  首次启动必须同意用户协议与隐私政策后才能使用应用
-                            com.android.purebilibili.feature.agreement.UserAgreementGate {
+                            //  首次启动必须同意用户协议与隐私政策后才能使用应用；
+                            //  新同意协议后衔接主题与液态玻璃新手引导，完成后平滑进入首页。
+                            var showFirstLaunchSetup by remember { mutableStateOf(false) }
+                            com.android.purebilibili.feature.agreement.UserAgreementGate(
+                                onNewlyAgreed = {
+                                    if (!com.android.purebilibili.feature.onboarding.FirstLaunchSetupStore.isCompleted(context)) {
+                                        showFirstLaunchSetup = true
+                                    }
+                                },
+                            ) {
+                                val setupReduceMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
+                                val setupEnterSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec<Float>()
+                                val setupExitSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.expressiveSpec<Float>()
+                                androidx.compose.animation.AnimatedContent(
+                                    targetState = showFirstLaunchSetup,
+                                    transitionSpec = {
+                                        if (setupReduceMotion) {
+                                            androidx.compose.animation.EnterTransition.None togetherWith
+                                                androidx.compose.animation.ExitTransition.None
+                                        } else {
+                                            androidx.compose.animation.fadeIn(setupEnterSpec) togetherWith
+                                                androidx.compose.animation.fadeOut(setupExitSpec)
+                                        }
+                                    },
+                                    label = "firstLaunchSetupTransition",
+                                ) { showingSetup ->
+                                    if (showingSetup) {
+                                        com.android.purebilibili.feature.onboarding.FirstLaunchSetupScreen(
+                                            onFinished = { showFirstLaunchSetup = false },
+                                            onFinishedAndLogin = {
+                                                pendingNavigationRoute = ScreenRoutes.Login.route
+                                                showFirstLaunchSetup = false
+                                            },
+                                        )
+                                    } else {
+                                var isExternalDropActive by remember { mutableStateOf(false) }
+                                val externalDropTarget = remember {
+                                    object : DragAndDropTarget {
+                                        override fun onEntered(event: DragAndDropEvent) {
+                                            isExternalDropActive = true
+                                        }
+
+                                        override fun onExited(event: DragAndDropEvent) {
+                                            isExternalDropActive = false
+                                        }
+
+                                        override fun onEnded(event: DragAndDropEvent) {
+                                            isExternalDropActive = false
+                                        }
+
+                                        override fun onDrop(event: DragAndDropEvent): Boolean {
+                                            isExternalDropActive = false
+                                            val droppedText = resolveExternalDroppedText(
+                                                event.toAndroidDragEvent().clipData
+                                            )
+                                            return when (val action = resolveExternalDropAction(droppedText)) {
+                                                is ExternalDropAction.OpenLink -> {
+                                                    resolveIntentLinkAndNavigate(action.rawText)
+                                                    true
+                                                }
+                                                is ExternalDropAction.Search -> {
+                                                    pendingSearchKeyword = action.keyword
+                                                    pendingNavigationRoute = ScreenRoutes.Search.route
+                                                    true
+                                                }
+                                                null -> false
+                                            }
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .dragAndDropTarget(
+                                            shouldStartDragAndDrop = { event ->
+                                                event.mimeTypes().any { it.startsWith("text/") }
+                                            },
+                                            target = externalDropTarget,
+                                        )
+                                        .then(
+                                            if (isExternalDropActive) {
+                                                Modifier.border(
+                                                    width = 2.dp,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                ) {
                                 com.android.purebilibili.feature.nearby.NearbyHandoffHost(
                                     miniPlayer = miniPlayerManager,
-                                    onOpenVideo = { video ->
-                                        pendingNavigationRoute = PlaybackHandoffCodec.toRoute(
-                                            com.android.purebilibili.feature.video.handoff.PlaybackHandoffPayload.V1.Video(
-                                                bvid = video.bvid, cid = video.cid, resumePositionMs = video.positionMs,
-                                            )
-                                        )
+                                    onOpenVideo = { media ->
+                                        pendingNavigationRoute = com.android.purebilibili.feature.nearby.NearbyPlaybackBridge.toNavigationRoute(media)
                                     },
                                 ) {
                                 AppNavigation(
@@ -1812,9 +1941,12 @@ class MainActivity : AppCompatActivity() {
                                 isInPipMode = isPipRenderingActive,
                                 entryDialogsBlocked = !startupUpdateCheckFinished || startupUpdateCheckResult != null ||
                                     (pendingCrashSnapshotPath != null && !hasHandledCrashPrompt),
+                                explicitStartupNavigation = explicitStartupNavigation,
+                                resolvingExternalLink = resolvingIntentLink,
                                 pendingVideoId = pendingVideoId,
                                 pendingShortcutRoute = pendingRoute,
                                 pendingNavigationRoute = pendingNavigationRoute,
+                                pendingAppShortcutNavIndex = pendingAppShortcutNavIndex,
                                 onPendingVideoIdConsumed = { consumedVideoId ->
                                     if (pendingVideoId == consumedVideoId) {
                                         pendingVideoId = null
@@ -1828,6 +1960,11 @@ class MainActivity : AppCompatActivity() {
                                 onPendingNavigationRouteConsumed = { consumedRoute ->
                                     if (pendingNavigationRoute == consumedRoute) {
                                         pendingNavigationRoute = null
+                                    }
+                                },
+                                onPendingAppShortcutNavIndexConsumed = { consumedIndex ->
+                                    if (pendingAppShortcutNavIndex == consumedIndex) {
+                                        pendingAppShortcutNavIndex = null
                                     }
                                 },
                                 initialSearchKeyword = pendingSearchKeyword,
@@ -1856,10 +1993,13 @@ class MainActivity : AppCompatActivity() {
                                     refreshAndroid17HandoffAvailability()
                                     Logger.d(TAG, "🎧 退出听视频页")
                                 },
-                                onPrivacyAuthenticationRequired = ::authenticatePrivacyAccess,
+                                onPrivacyAuthenticationRequired = this@MainActivity::authenticatePrivacyAccess,
                                 mainHazeState = mainHazeState, //  传递全局 Haze 状态
                                 onBrandFeedbackBottomInsetChanged = { brandFeedbackBottomInset = it }
                                 )
+                                }
+                                }
+                                    }
                                 }
                             }
                             
@@ -1889,7 +2029,7 @@ class MainActivity : AppCompatActivity() {
                         com.android.purebilibili.feature.video.screen.VideoDetailPipParamsEffect(
                             context = this@MainActivity,
                             activity = this@MainActivity,
-                            playerBounds = miniPlayerManager.miniPlayerSourceBoundsPx,
+                            playerBoundsProvider = { miniPlayerManager.miniPlayerSourceBoundsPx },
                             pipModeEnabled = miniPlayerManager.shouldEnterPip(),
                             player = miniPlayerManager.player
                         )
@@ -1989,13 +2129,23 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     
+                    VideoMiniPlayerMotionLayer(
+                        motion = miniPlayerMotion,
+                        enabled = appThemeConfig.uiEntranceAnimationEnabled &&
+                            !com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion() &&
+                            com.android.purebilibili.core.ui.rememberVisualWorkActive() &&
+                            !isPipRenderingActive,
+                        miniPlayerVisible = playbackOverlayState.showMiniPlayerOverlay && !showFullscreen &&
+                            miniPlayerMotion.handoff?.player === miniPlayerManager.player,
+                    )
+
                     //  全屏播放器覆盖层（包含亮度、音量、进度调节）
                     if (showFullscreen) {
                         FullscreenPlayerOverlay(
                             miniPlayerManager = miniPlayerManager,
-                            onDismiss = { 
+                            onDismiss = {
                                 showFullscreen = false
-                                miniPlayerManager.enterMiniMode()
+                                miniPlayerManager.enterMiniMode(forced = true)
                             },
                             onNavigateToDetail = {
                                 //  关闭全屏覆盖层并导航到视频详情页
@@ -2010,6 +2160,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         )
                     }
+                    MiniPlayerFullscreenExpansionLayer(
+                        motion = miniPlayerMotion,
+                        enabled = showFullscreen && !isPipRenderingActive &&
+                            miniPlayerMotion.fullscreenExpansion?.frame?.player === miniPlayerManager.player &&
+                            !com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion() &&
+                            com.android.purebilibili.core.ui.rememberVisualWorkActive(),
+                    )
                     
                     //  护眼模式覆盖层（最顶层，应用于所有内容）
                     EyeProtectionOverlay(
@@ -2019,6 +2176,20 @@ class MainActivity : AppCompatActivity() {
                             isPipRenderingActive
                     )
                     PluginEffectHintHost()
+                    com.android.purebilibili.feature.plugin.GamepadOverlayHost()
+                    LaunchedEffect(Unit) {
+                        com.android.purebilibili.core.input.gamepad.GamepadControlEngine.navigationActions.collect { action ->
+                            when (action) {
+                                com.android.purebilibili.core.input.gamepad.GamepadNavigationAction.OpenSearch -> {
+                                    pendingRoute = "search"
+                                }
+                                com.android.purebilibili.core.input.gamepad.GamepadNavigationAction.OpenSettings -> {
+                                    pendingRoute = "settings"
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
                     
                     // [New] Custom Splash Wallpaper Overlay
                     val readCustomSplashPrefs = remember { shouldReadCustomSplashPreferences() }
@@ -2042,6 +2213,13 @@ class MainActivity : AppCompatActivity() {
                             tabletBias = tabletBias
                         )
                     }
+                    val splashWallpaperScale = remember(readCustomSplashPrefs, windowSizeClass.widthSizeClass) {
+                        resolveSplashWallpaperScale(
+                            isTabletLayout = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact,
+                            mobileScale = SettingsManager.getSplashScaleSync(context, isTablet = false),
+                            tabletScale = SettingsManager.getSplashScaleSync(context, isTablet = true),
+                        )
+                    }
                     val showCustomSplashInitially = remember(runColdStartSplash, splashUri) {
                         runColdStartSplash && shouldShowCustomSplashOverlay(
                             customSplashEnabled = SettingsManager.isSplashEnabledSync(context),
@@ -2049,41 +2227,31 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     var showSplash by remember { mutableStateOf(showCustomSplashInitially) }
-                    var showMaidStartup by remember { mutableStateOf(maidStartupEnabled) }
-                    LaunchedEffect(showSplash, showMaidStartup) {
-                        isAppScreenshotBlockedBySplash = showSplash || showMaidStartup
-                    }
-                    // Preserve normal handoff timing, but never let a missing native exit
-                    // callback keep the custom wallpaper over the home screen indefinitely.
-                    // The deadline starts once and is not reset by exit-state changes.
                     LaunchedEffect(showCustomSplashInitially) {
                         if (showCustomSplashInitially) {
-                            val nativeSplashExited = withTimeoutOrNull(splashExitWaitTimeoutMs()) {
-                                androidx.compose.runtime.snapshotFlow { systemSplashExited }
-                                    .first { it }
-                                true
-                            } ?: false
-                            if (!nativeSplashExited) {
-                                Logger.w(TAG, "Custom splash exit wait timed out; dismissing startup overlays")
-                                // The maid also waits for native handoff before mounting its
-                                // player. Remove that waiting layer so it cannot block touches.
-                                showMaidStartup = false
+                            val exitStarted = withTimeoutOrNull(splashExitWaitTimeoutMs()) {
+                                snapshotFlow { splashWallpaperExitStarted || systemSplashExited }.first { it }
                             }
-                            delay(customSplashHoldDurationMs())
+                            if (exitStarted == null) {
+                                Logger.w(TAG, "Custom splash exit wait timed out; dismissing wallpaper overlay")
+                            }
                             showSplash = false
                         }
                     }
-                    val splashOverlayAlpha by animateFloatAsState(
+                    val reduceSplashMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
+                    val splashOverlayAlpha = animateFloatAsState(
                         targetValue = if (showSplash) 1f else 0f,
-                        animationSpec = emphasizedEnterTween(customSplashFadeDurationMs()),
+                        animationSpec = if (reduceSplashMotion) snap() else emphasizedEnterTween(customSplashFadeDurationMs()),
                         label = "customSplashOverlayAlpha"
                     )
-                    val splashFadeProgress = customSplashFadeProgress(splashOverlayAlpha)
-                    val splashOverlayScale = customSplashOverlayScale(splashFadeProgress)
-                    val splashExtraBlur = customSplashExtraBlurDp(splashFadeProgress)
-                    val splashTailScrimAlpha = customSplashOverlayScrimAlpha(splashFadeProgress)
+                    val customSplashVisible by remember(splashOverlayAlpha) {
+                        derivedStateOf { customSplashShouldRender(showSplash, splashOverlayAlpha.value) }
+                    }
+                    LaunchedEffect(customSplashVisible) {
+                        isAppScreenshotBlockedBySplash = customSplashVisible
+                    }
 
-                    if (customSplashShouldRender(showSplash, splashOverlayAlpha) && splashUri.isNotEmpty()) {
+                    if (customSplashVisible) {
                         val splashWallpaperLayout = remember(windowSizeClass.widthSizeClass) {
                             resolveSplashWallpaperLayout(
                                 widthSizeClass = windowSizeClass.widthSizeClass
@@ -2092,7 +2260,7 @@ class MainActivity : AppCompatActivity() {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(alpha = splashOverlayAlpha)
+                                .graphicsLayer { alpha = splashOverlayAlpha.value }
                                 .background(MaterialTheme.colorScheme.background)
                         ) {
                             when (splashWallpaperLayout) {
@@ -2101,14 +2269,8 @@ class MainActivity : AppCompatActivity() {
                                         model = splashUri,
                                         contentDescription = "Splash Wallpaper",
                                         alignment = BiasAlignment(0f, splashAlignmentBias),
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer(
-                                                scaleX = splashOverlayScale,
-                                                scaleY = splashOverlayScale
-                                            )
-                                            .blur(splashExtraBlur.dp)
+                                        contentScale = splashWallpaperContentScale(splashWallpaperScale),
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
 
@@ -2117,22 +2279,16 @@ class MainActivity : AppCompatActivity() {
                                         model = splashUri,
                                         contentDescription = null,
                                         alignment = BiasAlignment(0f, splashAlignmentBias),
-                                        contentScale = ContentScale.Crop,
+                                        contentScale = splashWallpaperContentScale(splashWallpaperScale),
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer(
-                                                scaleX = splashOverlayScale,
-                                                scaleY = splashOverlayScale
-                                            )
-                                            .blur((56f + splashExtraBlur).dp)
+                                            .blur(56.dp)
                                     )
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .background(
-                                                Color.Black.copy(
-                                                    alpha = (0.16f + splashTailScrimAlpha * 0.5f).coerceAtMost(0.26f)
-                                                )
+                                                Color.Black.copy(alpha = 0.16f)
                                             )
                                     )
                                     val posterCardCornerRadius =
@@ -2141,10 +2297,6 @@ class MainActivity : AppCompatActivity() {
                                         shape = AppCardShape.Semantic(ContainerLevel.Floating),
                                         modifier = Modifier
                                             .align(Alignment.Center)
-                                            .graphicsLayer(
-                                                scaleX = 1f + (splashFadeProgress * 0.015f),
-                                                scaleY = 1f + (splashFadeProgress * 0.015f)
-                                            )
                                             .fillMaxWidth(
                                                 if (windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Expanded) {
                                                     0.34f
@@ -2163,77 +2315,27 @@ class MainActivity : AppCompatActivity() {
                                             model = splashUri,
                                             contentDescription = "Splash Wallpaper Poster",
                                             alignment = BiasAlignment(0f, splashAlignmentBias),
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer(
-                                                    scaleX = splashOverlayScale,
-                                                    scaleY = splashOverlayScale
-                                                )
-                                                .blur((splashExtraBlur * 0.35f).dp)
+                                            contentScale = splashWallpaperContentScale(splashWallpaperScale),
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                 }
                             }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = splashTailScrimAlpha))
-                            )
                         }
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showMaidStartup,
-                        enter = androidx.compose.animation.EnterTransition.None,
-                        exit = androidx.compose.animation.fadeOut(
-                            animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec()
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    if (showCustomSplashInitially) Color.Transparent
-                                    else MaterialTheme.colorScheme.background
-                                )
-                                .clickable(
-                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = {}
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val maidStartupSize = minOf(
-                                240.dp,
-                                (com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
-                                    .windowSizeClass.heightDp - 96.dp).coerceAtLeast(80.dp)
-                            )
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (systemSplashExited) {
-                                    com.android.purebilibili.core.ui.BlueSnowMaidAnimation(
-                                        animation = com.android.purebilibili.core.ui.MaidAnimation.WELCOME,
-                                        modifier = Modifier.size(maidStartupSize),
-                                        onFinished = { showMaidStartup = false }
-                                    )
-                                } else {
-                                    if (com.android.purebilibili.core.ui.LocalMaidLottieAnimationEnabled.current) {
-                                        Image(
-                                            painter = androidx.compose.ui.res.painterResource(com.android.bilipai.brandmotion.R.drawable.bilipai_maid_static),
-                                            contentDescription = "蓝雪女仆",
-                                            modifier = Modifier.size(maidStartupSize)
-                                        )
-                                    }
-                                }
-                            }
+                    val homeFirstContentReady = homeFirstCardDrawn && systemSplashExited && !customSplashVisible
+                    LaunchedEffect(homeFirstContentReady) {
+                        if (homeFirstContentReady && !ttfdReported) {
+                            ttfdReported = true
+                            reportFullyDrawn()
                         }
                     }
 
                     BrandSuccessFeedbackHost(
                         bottomContentInset = brandFeedbackBottomInset,
                         extraBottomClearance = if (showAudioNowPlaying) 64.dp else 0.dp,
-                        enabled = systemSplashExited && !showSplash && !showMaidStartup &&
+                        enabled = systemSplashExited && !customSplashVisible &&
                             !isPipRenderingActive && !isFullscreenPlayerLocked && appScreenshotRegionBitmap == null
                     )
 
@@ -2252,9 +2354,21 @@ class MainActivity : AppCompatActivity() {
                                         try {
                                             val croppedBitmap = cropAppScreenshotBitmap(bitmap, cropRect)
                                             val savedUri = croppedBitmap?.let { cropped ->
+                                                var watermarked: Bitmap? = null
                                                 try {
-                                                    saveAppScreenshotBitmapToGalleryUri(context, cropped)
+                                                    val bitmapToSave = if (appScreenshotWatermarkEnabled) {
+                                                        composeAppScreenshotWithTopWatermark(
+                                                            context = context,
+                                                            source = cropped,
+                                                            isDarkTheme = useDarkTheme,
+                                                            watermarkContext = resolveActiveScreenshotWatermarkContext(),
+                                                        ).also { watermarked = it }
+                                                    } else {
+                                                        cropped
+                                                    }
+                                                    saveAppScreenshotBitmapToGalleryUri(context, bitmapToSave)
                                                 } finally {
+                                                    watermarked?.recycle()
                                                     cropped.recycle()
                                                 }
                                             }
@@ -2277,7 +2391,84 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
-                    SnackbarHost(
+                    GlobalScreenshotPromptOverlay(
+                        previewBitmap = globalScreenshotPromptBitmap,
+                        watermarkContext = globalScreenshotPromptContext,
+                        busy = isGlobalScreenshotPromptBusy,
+                        onShare = {
+                            val sourceBitmap = globalScreenshotPromptBitmap ?: return@GlobalScreenshotPromptOverlay
+                            val activeWatermarkContext = globalScreenshotPromptContext
+                            if (isGlobalScreenshotPromptBusy) return@GlobalScreenshotPromptOverlay
+                            scope.launch {
+                                isGlobalScreenshotPromptBusy = true
+                                try {
+                                    val watermarked = composeAppScreenshotWithTopWatermark(
+                                        context = context,
+                                        source = sourceBitmap,
+                                        isDarkTheme = useDarkTheme,
+                                        watermarkContext = activeWatermarkContext,
+                                    )
+                                    val shareUri = try {
+                                        cacheWatermarkedScreenshotForShare(context, watermarked)
+                                    } finally {
+                                        watermarked.recycle()
+                                    }
+                                    if (shareUri != null) {
+                                        AnalyticsHelper.logFeatureAction("screenshot_watermark", "share")
+                                        globalScreenshotPromptBitmap?.recycle()
+                                        globalScreenshotPromptBitmap = null
+                                        globalScreenshotPromptContext = null
+                                        shareAppScreenshot(context, shareUri)
+                                    } else {
+                                        Toast.makeText(context, "生成水印截图失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                } finally {
+                                    isGlobalScreenshotPromptBusy = false
+                                }
+                            }
+                        },
+                        onSave = {
+                            val sourceBitmap = globalScreenshotPromptBitmap ?: return@GlobalScreenshotPromptOverlay
+                            val activeWatermarkContext = globalScreenshotPromptContext
+                            if (isGlobalScreenshotPromptBusy) return@GlobalScreenshotPromptOverlay
+                            scope.launch {
+                                isGlobalScreenshotPromptBusy = true
+                                try {
+                                    val watermarked = composeAppScreenshotWithTopWatermark(
+                                        context = context,
+                                        source = sourceBitmap,
+                                        isDarkTheme = useDarkTheme,
+                                        watermarkContext = activeWatermarkContext,
+                                    )
+                                    val savedUri = try {
+                                        saveAppScreenshotBitmapToGalleryUri(context, watermarked)
+                                    } finally {
+                                        watermarked.recycle()
+                                    }
+                                    if (savedUri != null) {
+                                        AnalyticsHelper.logFeatureAction("screenshot_watermark", "save")
+                                        globalScreenshotPromptBitmap?.recycle()
+                                        globalScreenshotPromptBitmap = null
+                                        globalScreenshotPromptContext = null
+                                        Toast.makeText(context, "已保存带 BiliPai 水印的截图", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                } finally {
+                                    isGlobalScreenshotPromptBusy = false
+                                }
+                            }
+                        },
+                        onDismiss = {
+                            if (!isGlobalScreenshotPromptBusy) {
+                                globalScreenshotPromptBitmap?.recycle()
+                                globalScreenshotPromptBitmap = null
+                                globalScreenshotPromptContext = null
+                            }
+                        },
+                    )
+
+                    AppSnackbarHost(
                         hostState = appScreenshotSnackbarHostState,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -2437,7 +2628,7 @@ class MainActivity : AppCompatActivity() {
                                                 current = startupUpdateDownloadState,
                                                 errorMessage = error.message ?: "更新下载失败"
                                             )
-                                            Toast.makeText(context, error.message ?: "更新下载失败", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, error.toUserFriendlyMessage("更新下载失败"), Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 }) {
@@ -2507,17 +2698,20 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     }
-                    }
                 }
                 }
                 }
                 }
+            }
             }
             }
         }
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (com.android.purebilibili.core.input.gamepad.GamepadControlEngine.handleKeyEvent(event)) {
+            return true
+        }
         if (
             event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE &&
             !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
@@ -2527,7 +2721,53 @@ class MainActivity : AppCompatActivity() {
             }
             return true
         }
+        // 键鼠全局快捷键：仅纯 Ctrl 组合（Ctrl+K/F、Ctrl+,、Ctrl+数字），
+        // 普通字符键由聚焦的 TextField 自行消费，录制自定义键位时也放行给录制弹窗。
+        if (!com.android.purebilibili.core.store.KeyboardShortcutStore.isCapturingShortcut) {
+            resolveAppShortcutAction(
+                event = event,
+                overrides = com.android.purebilibili.core.store.KeyboardShortcutStore.current,
+            )?.let { action ->
+                when (action) {
+                    AppShortcutAction.OpenSearch -> pendingRoute = "search"
+                    AppShortcutAction.OpenSettings -> pendingRoute = "settings"
+                    is AppShortcutAction.SelectBottomNavItem -> pendingAppShortcutNavIndex = action.index
+                }
+                return true
+            }
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (com.android.purebilibili.core.input.gamepad.GamepadControlEngine.handleGenericMotionEvent(ev)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        com.android.purebilibili.core.input.gamepad.GamepadControlEngine.observeActivityTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        com.android.purebilibili.core.input.gamepad.GamepadControlEngine.onActivityWindowFocusChanged(this, hasFocus)
+    }
+
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<android.view.KeyboardShortcutGroup>,
+        menu: Menu?,
+        deviceId: Int,
+    ) {
+        data.addAll(
+            buildAppKeyboardShortcutGroups(
+                context = this,
+                overrides = com.android.purebilibili.core.store.KeyboardShortcutStore.current,
+            )
+        )
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2549,6 +2789,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             runtimeJankStats = runCatching {
                 JankStats.createAndTrack(window) { frameData ->
+                    PerformanceCapture.onFrame(window.decorView, frameData)
                     AppRuntimeVisualGuardTracker.onFrame(
                         session = runtimeVisualGuardSession,
                         frameData = frameData,
@@ -2558,6 +2799,17 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { throwable ->
                 Logger.w(TAG, "无法启动页面转场性能采样", throwable)
             }.getOrNull()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !screenCaptureCallbackRegistered) {
+            val callback = android14ScreenCaptureCallback as? android.app.Activity.ScreenCaptureCallback
+            if (callback != null) {
+                runCatching {
+                    registerScreenCaptureCallback(mainExecutor, callback)
+                    screenCaptureCallbackRegistered = true
+                }.onFailure { throwable ->
+                    Logger.w(TAG, "注册系统截屏回调失败", throwable)
+                }
+            }
         }
         if (shouldLogWarmResume(hasCompletedInitialResume, isChangingConfigurations)) {
             Logger.d(
@@ -2572,31 +2824,27 @@ class MainActivity : AppCompatActivity() {
             super.onStop()
             return
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallbackRegistered) {
+            val callback = android14ScreenCaptureCallback as? android.app.Activity.ScreenCaptureCallback
+            if (callback != null) {
+                runCatching {
+                    unregisterScreenCaptureCallback(callback)
+                }.onFailure { throwable ->
+                    Logger.w(TAG, "注销系统截屏回调失败", throwable)
+                }
+            }
+            screenCaptureCallbackRegistered = false
+        }
         StartupRecovery.onMainStopped(this)
         AppRuntimeVisualGuardTracker.discardActiveWindow(runtimeVisualGuardSession)
         runtimeJankStats?.isTrackingEnabled = false
         super.onStop()
     }
 
-    /**
-     * 📈 向系统上报 TTFD：以首屏（首页）数据就绪为准，最多等 5 秒兜底。
-     * 供 Perfetto trace、宏基准 TTFD 断言与 Play Vitals 启动指标使用；只在首次 resume 后上报一次。
-     */
-    private fun maybeReportFullyDrawn() {
-        if (ttfdReported) return
-        ttfdReported = true
-        lifecycleScope.launch {
-            withTimeoutOrNull(5_000L) {
-                while (!VideoRepository.isHomeDataReady()) delay(50)
-            }
-            runCatching { reportFullyDrawn() }
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         if (startupRecoveryRedirected) return
-        maybeReportFullyDrawn()
+        preferredDisplayModeIdSnapshot?.let(::applyPreferredDisplayMode)
         refreshAndroid17HandoffAvailability()
         refreshSystemThemeSnapshot(reason = "resume")
         miniPlayerManager.clearUserLeaveHint()
@@ -2625,10 +2873,12 @@ class MainActivity : AppCompatActivity() {
         if (!hasCompletedInitialResume) {
             hasCompletedInitialResume = true
         }
+        com.android.purebilibili.core.input.gamepad.GamepadControlEngine.attachActivity(this)
         StartupRecovery.onMainResumed(this)
     }
 
     override fun onPause() {
+        com.android.purebilibili.core.input.gamepad.GamepadControlEngine.detachActivity(this)
         if (!startupRecoveryRedirected) {
             StartupRecovery.onMainPaused(this)
         }
@@ -2757,15 +3007,30 @@ class MainActivity : AppCompatActivity() {
     //  待导航的视频 ID（用于在 Compose 中触发导航）
     var pendingVideoId by mutableStateOf<String?>(null)
     var pendingRoute by mutableStateOf<String?>(null)  // 🚀 App Shortcuts: pending route
+    var pendingAppShortcutNavIndex by mutableStateOf<Int?>(null)  // ⌨️ Ctrl+数字切换底栏页
     var pendingSearchKeyword by mutableStateOf<String?>(null)
     var pendingNavigationRoute by mutableStateOf<String?>(null)
         private set
+    private var intentLinkJob: Job? = null
+    private var intentLinkRequestId = 0L
+    private var resolvingIntentLink by mutableStateOf(false)
+
+    private fun cancelIntentLinkResolution() {
+        intentLinkRequestId++
+        intentLinkJob?.cancel()
+        intentLinkJob = null
+        resolvingIntentLink = false
+    }
+
     
     /**
      *  [新增] 处理 Deep Link 和分享意图
      */
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) {
+            cancelIntentLinkResolution()
+        }
 
         PlaybackHandoffCodec.fromIntent(intent)?.let { payload ->
             pendingNavigationRoute = PlaybackHandoffCodec.toRoute(payload)
@@ -2873,48 +3138,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
     
-    /**
-     *  统一解析入口链接，必要时异步展开 b23.tv
-     */
     private fun resolveIntentLinkAndNavigate(rawInput: String) {
-        BilibiliNavigationTargetParser.parse(rawInput)?.let { target ->
-            applyIntentNavigationTarget(target)
-            return
-        }
-
-        // b23.tv 短链必须等异步展开出原生目标，不能先落 Web 兜底——
-        // 否则 Web 路由被组合层抢先消费，原生视频页永远进不来。
-        val containsShortLink = BilibiliUrlParser.extractUrls(rawInput)
-            .any { it.contains("b23.tv", ignoreCase = true) } ||
-            rawInput.trim().startsWith("b23.tv/", ignoreCase = true)
-        if (!containsShortLink) {
-            resolveIntentLinkFallbackRoute(rawInput)?.let { route ->
-                Logger.d(TAG, "🌐 入口链接先回退到 WebView: $route")
-                pendingNavigationRoute = route
-            }
-        }
-
-        lifecycleScope.launch {
-            val target = BilibiliNavigationTargetParser.resolve(rawInput)
-            if (target != null) {
-                applyIntentNavigationTarget(target)
-            } else {
-                resolveIntentLinkFallbackRoute(rawInput)?.let { route ->
-                    Logger.d(TAG, "🌐 入口链接回退到 WebView: $route")
-                    pendingNavigationRoute = route
+        cancelIntentLinkResolution()
+        val requestId = intentLinkRequestId
+        resolvingIntentLink = true
+        intentLinkJob = lifecycleScope.launch {
+            try {
+                val wrappedUrl = BilibiliNavigationTargetParser.unwrapBrowserUrl(rawInput)
+                val target = if (wrappedUrl == null) {
+                    BilibiliNavigationTargetParser.resolve(rawInput)
+                } else {
+                    BilibiliNavigationTargetParser.parse(rawInput)
+                        ?: BilibiliNavigationTargetParser.resolve(wrappedUrl)
+                }
+                val resolvedTarget = if (target is BilibiliNavigationTarget.Video && target.needsPageCid) {
+                    target.resolvePageCid()
+                } else {
+                    target
+                }
+                ensureActive()
+                if (target != null && resolvedTarget == null) {
+                    android.widget.Toast.makeText(
+                        this@MainActivity, R.string.video_link_part_unavailable, android.widget.Toast.LENGTH_SHORT
+                    ).show()
                     return@launch
                 }
-                Logger.w(TAG, "⚠️ 无法解析入口链接: $rawInput")
+                val navigation = resolvedTarget?.let(::resolveMainActivityLinkNavigation)
+                if (navigation != null) {
+                    applyIntentLinkNavigation(navigation)
+                    return@launch
+                }
+                val fallbackRoute = resolveIntentLinkFallbackRoute(rawInput)
+                if (fallbackRoute != null) {
+                    pendingNavigationRoute = fallbackRoute
+                } else {
+                    Logger.w(TAG, "无法解析入口链接: $rawInput")
+                    android.widget.Toast.makeText(
+                        this@MainActivity, R.string.external_link_unavailable, android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } finally {
+                if (requestId == intentLinkRequestId) resolvingIntentLink = false
             }
         }
     }
 
-    private fun applyIntentNavigationTarget(target: BilibiliNavigationTarget) {
-        val navigation = resolveMainActivityLinkNavigation(target)
-        if (navigation == null) {
-            Logger.w(TAG, "⚠️ 暂不支持入口目标: $target")
-            return
-        }
+    private fun applyIntentLinkNavigation(navigation: MainActivityLinkNavigation) {
         navigation.pendingVideoId?.let { videoId ->
             Logger.d(TAG, "📺 入口链接解析到视频: $videoId")
             pendingVideoId = videoId

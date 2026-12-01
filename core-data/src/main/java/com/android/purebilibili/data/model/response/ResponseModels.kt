@@ -10,6 +10,7 @@ package com.android.purebilibili.data.model.response
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
@@ -68,7 +69,12 @@ data class ReplyData(
     @SerialName("grpc_next_offset")
     val grpcNextOffset: String = "",
     // 手机主评论的分页来源与游标；楼中楼继续使用 grpcNextOffset。
-    val mainListContinuation: CommentMainListContinuation? = null
+    val mainListContinuation: CommentMainListContinuation? = null,
+    // 仅目标子评论可读，不代表完整楼层或其总数已经加载。
+    @Transient val isTargetOnly: Boolean = false,
+    // Resolved server identity, independent of a route's (possibly child) root hint.
+    @Transient val resolvedRootId: Long = 0L,
+    @Transient val resolvedTargetReplyId: Long = 0L,
 ) {
     //  统一获取总评论数
     fun getAllCount(): Int = when {
@@ -240,7 +246,11 @@ data class ReplyItem(
     // [新增] 评论类型 (1=视频, 11=动态, 17=专栏...)，用于翻译接口
     @Serializable(with = FlexibleIntSerializer::class)
     @SerialName("type")
-    val replyType: Int = 1
+    val replyType: Int = 1,
+
+    @Transient val aiBotFolded: Boolean = false,
+    @Transient val aiManuallyFolded: Boolean = false,
+    @Transient val repeatedReplyFolded: Boolean = false,
 )
 
 //  UP主操作信息
@@ -288,6 +298,9 @@ data class ReplyMember(
     val mid: String = "0",
     @Serializable(with = FlexibleStringSerializer::class)
     val uname: String = "未知用户",
+    // "男" / "女" / "保密"；为空表示用户未公开
+    @Serializable(with = FlexibleStringSerializer::class)
+    val sex: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
     val avatar: String = "",
     @Serializable(with = FlexibleIntSerializer::class)
@@ -337,7 +350,10 @@ data class ReplyMember(
 
     @SerialName("user_sailing_v2")
     @Serializable(with = ReplyUserSailingOrNullSerializer::class)
-    val userSailingV2: ReplyUserSailing? = null
+    val userSailingV2: ReplyUserSailing? = null,
+
+    @Serializable(with = FlexibleStringSerializer::class)
+    val sign: String = "",
 )
 
 @Serializable
@@ -631,6 +647,7 @@ data class ReplyContentUrl(
     @Serializable(with = FlexibleStringSerializer::class)
     val title: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
+    @JsonNames("pc_url")
     val url: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
     @JsonNames("appUrlSchema", "app_url_schema")

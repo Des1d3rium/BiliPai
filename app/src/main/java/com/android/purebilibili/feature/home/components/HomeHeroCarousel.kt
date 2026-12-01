@@ -2,9 +2,8 @@
 
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
 import coil3.request.crossfade
-import coil3.compose.asPainter
-import coil3.Image
 
 import com.android.purebilibili.core.ui.AppSpacingTokens
 
@@ -16,7 +15,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import com.android.purebilibili.core.ui.components.AppHorizontalPager as HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -57,23 +57,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -97,14 +91,15 @@ import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed
 import com.android.purebilibili.core.ui.LocalAnimatedVisibilityScope
 import com.android.purebilibili.core.ui.LocalSharedTransitionEnabled
+import com.android.purebilibili.core.ui.transition.videoCardSourceCaptureEnabled
 import com.android.purebilibili.core.ui.LocalSharedTransitionScope
 import com.android.purebilibili.core.ui.transition.LocalVideoCardSharedElementSourceRoute
 import com.android.purebilibili.core.ui.transition.LocalVideoSharedTransitionSpeedSettings
+import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
 import com.android.purebilibili.core.ui.transition.VideoCardSourceChromeSnapshot
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.recordNativeVideoCardLayer
 import com.android.purebilibili.core.ui.transition.resolveVideoCardSharedTransitionMotionSpec
-import com.android.purebilibili.core.ui.transition.videoCardShellSharedBoundsOrEmpty
 import com.android.purebilibili.feature.home.components.cards.RegisterVisibleHomeCover
 import com.android.purebilibili.feature.home.components.cards.videoCardShellReturnChromeAlpha
 import com.android.purebilibili.feature.home.components.cards.isVideoCardSharedSourceInstanceOwner
@@ -124,6 +119,7 @@ import com.android.purebilibili.feature.home.resolveHomeHeroCarouselItemOrNull
 import com.android.purebilibili.feature.home.resolveHomeHeroCarouselLayout
 import com.android.purebilibili.feature.home.resolveHomeHeroCarouselPreviewAlpha
 import com.android.purebilibili.feature.home.homeHeroBannerEntranceSpec
+import com.android.purebilibili.core.ui.animation.DissolveAnimationPreset
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
@@ -137,12 +133,13 @@ internal fun HomeHeroCarousel(
     onGestureActiveChange: (Boolean) -> Unit = {},
     dissolvingVideos: Set<String> = emptySet(),
     onDissolveComplete: (String) -> Unit = {},
+    dissolvePreset: DissolveAnimationPreset = DissolveAnimationPreset.TELEGRAM_FAST,
     onLongPress: ((VideoItem) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pagerState: PagerState = rememberPagerState { videos.size },
 ) {
     if (videos.isEmpty()) return
 
-    val pagerState = rememberPagerState { videos.size }
     val onGestureActiveChangeLatest = rememberUpdatedState(onGestureActiveChange)
     BoxWithConstraints(
         modifier = modifier
@@ -182,8 +179,6 @@ internal fun HomeHeroCarousel(
         val carouselHeight = carouselWidth / aspectRatio
         // 封面流布局：pager 占满整行，用 contentPadding 让两侧邻卡露边折向中心。
         val horizontalPeekPadding = ((maxWidth - carouselWidth) / 2).coerceAtLeast(0.dp)
-        // 卡片下方镜面倒影高度（真实封面镜像，随距离渐隐）。
-        val reflectionHeight = carouselHeight * 0.10f
         HorizontalPager(
             state = pagerState,
             key = { page ->
@@ -195,7 +190,7 @@ internal fun HomeHeroCarousel(
             contentPadding = PaddingValues(horizontal = horizontalPeekPadding),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(carouselHeight + reflectionHeight)
+                .height(carouselHeight)
                 .align(Alignment.Center)
 
         ) { page ->
@@ -213,8 +208,6 @@ internal fun HomeHeroCarousel(
             }
             val activeForPlayback = autoplayEnabled && currentPage == page && settledNearCenter
             val isDissolving = video.bvid in dissolvingVideos
-            // 正图解码完成后由卡片回传，倒影直接复用同一 Image，不再二次解码。
-            var reflectionCoverImage by remember(video.bvid) { mutableStateOf<coil3.Image?>(null) }
             // 新横幅淡入：被消散移除后，下一条在原位轻柔浮现，避免硬切跳变。
             val entranceAlpha = remember(video.bvid) { androidx.compose.animation.core.Animatable(0f) }
             LaunchedEffect(video.bvid) {
@@ -228,71 +221,13 @@ internal fun HomeHeroCarousel(
                     activeForPlayback = activeForPlayback,
                     aspectRatio = aspectRatio,
                     isDissolving = isDissolving,
+                    dissolvePreset = dissolvePreset,
                     onVideoClick = { onVideoClick(video) },
                     onDissolveComplete = { onDissolveComplete(video.bvid) },
                     onLongPress = onLongPress,
                     onGetPreviewUrl = onGetPreviewUrl,
-                    onCoverImageDecoded = { reflectionCoverImage = it },
                 )
-                // 地面镜面倒影：镜像正图已解码的封面（同一 coil3.Image 复用，不发起第二个
-                // 图片请求/解码），向下渐隐（视频预览不参与，保持轻量）。
-                // 滑动渐隐在图层阶段直接读偏移（fraction 本身连续，无需再叠弹簧）；
-                // 弹簧只承担消散离场的离散淡出。
-                val reflectionContext = LocalContext.current
-                val reflectionPainter = remember(reflectionCoverImage, reflectionContext) {
-                    reflectionCoverImage?.asPainter(reflectionContext, FilterQuality.Low)
-                }
-                val dissolveFadeAlpha by animateFloatAsState(
-                    targetValue = if (isDissolving) 0f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium,
-                    ),
-                    label = "hero_reflection_alpha",
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(reflectionHeight)
-                        .graphicsLayer {
-                            scaleY = -1f
-                            val offset = pageOffsetProvider()
-                            val swipeAlpha =
-                                (1f - offset.absoluteValue * 0.5f).coerceIn(0f, 1f) * 0.9f
-                            alpha = swipeAlpha * dissolveFadeAlpha
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            val painter = reflectionPainter
-                            if (painter != null && painter.intrinsicSize.width >= 1f &&
-                                painter.intrinsicSize.height >= 1f
-                            ) {
-                                val srcWidth = painter.intrinsicSize.width
-                                val srcHeight = painter.intrinsicSize.height
-                                val cropScale = maxOf(size.width / srcWidth, size.height / srcHeight)
-                                val dstWidth = srcWidth * cropScale
-                                val dstHeight = srcHeight * cropScale
-                                clipRect {
-                                    translate(
-                                        (size.width - dstWidth) / 2f,
-                                        (size.height - dstHeight) / 2f,
-                                    ) {
-                                        with(painter) {
-                                            draw(Size(dstWidth, dstHeight), alpha = 0.30f)
-                                        }
-                                    }
-                                }
-                            }
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = 0.9f),
-                                    0.55f to Color.White.copy(alpha = 0.30f),
-                                    1f to Color.White.copy(alpha = 0.02f),
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        }
-                )
+
             }
         }
 
@@ -307,7 +242,7 @@ internal fun HomeHeroCarousel(
                 repeat(videos.size) { index ->
                     val selected = index == pagerState.currentPage
                     val targetWidth = if (selected) AppSpacingTokens.Medium else AppSpacingTokens.ExtraSmall
-                    val width by animateDpAsState(
+                    val widthState = animateDpAsState(
                         targetValue = targetWidth,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -316,7 +251,7 @@ internal fun HomeHeroCarousel(
                         label = "hero_dot_width_$index",
                     )
                     val targetAlpha = if (selected) 0.92f else 0.38f
-                    val alpha by animateFloatAsState(
+                    val alphaState = animateFloatAsState(
                         targetValue = targetAlpha,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -326,14 +261,23 @@ internal fun HomeHeroCarousel(
                     )
                     Box(
                         modifier = Modifier
-                            .height(AppSpacingTokens.ExtraSmall)
-                            .width(width)
-                            .clip(CircleShape)
-                            .background(
-                                MediaContrastPalette.Foreground.copy(
-                                    alpha = alpha
+                            .layout { measurable, constraints ->
+                                val widthPx = widthState.value.roundToPx().coerceAtLeast(0)
+                                val heightPx = AppSpacingTokens.ExtraSmall.roundToPx().coerceAtLeast(0)
+                                val placeable = measurable.measure(
+                                    androidx.compose.ui.unit.Constraints.fixed(widthPx, heightPx)
                                 )
-                            )
+                                layout(widthPx, heightPx) {
+                                    placeable.placeRelative(0, 0)
+                                }
+                            }
+                            .drawBehind {
+                                val radius = size.height / 2f
+                                drawRoundRect(
+                                    color = MediaContrastPalette.Foreground.copy(alpha = alphaState.value),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                                )
+                            }
                     )
                 }
             }
@@ -350,11 +294,11 @@ private fun HomeHeroCarouselCard(
     activeForPlayback: Boolean,
     aspectRatio: Float,
     isDissolving: Boolean,
+    dissolvePreset: DissolveAnimationPreset,
     onVideoClick: () -> Unit,
     onDissolveComplete: () -> Unit,
     onLongPress: ((VideoItem) -> Unit)?,
     onGetPreviewUrl: suspend (String, Long) -> String?,
-    onCoverImageDecoded: (coil3.Image?) -> Unit = {},
 ) {
     val context = LocalContext.current
     var previewUrl by remember(video.bvid, video.cid) { mutableStateOf<String?>(null) }
@@ -374,7 +318,7 @@ private fun HomeHeroCarouselCard(
     val sharedSourceInstanceId = rememberSaveable(video.bvid) {
         CardPositionManager.newVideoCardSourceInstanceId()
     }
-    val sourceEnabled = LocalSharedTransitionEnabled.current
+    val sourceEnabled = videoCardSourceCaptureEnabled()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val sourceInteraction = remember(video.bvid, video.cid, sourceRoute) {
@@ -394,7 +338,7 @@ private fun HomeHeroCarouselCard(
     val prepareCardTransition = sourceEnabled && (preparingInput || isSharedReturnTarget)
     val captureState = if (prepareCardTransition) rememberVideoCardCaptureState(video.bvid) else null
     val captureScope = if (prepareCardTransition) rememberCoroutineScope() else null
-    val useCardShellSharedBounds = prepareCardTransition &&
+    val useCardShellSharedBounds = LocalSharedTransitionEnabled.current && prepareCardTransition &&
         (preparingInput || ownsSharedTransitionSource) &&
         sharedTransitionScope != null &&
         animatedVisibilityScope != null &&
@@ -472,7 +416,7 @@ private fun HomeHeroCarouselCard(
             // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
             return@heroCardClick
         }
-        cardCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()?.let { bounds ->
+        cardCoordsRef.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot()?.let { bounds ->
             CardPositionManager.recordVideoCardPosition(
                 bvid = video.bvid,
                 sourceRoute = sourceRoute,
@@ -514,7 +458,7 @@ private fun HomeHeroCarouselCard(
     val requestCardClick: () -> Unit = {
         if (!sourceEnabled) {
             clickAction()
-        } else if (sourceInteractionAllowed && !CardPositionManager.isVideoNavigationDebounceActive()) {
+        } else if (!isDissolving && !CardPositionManager.isVideoNavigationDebounceActive()) {
             sourceInteraction.requestClick()
         }
     }
@@ -523,7 +467,7 @@ private fun HomeHeroCarouselCard(
             sourceInteraction, captureState, sourceEnabled && sourceInteractionAllowed, clickAction,
         )
     }
-    val pressProgress by animateFloatAsState(
+    val pressProgressState = animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -532,13 +476,15 @@ private fun HomeHeroCarouselCard(
         label = "hero_card_press",
     )
     // 长按复用网格卡片的预览弹窗（立即播放/稍后再看/保存封面/分享/屏蔽/不感兴趣）。
-    val hapticFeedback = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
+    val hapticFeedback = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.LONG_PRESS)
     val longPressAction: (() -> Unit)? = onLongPress?.let { callback ->
         {
-            hapticFeedback.performHapticFeedback(
-                androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-            )
-            if (!isDissolving) callback(video)
+            if (!isDissolving) {
+                hapticFeedback.performHapticFeedback(
+                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                )
+                callback(video)
+            }
         }
     }
 
@@ -546,7 +492,7 @@ private fun HomeHeroCarouselCard(
         isDissolving = isDissolving,
         onDissolveComplete = onDissolveComplete,
         cardId = video.bvid,
-        preset = com.android.purebilibili.core.ui.animation.DissolveAnimationPreset.TELEGRAM_FAST,
+        preset = dissolvePreset,
         collapseAfterDissolve = false,
         publishGlobalDissolveState = false,
         modifier = Modifier
@@ -561,14 +507,11 @@ private fun HomeHeroCarouselCard(
         modifier = Modifier
             .testTag("home_hero_video_card")
             .adaptiveCardHoverEffect(shape = cardShape, hoverShadowElevation = AppSpacingTokens.None)
-            .videoCardShellSharedBoundsOrEmpty(
-                enabled = useCardShellSharedBounds,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
-                bvid = video.bvid,
-                sourceRoute = sourceRoute,
-                motionSpec = cardShellMotionSpec,
-                clipShape = cardShape
+            .videoCardSourceAnchor(
+                video.bvid,
+                cardShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.COVER_ONLY,
             )
             // 折角覆盖层差只有 0.01，层级按离散的当前页固定即可；
             // 连续 z 会导致滑动全程逐帧重建 zIndex 修饰符。
@@ -587,7 +530,7 @@ private fun HomeHeroCarouselCard(
                 cameraDistance = transform.cameraDistanceMultiplier * density.density
                 translationX = transform.translationXFraction * size.width
                 rotationY = transform.rotationY
-                val pressMultiplier = 1f - pressProgress * 0.02f
+                val pressMultiplier = 1f - pressProgressState.value * 0.02f
                 scaleX = transform.scale * pressMultiplier
                 scaleY = transform.scale * pressMultiplier
                 alpha = transform.alpha
@@ -595,7 +538,7 @@ private fun HomeHeroCarouselCard(
             .clip(cardShape)
             .onPlaced { coordinates -> cardCoordsRef.value = coordinates }
             .onSizeChanged { measuredCoverSize = it }
-            .combinedClickable(
+            .appCombinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = requestCardClick,
@@ -618,7 +561,6 @@ private fun HomeHeroCarouselCard(
                     contentDescription = video.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    onSuccess = { onCoverImageDecoded(it.result.image) },
                 )
                 if (activeForPlayback && previewUrl != null) {
                     MutedHeroVideoPlayer(url = previewUrl.orEmpty())

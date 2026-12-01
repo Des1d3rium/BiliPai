@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.download
 import com.android.purebilibili.core.player.withAppVideoDecoderDiagnostics
 import com.android.purebilibili.core.player.withAppVideoDecoderPreference
 
+import com.android.purebilibili.feature.video.player.basicPlayerKeyboardShortcuts
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.feature.video.ui.overlay.NextWatchOverlay
@@ -18,6 +19,7 @@ import com.android.purebilibili.core.util.layoutHinges
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import com.android.purebilibili.core.ui.LocalNavigationBackHandler
 import androidx.compose.animation.*
@@ -26,23 +28,34 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -54,41 +67,112 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.rememberAppCommentIcon
+import com.android.purebilibili.core.ui.rememberAppDownloadIcon
 import com.android.purebilibili.core.ui.rememberAppPlayerChromeProfile
 import com.android.purebilibili.core.ui.rememberAppPlayIcon
 import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.AppLiquidAwareSearchField
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.theme.resolveAdaptivePrimaryAccentColors
 import com.android.purebilibili.core.store.DanmakuSettings
+import com.android.purebilibili.core.store.FullscreenMode
 import com.android.purebilibili.core.store.SettingsManager
-import com.android.purebilibili.core.store.DEFAULT_LONG_PRESS_SPEED
 import com.android.purebilibili.core.store.resolveDanmakuSettingsScope
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.core.util.PinyinUtils
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.feature.video.danmaku.configureAsPassiveDanmakuOverlay
 import com.android.purebilibili.feature.video.danmaku.rememberDanmakuManager
-import com.android.purebilibili.feature.video.ui.gesture.GestureLevelKind
+import com.android.purebilibili.feature.video.danmaku.rememberPlayerDanmakuTargetFrameRateHz
+import com.android.purebilibili.feature.video.danmaku.shouldUseIndependentDanmakuSurface
+import com.android.purebilibili.feature.video.ui.components.TwoFingerSpeedFeedbackOverlay
+import com.android.purebilibili.feature.video.ui.components.VideoAspectRatio
+import com.android.purebilibili.feature.video.ui.components.cancelPlayerViewViewportRefresh
+import com.android.purebilibili.feature.video.ui.components.resolveVideoViewportLayout
+import com.android.purebilibili.feature.video.ui.components.schedulePlayerViewViewportRefresh
+import com.android.purebilibili.feature.video.ui.components.toVideoAspectRatio
 import com.android.purebilibili.feature.video.ui.gesture.GestureLevelOverlayContent
-import com.android.purebilibili.feature.video.ui.gesture.resolveGestureLevelIcon
+import com.android.purebilibili.feature.video.ui.gesture.SwipeToFullscreenHint
+import com.android.purebilibili.feature.video.ui.gesture.TwoFingerSpeedGestureMode
 import com.android.purebilibili.feature.video.ui.gesture.rememberGestureLevelOverlayStyle
+import com.android.purebilibili.core.util.AppFoldPosture
+import com.android.purebilibili.core.util.tabletopUpperViewportLayout
+import com.android.purebilibili.feature.video.ui.gesture.detectEdgeSafeDragGestures
+import com.android.purebilibili.feature.video.ui.gesture.detectPlayerTapGestures
+import com.android.purebilibili.feature.video.ui.gesture.resolveLockedTwoFingerSpeedAxis
+import com.android.purebilibili.feature.video.ui.gesture.resolveTwoFingerGesturePlaybackSpeed
+import com.android.purebilibili.feature.video.ui.gesture.resolveTwoFingerSpeedGestureMode
+import com.android.purebilibili.feature.video.ui.overlay.FullscreenDoubleTapAction
+import com.android.purebilibili.feature.video.ui.overlay.nextFullscreenSeekFeedbackEvent
+import com.android.purebilibili.feature.video.ui.overlay.resolveFullscreenDoubleTapAction
+import com.android.purebilibili.feature.video.ui.section.FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP
+import com.android.purebilibili.feature.video.ui.section.FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP
+import com.android.purebilibili.feature.video.ui.section.INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP
+import com.android.purebilibili.feature.video.ui.section.INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP
+import com.android.purebilibili.feature.video.ui.section.PlayerFeedbackSnackbarHost
+import com.android.purebilibili.feature.video.ui.section.PlayerLongPressSpeedHint
+import com.android.purebilibili.feature.video.ui.section.PlayerSeekFeedback
+import com.android.purebilibili.feature.video.ui.section.PlayerSpeedLockZones
+import com.android.purebilibili.feature.video.ui.section.SwipeToFullscreenDragThresholdDp
+import com.android.purebilibili.feature.video.ui.section.formatLongPressSpeedLabel
+import com.android.purebilibili.feature.video.ui.section.resolveLongPressSpeedLockSensitivityPolicy
+import com.android.purebilibili.feature.video.ui.section.resolveSwipeToFullscreenHintFraction
+import com.android.purebilibili.feature.video.ui.section.resolveVerticalGestureMode
+import com.android.purebilibili.feature.video.ui.section.resolveVideoPlayerGestureVerticalExclusions
+import com.android.purebilibili.feature.video.ui.section.shouldAutoExitFullscreenOnPlaybackEnded
+import com.android.purebilibili.feature.video.ui.section.shouldIgnoreVideoPlayerDragStart
+import com.android.purebilibili.feature.video.ui.section.shouldIgnoreVideoPlayerHorizontalEdgeDragStart
+import com.android.purebilibili.feature.video.ui.section.shouldLockLongPressSpeedInTargetZone
+import com.android.purebilibili.feature.video.ui.section.shouldTriggerFullscreenBySwipe
+import com.android.purebilibili.feature.video.ui.section.shouldUnlockLockedLongPressSpeedFromRightDownDrag
+import com.android.purebilibili.feature.video.viewmodel.resolvePlaybackCompletionRepeatMode
+import kotlinx.coroutines.flow.first
 import com.android.purebilibili.feature.video.ui.section.VideoGestureMode
 import com.android.purebilibili.feature.video.ui.section.resolveHorizontalSeekDeltaMs
+import com.android.purebilibili.feature.video.ui.section.resolveRelativeSeekTargetPosition
+import com.android.purebilibili.feature.video.ui.section.resolveVideoGestureMotionSpec
+import com.android.purebilibili.feature.video.ui.section.resolveVideoPlayerUiLayoutPolicy
+import com.android.purebilibili.feature.video.usecase.togglePlayerPlaybackFromUserAction
 import com.android.purebilibili.danmaku.engine.DanmakuRenderView
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.outlined.ClosedCaptionOff
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.ui.layout.onSizeChanged
+import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppModalBottomSheet
+import com.android.purebilibili.core.ui.components.AppFilterChip
+import com.android.purebilibili.core.ui.components.AppHorizontalDivider
+import com.android.purebilibili.core.ui.components.AppOutlinedButton
+import com.android.purebilibili.core.ui.components.AppSingleChoiceRow
+import com.android.purebilibili.core.ui.components.AppSwitch
+import com.android.purebilibili.core.util.NetworkUtils
+import com.android.purebilibili.feature.video.subtitle.PiliExternalSubtitleOverlay
+import com.android.purebilibili.feature.video.subtitle.PiliSubtitleTools
+import com.android.purebilibili.feature.video.subtitle.SubtitleDisplayMode
+import com.android.purebilibili.feature.video.subtitle.rememberPiliSubtitleTools
+import com.android.purebilibili.feature.video.subtitle.resolveSubtitleDisplayOptions
+import com.android.purebilibili.feature.video.ui.overlay.SubtitleControlCallbacks
+import com.android.purebilibili.feature.video.ui.overlay.SubtitleControlUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +182,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -105,11 +190,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.feature.video.ui.section.rebindPlayerSurfaceIfNeeded
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
-
-/**
- * 手势模式枚举
- */
-private enum class GestureMode { None, Brightness, Volume, Seek }
 
 // Persists playback progress independently of the composable lifecycle.
 private val playbackPersistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -151,34 +231,82 @@ fun OfflineVideoPlayerScreen(
     val danmakuSettings by SettingsManager
         .getDanmakuSettings(context, danmakuSettingsScope)
         .collectAsStateWithLifecycle(initialValue = DanmakuSettings())
-    val longPressSpeed by SettingsManager
-        .getLongPressSpeed(context)
-        .collectAsStateWithLifecycle(initialValue = DEFAULT_LONG_PRESS_SPEED)
     val playerInteractionSettings by SettingsManager
         .getPlayerInteractionSettings(context)
         .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.PlayerInteractionSettings()
+            initialValue = com.android.purebilibili.core.store.PlayerInteractionSettings(
+                longPressSpeedLockEnabled = SettingsManager.getLongPressSpeedLockEnabledSync(context),
+                longPressSpeedLockFeedbackEnabled = SettingsManager.getLongPressSpeedLockFeedbackEnabledSync(context),
+                longPressSpeedHintHidden = SettingsManager.getLongPressSpeedHintHiddenSync(context),
+                longPressSpeedHintScale = SettingsManager.getLongPressSpeedHintScaleSync(context),
+                longPressSpeedHintAlpha = SettingsManager.getLongPressSpeedHintAlphaSync(context),
+            )
         )
+    val offlineSnackbarHostState = remember { SnackbarHostState() }
+    val feedbackScope = rememberCoroutineScope()
+    val showOfflineFeedback: (String) -> Unit = { feedbackMessage ->
+        if (feedbackMessage.isNotBlank()) {
+            feedbackScope.launch {
+                offlineSnackbarHostState.currentSnackbarData?.dismiss()
+                offlineSnackbarHostState.showSnackbar(
+                    message = feedbackMessage,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
+    }
+    val currentLongPressSpeedLockFeedbackEnabled by rememberUpdatedState(
+        playerInteractionSettings.longPressSpeedLockFeedbackEnabled
+    )
+    val longPressSpeed = playerInteractionSettings.longPressSpeed
+    val twoFingerSpeedMode = resolveTwoFingerSpeedGestureMode(
+        verticalEnabled = playerInteractionSettings.twoFingerVerticalSpeedEnabled,
+        horizontalEnabled = playerInteractionSettings.twoFingerHorizontalSpeedEnabled,
+    )
+    val playbackSpeedOptions by remember(context) { SettingsManager.getPlaybackSpeedOptions(context) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val fullscreenMode: FullscreenMode? by remember(context) { SettingsManager.getFullscreenMode(context) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val completionBehavior by remember(context) { SettingsManager.getPlaybackCompletionBehavior(context) }
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.getPlaybackCompletionBehaviorSync(context) })
+    val uiLayoutPolicy = resolveVideoPlayerUiLayoutPolicy(
+        widthDp = configuration.screenWidthDp,
+        windowHeightDp = configuration.screenHeightDp,
+    )
+    val gestureMotionSpec = remember { resolveVideoGestureMotionSpec() }
     val task = tasks[currentTaskId]
 
     // === 状态管理 ===
-    var isFullscreen by remember(currentTaskId, task?.isAudioOnly, task?.isVerticalVideo) {
-        mutableStateOf(
-            resolveOfflineVideoStartFullscreen(
-                isAudioOnly = task?.isAudioOnly ?: false,
-                isVerticalVideo = task?.isVerticalVideo ?: false
-            )
-        )
-    }
     var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
-    var initialOrientationResolved by remember(currentTaskId) { mutableStateOf(false) }
+    var playerVideoSize by remember(currentTaskId) { mutableStateOf(VideoSize.UNKNOWN) }
+    val isVerticalVideo = if (playerVideoSize.width > 0 && playerVideoSize.height > 0) {
+        playerVideoSize.height > playerVideoSize.width
+    } else {
+        task?.isVerticalVideo == true
+    }
+    var fullscreenForNextEpisode by remember(taskId) { mutableStateOf<Boolean?>(null) }
+    var restartEpisodeFromBeginning by remember(taskId) { mutableStateOf(false) }
 
+    var isFullscreen by remember(currentTaskId) {
+        mutableStateOf(fullscreenForNextEpisode == true)
+    }
+    val viewportAspectRatio = if (isFullscreen) {
+        playerInteractionSettings.fixedFullscreenAspectRatio.toVideoAspectRatio()
+    } else {
+        VideoAspectRatio.FIT
+    }
+    var twoFingerSpeedGestureActive by remember(currentTaskId) { mutableStateOf(false) }
+    var twoFingerSpeedFeedbackVisible by remember(currentTaskId, twoFingerSpeedMode) { mutableStateOf(false) }
+    var twoFingerSpeedFeedback by remember(currentTaskId) { mutableFloatStateOf(1f) }
     // 手势状态
-    var gestureMode by remember { mutableStateOf(GestureMode.None) }
-    var gestureIcon by remember { mutableStateOf<ImageVector?>(null) }
+    var gestureMode by remember { mutableStateOf(VideoGestureMode.None) }
     var gesturePercent by remember { mutableFloatStateOf(0f) }
     var isGestureVisible by remember { mutableStateOf(false) }
+    var fullscreenSwipeProgress by remember { mutableFloatStateOf(0f) }
+    val showFullscreenSwipeHint by remember {
+        derivedStateOf { gestureMode == VideoGestureMode.SwipeToFullscreen && fullscreenSwipeProgress > 0f }
+    }
 
     // 进度拖动状态
     var seekTargetTime by remember { mutableLongStateOf(0L) }
@@ -189,13 +317,21 @@ fun OfflineVideoPlayerScreen(
     var startBrightness by remember { mutableFloatStateOf(0.5f) }
 
     // 双击跳转反馈
-    var seekFeedbackText by remember { mutableStateOf<String?>(null) }
-    var seekFeedbackVisible by remember { mutableStateOf(false) }
+    var seekFeedbackGeneration by remember(currentTaskId) { mutableLongStateOf(0L) }
+    var seekFeedbackText by remember(currentTaskId) { mutableStateOf<String?>(null) }
+    var seekFeedbackVisible by remember(currentTaskId) { mutableStateOf(false) }
 
     // 长按倍速状态
-    var isLongPressing by remember { mutableStateOf(false) }
-    var originalSpeed by remember { mutableFloatStateOf(1.0f) }
-    var longPressSpeedVisible by remember { mutableStateOf(false) }
+    var isLongPressing by remember(currentTaskId) { mutableStateOf(false) }
+    var longPressSpeedLocked by remember(currentTaskId) { mutableStateOf(false) }
+    val playerGestureHaptic = com.android.purebilibili.core.util.rememberHapticFeedback(
+        com.android.purebilibili.core.ui.AppHapticScene.PLAYER_GESTURES
+    )
+    val playerSeekHaptic = com.android.purebilibili.core.util.rememberHapticFeedback(
+        com.android.purebilibili.core.ui.AppHapticScene.PLAYER_SEEK
+    )
+    var originalPlaybackParameters by remember(currentTaskId) { mutableStateOf(PlaybackParameters.DEFAULT) }
+    var longPressSpeedHintDismissed by remember { mutableStateOf(false) }
     var danmakuEnabled by remember(currentTaskId) { mutableStateOf(true) }
 
     LaunchedEffect(danmakuManager, danmakuSettings) {
@@ -204,10 +340,6 @@ fun OfflineVideoPlayerScreen(
     LaunchedEffect(currentTaskId, danmakuSettings.enabled) {
         danmakuEnabled = danmakuSettings.enabled
     }
-
-    // 双击跳转秒数
-    val seekForwardSeconds = 10
-    val seekBackwardSeconds = 10
 
     if (task == null || task.filePath == null) {
         Box(
@@ -223,8 +355,17 @@ fun OfflineVideoPlayerScreen(
         return
     }
 
-    val file = File(task.filePath)
-    if (!file.exists()) {
+    val file = remember(task.filePath) { File(task.filePath) }
+    val fileExists = key(file) {
+        produceState<Boolean?>(null, file) {
+            value = withContext(Dispatchers.IO) { file.isFile }
+        }.value
+    }
+    if (fileExists == null) {
+        Box(Modifier.fillMaxSize().background(Color.Black))
+        return
+    }
+    if (!fileExists) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black),
             contentAlignment = Alignment.Center
@@ -238,12 +379,28 @@ fun OfflineVideoPlayerScreen(
         return
     }
 
-    val episodeQueue = remember(tasks, task.id) {
-        resolveOfflineEpisodeQueue(
-            tasks = tasks.values,
-            currentTask = task
-        )
+    val completedTasks = remember(tasks, task.isAudioOnly) {
+        tasks.values.filter { it.isComplete && it.isAudioOnly == task.isAudioOnly }
     }
+    val (episodeQueue, allOfflinePlayableEpisodes) = key(task.id) {
+        produceState(
+            listOf(task) to listOf(task),
+            completedTasks,
+            task.groupKey,
+        ) {
+            value = withContext(Dispatchers.IO) {
+                val queue = resolveOfflineEpisodeQueue(completedTasks, task)
+                val library = resolveAllOfflinePlayableTasks(
+                    tasks = completedTasks,
+                    isAudioOnly = task.isAudioOnly,
+                    currentGroupKey = resolveDownloadGroupBucketKey(task),
+                    currentTaskId = task.id,
+                )
+                queue to library
+            }
+        }.value
+    }
+    val canOpenEpisodeSheet = episodeQueue.size > 1 || allOfflinePlayableEpisodes.size > 1
     val currentEpisodeIndex = remember(episodeQueue, task.id) {
         episodeQueue.indexOfFirst { it.id == task.id }
     }
@@ -256,6 +413,7 @@ fun OfflineVideoPlayerScreen(
                     .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .withAppVideoDecoderPreference(context)
             )
+            .experimentalSetDynamicSchedulingEnabled(true)
             .build().withAppVideoDecoderDiagnostics(context)
     }
     var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
@@ -304,11 +462,13 @@ fun OfflineVideoPlayerScreen(
     var lastKnownPlaybackPosition by remember(player) {
         mutableLongStateOf(task.lastPlaybackPositionMs.coerceAtLeast(0L))
     }
-    val offlineSessionRegistered = remember(file.exists(), task.filePath) {
-        shouldRegisterOfflinePlaybackSession(
-            fileExists = file.exists(),
-            filePath = task.filePath
-        )
+    val offlineSessionRegistered = shouldRegisterOfflinePlaybackSession(fileExists, task.filePath)
+    val coverModel = key(task.id) {
+        produceState<Any>(task.cover, task.cover, task.localCoverPath) {
+            value = withContext(Dispatchers.IO) {
+                task.localCoverPath?.let(::File)?.takeIf(File::isFile) ?: task.cover
+            }
+        }.value
     }
     val offlineMiniPlayerPayload = remember(task) {
         resolveOfflineMiniPlayerPayload(task)
@@ -335,6 +495,37 @@ fun OfflineVideoPlayerScreen(
         isAudioOnly = task.isAudioOnly,
         danmakuEnabled = danmakuEnabled
     )
+    val localSubtitleSource = key(task.id) {
+        produceState(LocalSubtitleSource(), task.localSubtitleManifestPath) {
+            value = if (task.localSubtitleManifestPath == null) {
+                LocalSubtitleSource()
+            } else {
+                withContext(Dispatchers.IO) {
+                    DownloadSubtitleAssetService.readLocalSource(task)
+                }
+            }
+        }.value
+    }
+    val subtitleTools = rememberPiliSubtitleTools(
+        bvid = task.bvid,
+        cid = task.cid,
+        player = player,
+        nativeControls = SubtitleControlUiState(),
+        nativeCallbacks = SubtitleControlCallbacks(),
+        isFullscreen = isFullscreen,
+        acquireNativeSubtitles = false,
+        acquisitionActive = !task.isAudioOnly,
+        preloadedTracks = localSubtitleSource.tracks,
+        preloadedCuesByTrackKey = localSubtitleSource.cuesByTrackKey,
+    )
+    var showSubtitleSheet by remember(currentTaskId) { mutableStateOf(false) }
+    var showEpisodeSheet by remember(currentTaskId) { mutableStateOf(false) }
+    var showSpeedSheet by remember(currentTaskId) { mutableStateOf(false) }
+    var isRefreshingSubtitle by remember(currentTaskId) { mutableStateOf(false) }
+    var bottomControlsHeightPx by remember { mutableIntStateOf(0) }
+    var observedPlaybackSpeed by remember(currentTaskId) {
+        mutableFloatStateOf(player.playbackParameters.speed)
+    }
 
     fun persistCurrentPlaybackPosition(activeTask: DownloadTask, activePlayer: ExoPlayer) {
         // Read ExoPlayer state on its application thread before dispatching persistence.
@@ -386,30 +577,32 @@ fun OfflineVideoPlayerScreen(
     }
 
     // 双击反馈自动消失
-    LaunchedEffect(seekFeedbackVisible) {
-        if (seekFeedbackVisible) {
+    LaunchedEffect(seekFeedbackGeneration) {
+        if (seekFeedbackGeneration > 0L) {
             delay(800)
             seekFeedbackVisible = false
         }
     }
-
-    // 长按倍速提示自动消失
-    LaunchedEffect(longPressSpeedVisible) {
-        if (longPressSpeedVisible) {
-            delay(1000)
-            longPressSpeedVisible = false
+    LaunchedEffect(currentTaskId, twoFingerSpeedFeedbackVisible, twoFingerSpeedGestureActive, isFullscreen, playbackFailure) {
+        if (!isFullscreen || playbackFailure != null) {
+            twoFingerSpeedFeedbackVisible = false
+        } else if (twoFingerSpeedFeedbackVisible && !twoFingerSpeedGestureActive) {
+            delay(900L)
+            twoFingerSpeedFeedbackVisible = false
         }
     }
 
     // 获取 Activity
     fun getActivity(): Activity? = activity
 
-    fun applyWindowMode(fullscreen: Boolean) {
+    fun applyWindowMode(fullscreen: Boolean, mode: FullscreenMode) {
         val act = getActivity() ?: return
         val requestedOrientation = when (
             resolveOfflineRequestedOrientationMode(
                 isFullscreen = fullscreen,
                 displayContext = displayContext,
+                fullscreenMode = mode,
+                isVerticalVideo = isVerticalVideo,
             )
         ) {
             OfflineRequestedOrientationMode.Unspecified ->
@@ -418,11 +611,14 @@ fun OfflineVideoPlayerScreen(
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             OfflineRequestedOrientationMode.Portrait ->
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            OfflineRequestedOrientationMode.KeepCurrent -> null
         }
-        act.applyPlayerRequestedOrientation(
-            requestedOrientation = requestedOrientation,
-            displayContext = displayContext,
-        )
+        if (requestedOrientation != null) {
+            act.applyPlayerRequestedOrientation(
+                requestedOrientation = requestedOrientation,
+                displayContext = displayContext,
+            )
+        }
         if (fullscreen) {
             val windowInsetsController = WindowCompat.getInsetsController(act.window, act.window.decorView)
             windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -433,8 +629,11 @@ fun OfflineVideoPlayerScreen(
         }
     }
 
+    var hasAutoEnteredFullscreen by remember(currentTaskId) { mutableStateOf(false) }
+
     // 全屏切换函数
     fun toggleFullscreen() {
+        hasAutoEnteredFullscreen = true
         isFullscreen = !isFullscreen
     }
 
@@ -453,12 +652,66 @@ fun OfflineVideoPlayerScreen(
         }
     }
 
-    fun switchEpisode(targetTaskId: String) {
-        if (targetTaskId == task.id) return
-        persistCurrentPlaybackPosition(task, player)
+    fun switchEpisode(targetTaskId: String, fromBeginning: Boolean = false) {
+        if (targetTaskId == task.id) {
+            if (fromBeginning) {
+                seekToPosition(0L)
+                player.play()
+            }
+            return
+        }
+        fullscreenForNextEpisode = isFullscreen
+        restartEpisodeFromBeginning = fromBeginning
         currentTaskId = targetTaskId
         showControls = true
     }
+
+    fun finishLongPressSpeedGesture() {
+        if (!isLongPressing) return
+        if (!longPressSpeedLocked) player.playbackParameters = originalPlaybackParameters
+        isLongPressing = false
+    }
+
+    val speedLockEnabled = playerInteractionSettings.longPressSpeedLockEnabled
+    val speedLockSensitivity = remember(isFullscreen) { resolveLongPressSpeedLockSensitivityPolicy(isFullscreen) }
+    LaunchedEffect(player, speedLockEnabled) {
+        if (!speedLockEnabled && longPressSpeedLocked) {
+            longPressSpeedLocked = false
+            player.playbackParameters = originalPlaybackParameters
+        }
+    }
+
+    val onPlaybackEnded: () -> Unit by rememberUpdatedState(newValue = {
+        isPlaying = false
+        val target = resolveOfflineEpisodeAfterPlayback(
+            queue = episodeQueue,
+            currentIndex = currentEpisodeIndex,
+            behavior = completionBehavior,
+            autoPlayEnabled = SettingsManager.getAutoPlaySync(context),
+        )
+        if (shouldAutoExitFullscreenOnPlaybackEnded(
+                mode = playerInteractionSettings.autoExitFullscreenMode,
+                isFullscreen = isFullscreen,
+                playbackState = Player.STATE_ENDED,
+                willContinueToNextItem = target != null,
+            )
+        ) {
+            toggleFullscreen()
+        }
+        if (target != null) {
+            switchEpisode(target.id, fromBeginning = true)
+        } else {
+            showControls = true
+        }
+    })
+    val onPlaybackStarted: () -> Unit by rememberUpdatedState(newValue = {
+        if (!task.isAudioOnly && fullscreenForNextEpisode == null && !hasAutoEnteredFullscreen &&
+            playerInteractionSettings.autoEnterFullscreenEnabled
+        ) {
+            hasAutoEnteredFullscreen = true
+            isFullscreen = true
+        }
+    })
 
     // 返回键处理
     LocalNavigationBackHandler(enabled = isFullscreen) { toggleFullscreen() }
@@ -480,44 +733,72 @@ fun OfflineVideoPlayerScreen(
         }
         previousOfflineDisplayRole = displayContext.foldableDisplayRole
     }
-    LaunchedEffect(activity, displayContext, isFullscreen) {
-        applyWindowMode(isFullscreen)
+    LaunchedEffect(activity, displayContext, isFullscreen, fullscreenMode, isVerticalVideo) {
+        fullscreenMode?.let { applyWindowMode(isFullscreen, it) }
+    }
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.applyPlayerRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+            activity?.let { act ->
+                WindowCompat.getInsetsController(act.window, act.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
 
     DisposableEffect(player) {
+        var hasStartedPlayback = false
         val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    hasStartedPlayback = true
+                    onPlaybackStarted()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 playbackFailure = resolveOfflinePlaybackFailure(error.errorCode)
                 isPlaying = false
                 showControls = true
                 isGestureVisible = false
                 seekFeedbackVisible = false
-                longPressSpeedVisible = false
-                if (isLongPressing) {
-                    player.setPlaybackSpeed(originalSpeed)
+                if (isLongPressing || longPressSpeedLocked) {
+                    player.playbackParameters = originalPlaybackParameters
                     isLongPressing = false
+                    longPressSpeedLocked = false
                 }
                 player.pause()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) playbackFailure = null
+                if (playbackState == Player.STATE_ENDED && hasStartedPlayback) onPlaybackEnded()
+            }
+
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                observedPlaybackSpeed = playbackParameters.speed
             }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(player, file.absolutePath, task.id, retryVersion) {
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-        player.prepare()
-        val restoredPosition = if (retryVersion > 0) lastKnownPlaybackPosition else task.lastPlaybackPositionMs.coerceAtLeast(0L)
-        if (restoredPosition > 0L) {
-            player.seekTo(restoredPosition)
-        } else {
-            player.seekTo(0L)
+    SideEffect {
+        val repeatMode = resolvePlaybackCompletionRepeatMode(completionBehavior)
+        if (player.repeatMode != repeatMode) player.repeatMode = repeatMode
+    }
+
+    LaunchedEffect(player, retryVersion) {
+        val shouldStart = retryVersion > 0 || fullscreenForNextEpisode != null ||
+            SettingsManager.getClickToPlay(context).first()
+        val restoredPosition = when {
+            retryVersion > 0 -> lastKnownPlaybackPosition
+            restartEpisodeFromBeginning -> 0L
+            else -> task.lastPlaybackPositionMs.coerceAtLeast(0L)
         }
-        player.playWhenReady = true
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), restoredPosition)
+        player.playWhenReady = shouldStart
+        player.prepare()
     }
 
     DisposableEffect(player, task.id) {
@@ -530,12 +811,8 @@ fun OfflineVideoPlayerScreen(
             } else {
                 miniPlayerManager.clearExternalPlayerIfMatches(player)
             }
+            isLongPressing = false
             player.release()
-            activity?.applyPlayerRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
-            activity?.let { act ->
-                val windowInsetsController = WindowCompat.getInsetsController(act.window, act.window.decorView)
-                windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
-            }
         }
     }
 
@@ -582,17 +859,8 @@ fun OfflineVideoPlayerScreen(
                 )
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (initialOrientationResolved || task.isAudioOnly) return
-                if (task.isVerticalVideo) {
-                    initialOrientationResolved = true
-                    return
-                }
-                val videoSize = player.videoSize
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    isFullscreen = videoSize.width >= videoSize.height
-                    initialOrientationResolved = true
-                }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                playerVideoSize = videoSize
             }
         }
         player.addListener(listener)
@@ -625,84 +893,201 @@ fun OfflineVideoPlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .basicPlayerKeyboardShortcuts(
+                    player = player,
+                    onToggleFullscreen = { toggleFullscreen() },
+                    onToggleDanmaku = { danmakuEnabled = !danmakuEnabled },
+                )
                 .background(Color.Black)
+                .pointerInput(player, playbackFailure, isFullscreen, twoFingerSpeedMode, playbackSpeedOptions) {
+                    if (playbackFailure != null || !isFullscreen || task.isAudioOnly ||
+                        twoFingerSpeedMode == TwoFingerSpeedGestureMode.Off || playbackSpeedOptions.isEmpty()
+                    ) {
+                        return@pointerInput
+                    }
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var ownsGesture = false
+                        var speedGestureCancelled = false
+                        var startSpeed: Float? = null
+                        var totalPanX = 0f
+                        var totalPanY = 0f
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressed = event.changes.count { it.pressed }
+                                if (pressed >= 2 && !ownsGesture) {
+                                    ownsGesture = true
+                                    finishLongPressSpeedGesture()
+                                    isGestureVisible = false
+                                    gestureMode = VideoGestureMode.None
+                                }
+                                // 双指接管后，剩余手指抬起前也不能触发单指手势。
+                                if (ownsGesture) event.changes.forEach { it.consume() }
+                                if (pressed == 0) break
+                                if (pressed == 1) {
+                                    if (ownsGesture) {
+                                        speedGestureCancelled = true
+                                        twoFingerSpeedGestureActive = false
+                                    }
+                                    continue
+                                }
+
+                                if (abs(event.calculateZoom() - 1f) > 0.005f) speedGestureCancelled = true
+                                if (speedGestureCancelled) continue
+                                val pan = event.calculatePan()
+                                totalPanX += pan.x
+                                totalPanY += pan.y
+                                if (startSpeed == null) {
+                                    val axis = resolveLockedTwoFingerSpeedAxis(
+                                        mode = twoFingerSpeedMode,
+                                        totalDragX = totalPanX,
+                                        totalDragY = totalPanY,
+                                        thresholdPx = viewConfiguration.touchSlop * 1.5f,
+                                    )
+                                    if (axis == null) continue
+                                    startSpeed = player.playbackParameters.speed
+                                    twoFingerSpeedGestureActive = true
+                                    showControls = false
+                                }
+                                val speed = resolveTwoFingerGesturePlaybackSpeed(
+                                    startSpeed = startSpeed,
+                                    mode = twoFingerSpeedMode,
+                                    totalDragX = totalPanX,
+                                    totalDragY = totalPanY,
+                                    containerWidthPx = size.width.toFloat(),
+                                    containerHeightPx = size.height.toFloat(),
+                                    supportedSpeeds = playbackSpeedOptions,
+                                )
+                                if (abs(player.playbackParameters.speed - speed) > 0.001f) {
+                                    longPressSpeedLocked = false
+                                    player.setPlaybackSpeed(speed)
+                                }
+                                twoFingerSpeedFeedback = speed
+                                twoFingerSpeedFeedbackVisible = true
+                            }
+                        } finally {
+                            twoFingerSpeedGestureActive = false
+                        }
+                    }
+                }
                 // 🎛️ 拖拽手势：亮度/音量/进度
                 .pointerInput(player, playbackFailure, isFullscreen, playerInteractionSettings) {
-                    if (gestureMode == GestureMode.Seek) {
-                        isGestureVisible = false
-                        gestureMode = GestureMode.None
-                    }
+                    isGestureVisible = false
+                    gestureMode = VideoGestureMode.None
                     if (playbackFailure != null) return@pointerInput
-                    detectDragGestures(
+                    var dragStartX = 0f
+                    val fullscreenSwipeThresholdPx = SwipeToFullscreenDragThresholdDp.toPx()
+                    fullscreenSwipeProgress = 0f
+                    detectEdgeSafeDragGestures(
+                        shouldIgnoreStart = { downOffset ->
+                            // 边缘防误触（基于初始落点，避免全屏底部快速上滑越过排除区）
+                            val gestureExclusions = resolveVideoPlayerGestureVerticalExclusions(
+                                containerHeightPx = size.height.toFloat(),
+                                isFullscreen = isFullscreen,
+                                controlsVisible = showControls,
+                                requestedBottomControlsExclusionPx = 0f,
+                                inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.dp.toPx(),
+                                inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.dp.toPx(),
+                                fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.dp.toPx(),
+                                fullscreenBottomExclusionPx = FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.dp.toPx(),
+                            )
+                            shouldIgnoreVideoPlayerDragStart(
+                                offsetY = downOffset.y,
+                                containerHeightPx = size.height.toFloat(),
+                                topGestureExclusionPx = gestureExclusions.topPx,
+                                bottomGestureExclusionPx = gestureExclusions.bottomPx,
+                            ) || shouldIgnoreVideoPlayerHorizontalEdgeDragStart(
+                                offsetX = downOffset.x,
+                                containerWidthPx = size.width.toFloat(),
+                                isFullscreen = isFullscreen,
+                                edgeGestureExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.dp.toPx(),
+                            )
+                        },
                         onDragStart = { offset ->
-                            // 边缘防误触
-                            val density = context.resources.displayMetrics.density
-                            val safeZonePx = 48 * density
-                            val screenHeight = size.height
-                            val isEdgeGesture = offset.y < safeZonePx || offset.y > (screenHeight - safeZonePx)
+                            isGestureVisible = true
+                            gestureMode = VideoGestureMode.None
+                            dragStartX = offset.x
+                            totalDragDistanceY = 0f
+                            totalDragDistanceX = 0f
 
-                            if (isEdgeGesture) {
-                                isGestureVisible = false
-                                gestureMode = GestureMode.None
-                            } else {
-                                isGestureVisible = true
-                                gestureMode = GestureMode.None
-                                totalDragDistanceY = 0f
-                                totalDragDistanceX = 0f
+                            startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            startPosition = player.currentPosition
+                            seekTargetTime = startPosition
 
-                                startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                startPosition = player.currentPosition
-                                seekTargetTime = startPosition
+                            val attributes = getActivity()?.window?.attributes
+                            val currentWindowBrightness = attributes?.screenBrightness ?: -1f
 
-                                val attributes = getActivity()?.window?.attributes
-                                val currentWindowBrightness = attributes?.screenBrightness ?: -1f
-
-                                if (currentWindowBrightness < 0) {
-                                    try {
-                                        val sysBrightness = Settings.System.getInt(
-                                            context.contentResolver,
-                                            Settings.System.SCREEN_BRIGHTNESS
-                                        )
-                                        startBrightness = sysBrightness / 255f
-                                    } catch (e: Exception) {
-                                        startBrightness = 0.5f
-                                    }
-                                } else {
-                                    startBrightness = currentWindowBrightness
+                            if (currentWindowBrightness < 0) {
+                                try {
+                                    val sysBrightness = Settings.System.getInt(
+                                        context.contentResolver,
+                                        Settings.System.SCREEN_BRIGHTNESS
+                                    )
+                                    startBrightness = sysBrightness / 255f
+                                } catch (e: Exception) {
+                                    startBrightness = 0.5f
                                 }
+                            } else {
+                                startBrightness = currentWindowBrightness
                             }
                         },
                         onDragEnd = {
-                            if (gestureMode == GestureMode.Seek) {
-                                seekToPosition(seekTargetTime)
+                            when (gestureMode) {
+                                VideoGestureMode.Seek -> seekToPosition(seekTargetTime)
+                                VideoGestureMode.SwipeToFullscreen -> {
+                                    if (shouldTriggerFullscreenBySwipe(
+                                            isFullscreen = isFullscreen,
+                                            reverseGesture = playerInteractionSettings.fullscreenGestureReverse,
+                                            totalDragDistanceY = -totalDragDistanceY,
+                                            thresholdPx = fullscreenSwipeThresholdPx,
+                                        )
+                                    ) {
+                                        toggleFullscreen()
+                                    }
+                                }
+                                else -> Unit
                             }
+                            fullscreenSwipeProgress = 0f
                             isGestureVisible = false
-                            gestureMode = GestureMode.None
+                            gestureMode = VideoGestureMode.None
                         },
                         onDragCancel = {
+                            fullscreenSwipeProgress = 0f
                             isGestureVisible = false
-                            gestureMode = GestureMode.None
+                            gestureMode = VideoGestureMode.None
                         },
-                        onDrag = { change, dragAmount ->
-                            if (!isGestureVisible && gestureMode == GestureMode.None) {
-                                // 在 safe zone 中启动被忽略
-                            } else {
+                        onDrag = { _, dragAmount ->
+                            if (isGestureVisible) {
                                 // 确定手势类型
-                                if (gestureMode == GestureMode.None) {
+                                if (gestureMode == VideoGestureMode.None) {
                                     if (abs(dragAmount.x) > abs(dragAmount.y)) {
-                                        gestureMode = GestureMode.Seek
+                                        gestureMode = VideoGestureMode.Seek
                                     } else {
-                                        val screenWidth = size.width
-                                        gestureMode = if (change.position.x < screenWidth / 2) {
-                                            GestureMode.Brightness
-                                        } else {
-                                            GestureMode.Volume
+                                        gestureMode = resolveVerticalGestureMode(
+                                            isFullscreen = isFullscreen,
+                                            isSwipeUp = dragAmount.y < 0,
+                                            startX = dragStartX,
+                                            leftZoneEnd = size.width * 0.3f,
+                                            rightZoneStart = size.width * 0.7f,
+                                            portraitSwipeToFullscreenEnabled = !task.isAudioOnly &&
+                                                !playerInteractionSettings.fullscreenGestureReverse &&
+                                                playerInteractionSettings.portraitSwipeToFullscreenEnabled,
+                                            centerSwipeToFullscreenEnabled = !task.isAudioOnly &&
+                                                playerInteractionSettings.centerSwipeToFullscreenEnabled,
+                                            slideVolumeBrightnessEnabled = playerInteractionSettings.slideVolumeBrightnessEnabled,
+                                        )
+                                        when (gestureMode) {
+                                            VideoGestureMode.None -> isGestureVisible = false
+                                            VideoGestureMode.Brightness -> gesturePercent = startBrightness
+                                            VideoGestureMode.Volume -> gesturePercent = startVolume.toFloat() / maxVolume
+                                            else -> Unit
                                         }
                                     }
                                 }
 
                                 when (gestureMode) {
-                                    GestureMode.Seek -> {
+                                    VideoGestureMode.Seek -> {
                                         totalDragDistanceX += dragAmount.x
                                         val duration = player.duration.coerceAtLeast(0L)
                                         val seekDelta = resolveHorizontalSeekDeltaMs(
@@ -710,137 +1095,296 @@ fun OfflineVideoPlayerScreen(
                                             containerWidthPx = size.width.toFloat(),
                                             gestureSensitivity = playerInteractionSettings.gestureSensitivity,
                                             durationMs = duration,
+                                            fixedSeekEnabled = isFullscreen && playerInteractionSettings.fullscreenSwipeSeekEnabled,
+                                            fixedSeekSeconds = playerInteractionSettings.swipeSeekSeconds,
                                         )
                                         if (seekDelta != null) {
                                             seekTargetTime = (startPosition + seekDelta).coerceIn(0L, duration)
                                         }
                                     }
-                                    GestureMode.Brightness -> {
+                                    VideoGestureMode.Brightness -> {
                                         totalDragDistanceY -= dragAmount.y
-                                        val screenHeight = context.resources.displayMetrics.heightPixels
-                                        val deltaPercent = totalDragDistanceY / screenHeight
+                                        val deltaPercent = totalDragDistanceY / size.height *
+                                            playerInteractionSettings.gestureSensitivity
                                         val newBrightness = (startBrightness + deltaPercent).coerceIn(0f, 1f)
 
                                         if (abs(newBrightness - gesturePercent) > 0.02f) {
                                             getActivity()?.window?.attributes = getActivity()?.window?.attributes?.apply {
                                                 screenBrightness = newBrightness
                                             }
+                                            if (playerInteractionSettings.setSystemBrightnessEnabled &&
+                                                Settings.System.canWrite(context)
+                                            ) {
+                                                Settings.System.putInt(
+                                                    context.contentResolver,
+                                                    Settings.System.SCREEN_BRIGHTNESS,
+                                                    (newBrightness * 255f).roundToInt().coerceIn(1, 255),
+                                                )
+                                            }
                                             gesturePercent = newBrightness
                                         }
-                                        gestureIcon = resolveGestureLevelIcon(
-                                            style = gestureLevelOverlayStyle,
-                                            kind = GestureLevelKind.Brightness,
-                                            percent = gesturePercent
-                                        )
                                     }
-                                    GestureMode.Volume -> {
+                                    VideoGestureMode.Volume -> {
                                         totalDragDistanceY -= dragAmount.y
-                                        val screenHeight = context.resources.displayMetrics.heightPixels
-                                        val deltaPercent = totalDragDistanceY / screenHeight
-                                        val newVolPercent = ((startVolume.toFloat() / maxVolume) + deltaPercent).coerceIn(0f, 1f)
+                                        val deltaPercent = totalDragDistanceY / size.height *
+                                            playerInteractionSettings.gestureSensitivity
+                                        val newVolPercent = (startVolume.toFloat() / maxVolume + deltaPercent)
+                                            .coerceIn(0f, 1f)
                                         val targetVol = (newVolPercent * maxVolume).toInt()
                                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                                         gesturePercent = newVolPercent
-
-                                        gestureIcon = resolveGestureLevelIcon(
-                                            style = gestureLevelOverlayStyle,
-                                            kind = GestureLevelKind.Volume,
-                                            percent = gesturePercent
+                                    }
+                                    VideoGestureMode.SwipeToFullscreen -> {
+                                        totalDragDistanceY -= dragAmount.y
+                                        fullscreenSwipeProgress = resolveSwipeToFullscreenHintFraction(
+                                            isFullscreen = isFullscreen,
+                                            reverseGesture = playerInteractionSettings.fullscreenGestureReverse,
+                                            totalDragDistanceY = -totalDragDistanceY,
+                                            thresholdPx = fullscreenSwipeThresholdPx,
                                         )
                                     }
-                                    else -> {}
+                                    VideoGestureMode.None -> Unit
                                 }
                             }
                         }
                     )
                 }
-                // 🖱️ 点击/双击/长按手势
-                .pointerInput(player, playbackFailure, longPressSpeed) {
+                .pointerInput(player, playbackFailure, longPressSpeed, speedLockEnabled, speedLockSensitivity) {
                     if (playbackFailure != null) return@pointerInput
-                    detectTapGestures(
+                    val lockZonePx = speedLockSensitivity.lockZoneHeightDp.dp.toPx()
+                    val minDragPx = speedLockSensitivity.minDragDistanceDp.dp.toPx()
+                    var startX = 0f
+                    var startY = 0f
+                    var accumulatedDragY = 0f
+                    var startedAt = 0L
+                    try {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                startX = offset.x
+                                startY = offset.y
+                                accumulatedDragY = 0f
+                                startedAt = SystemClock.elapsedRealtime()
+                                if (!longPressSpeedLocked) {
+                                    originalPlaybackParameters = player.playbackParameters
+                                }
+                                player.setPlaybackSpeed(longPressSpeed)
+                                longPressSpeedHintDismissed = false
+                                isLongPressing = true
+                                playerGestureHaptic(com.android.purebilibili.core.util.HapticType.MEDIUM)
+                            },
+                            onDragEnd = ::finishLongPressSpeedGesture,
+                            onDragCancel = ::finishLongPressSpeedGesture,
+                            onDrag = { change, dragAmount ->
+                                if (speedLockEnabled) {
+                                    accumulatedDragY += dragAmount.y
+                                    if (shouldUnlockLockedLongPressSpeedFromRightDownDrag(
+                                            longPressSpeedLocked = longPressSpeedLocked,
+                                            isLongPressing = isLongPressing,
+                                            startX = startX,
+                                            startY = startY,
+                                            currentY = change.position.y,
+                                            containerWidthPx = size.width.toFloat(),
+                                            holdDurationMs = SystemClock.elapsedRealtime() - startedAt,
+                                            minDownDragPx = minDragPx,
+                                        )
+                                    ) {
+                                        longPressSpeedLocked = false
+                                        finishLongPressSpeedGesture()
+                                        playerGestureHaptic(com.android.purebilibili.core.util.HapticType.MEDIUM)
+                                        if (currentLongPressSpeedLockFeedbackEnabled) {
+                                            showOfflineFeedback("已解除倍速锁定")
+                                        }
+                                    } else if (shouldLockLongPressSpeedInTargetZone(
+                                            isLongPressing = isLongPressing,
+                                            alreadyLocked = longPressSpeedLocked,
+                                            currentPointerY = change.position.y,
+                                            containerHeightPx = size.height.toFloat(),
+                                            lockZoneHeightPx = lockZonePx,
+                                            accumulatedDragYPx = accumulatedDragY,
+                                            minDragDistancePx = minDragPx,
+                                        )
+                                    ) {
+                                        longPressSpeedLocked = true
+                                        playerGestureHaptic(com.android.purebilibili.core.util.HapticType.MEDIUM)
+                                        if (currentLongPressSpeedLockFeedbackEnabled) {
+                                            showOfflineFeedback("已锁定 ${formatLongPressSpeedLabel(longPressSpeed)}")
+                                        }
+                                    }
+                                }
+                                change.consume()
+                            },
+                        )
+                    } finally {
+                        finishLongPressSpeedGesture()
+                    }
+                }
+                // 点击与双击
+                .pointerInput(
+                    player,
+                    playbackFailure,
+                    playerInteractionSettings.doubleTapSeekEnabled,
+                    playerInteractionSettings.seekForwardSeconds,
+                    playerInteractionSettings.seekBackwardSeconds,
+                ) {
+                    if (playbackFailure != null) return@pointerInput
+                    detectPlayerTapGestures(
+                        doubleTapSlopPx = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat(),
                         onTap = { showControls = !showControls },
-                        onLongPress = {
-                            // 长按倍速
-                            originalSpeed = player.playbackParameters.speed
-                            player.setPlaybackSpeed(longPressSpeed)
-                            isLongPressing = true
-                            longPressSpeedVisible = true
-                        },
                         onDoubleTap = { offset ->
-                            val screenWidth = size.width
-                            when {
-                                // 右侧 1/3：快进
-                                offset.x > screenWidth * 2 / 3 -> {
-                                    val seekMs = seekForwardSeconds * 1000L
-                                    val newPos = (player.currentPosition + seekMs).coerceAtMost(player.duration.coerceAtLeast(0L))
-                                    seekToPosition(newPos)
-                                    seekFeedbackText = "+${seekForwardSeconds}s"
-                                    seekFeedbackVisible = true
-                                }
-                                // 左侧 1/3：后退
-                                offset.x < screenWidth / 3 -> {
-                                    val seekMs = seekBackwardSeconds * 1000L
-                                    val newPos = (player.currentPosition - seekMs).coerceAtLeast(0L)
-                                    seekToPosition(newPos)
-                                    seekFeedbackText = "-${seekBackwardSeconds}s"
-                                    seekFeedbackVisible = true
-                                }
-                                // 中间：暂停/播放
-                                else -> {
-                                    player.playWhenReady = !player.playWhenReady
+                            val action = resolveFullscreenDoubleTapAction(
+                                relativeX = offset.x / size.width,
+                                doubleTapSeekEnabled = playerInteractionSettings.doubleTapSeekEnabled,
+                                playWhenReady = player.playWhenReady,
+                                isPlaying = player.isPlaying,
+                                playbackState = player.playbackState,
+                            )
+                            val deltaSeconds = when (action) {
+                                FullscreenDoubleTapAction.SeekForward -> playerInteractionSettings.seekForwardSeconds
+                                FullscreenDoubleTapAction.SeekBackward -> -playerInteractionSettings.seekBackwardSeconds
+                                FullscreenDoubleTapAction.TogglePlayPause -> {
+                                    togglePlayerPlaybackFromUserAction(player)
+                                    playerGestureHaptic(com.android.purebilibili.core.util.HapticType.LIGHT)
+                                    return@detectPlayerTapGestures
                                 }
                             }
+                            playerSeekHaptic(com.android.purebilibili.core.util.HapticType.LIGHT)
+                            seekToPosition(
+                                resolveRelativeSeekTargetPosition(
+                                    currentPositionMs = player.currentPosition,
+                                    deltaMs = deltaSeconds * 1000L,
+                                    durationMs = player.duration,
+                                )
+                            )
+                            val feedback = nextFullscreenSeekFeedbackEvent(seekFeedbackGeneration, deltaSeconds)
+                            seekFeedbackGeneration = feedback.generation
+                            seekFeedbackText = feedback.text
+                            seekFeedbackVisible = true
                         },
-                        onPress = {
-                            tryAwaitRelease()
-                            // 松开时恢复原速度
-                            if (isLongPressing) {
-                                player.setPlaybackSpeed(originalSpeed)
-                                isLongPressing = false
-                                longPressSpeedVisible = false
-                            }
-                        }
                     )
                 }
         ) {
-            // 1. PlayerView
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
-                        keepScreenOn = true
-                        playerView = this
+            // 画面比例只约束视频视口；悬停态（Tabletop）收进上半屏，控制条留于下半屏。
+            BoxWithConstraints(
+                modifier = Modifier
+                    .tabletopUpperViewportLayout(
+                        enabled = appWindowAdaptiveInfo.posture == AppFoldPosture.Tabletop,
+                        adaptiveInfo = appWindowAdaptiveInfo,
+                    )
+                    .fillMaxSize()
+                    .clipToBounds(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val density = LocalDensity.current
+                val viewport = remember(maxWidth, maxHeight, density, viewportAspectRatio, playerVideoSize) {
+                    with(density) {
+                        resolveVideoViewportLayout(
+                            containerWidth = maxWidth.roundToPx(),
+                            containerHeight = maxHeight.roundToPx(),
+                            aspectRatio = viewportAspectRatio,
+                            videoWidth = playerVideoSize.width,
+                            videoHeight = playerVideoSize.height,
+                        )
                     }
-                },
-                update = { view ->
-                    view.player = player
-                    view.keepScreenOn = playbackFailure == null && isPlaying
-                },
-                onRelease = { view ->
-                    view.player = null
-                    if (playerView === view) playerView = null
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+                val resizeMode = viewportAspectRatio.playerResizeMode
+                LaunchedEffect(playerView, player, viewport, resizeMode, playerVideoSize) {
+                    playerView?.let { view ->
+                        schedulePlayerViewViewportRefresh(
+                            playerView = view,
+                            resizeMode = resizeMode,
+                            expectedWidth = viewport.width,
+                            expectedHeight = viewport.height,
+                            videoWidth = playerVideoSize.width,
+                            videoHeight = playerVideoSize.height,
+                        )
+                    }
+                }
+                val sharedSurfaceVisible = com.android.purebilibili.navigation3.LocalNavigationSharedSurfaceVisible.current
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            setEnableComposeSurfaceSyncWorkaround(true)
+                            this.player = player
+                            useController = false
+                            this.resizeMode = resizeMode
+                            keepScreenOn = true
+                            visibility = if (sharedSurfaceVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                            playerView = this
+                        }
+                    },
+                    update = { view ->
+                        view.player = player
+                        view.resizeMode = resizeMode
+                        view.keepScreenOn = playbackFailure == null && isPlaying
+                        view.visibility = if (sharedSurfaceVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                    },
+                    onRelease = { view ->
+                        cancelPlayerViewViewportRefresh(view)
+                        view.player = null
+                        if (playerView === view) playerView = null
+                    },
+                    modifier = with(density) {
+                        Modifier.requiredSize(viewport.width.toDp(), viewport.height.toDp())
+                    },
+                )
+                // 封面常驻就绪，避免返回隐藏 PlayerView 首帧才异步挂载封面造成闪黑。
+                if (task.cover.isNotBlank()) {
+                    AsyncImage(
+                        model = task.cover,
+                        contentDescription = if (!sharedSurfaceVisible) task.title else null,
+                        contentScale = ContentScale.Crop,
+                        modifier = with(density) {
+                            Modifier
+                                .requiredSize(viewport.width.toDp(), viewport.height.toDp())
+                                .graphicsLayer {
+                                    alpha = if (!sharedSurfaceVisible) 1f else 0f
+                                }
+                        },
+                    )
+                }
+            }
 
             if (danmakuAvailable) {
-                key(danmakuManager) {
+                val sharedDanmakuVisible = com.android.purebilibili.navigation3.LocalNavigationSharedSurfaceVisible.current
+                val useIndependentDanmakuSurface = shouldUseIndependentDanmakuSurface(
+                    useTextureVideoSurface = false,
+                    anime4kActive = false,
+                    capturePlayerPage = false,
+                    isInPipMode = false,
+                )
+                val danmakuOverlayVisible = showDanmakuLayer && sharedDanmakuVisible
+                val danmakuTargetFrameRateHz = rememberPlayerDanmakuTargetFrameRateHz(
+                    player = player,
+                    isPlaying = isPlaying && danmakuOverlayVisible && !task.isAudioOnly,
+                )
+                key(danmakuManager, useIndependentDanmakuSurface) {
+                    val lastTargetFrameRateRef = remember { floatArrayOf(0f) }
                     AndroidView(
                         factory = { ctx ->
-                            DanmakuRenderView(ctx).apply {
+                            DanmakuRenderView(
+                                context = ctx,
+                                usesIndependentSurface = useIndependentDanmakuSurface,
+                            ).apply {
                                 danmakuManager.useFullscreenTextSize = isFullscreen
                                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                                 configureAsPassiveDanmakuOverlay()
+                                setSurfaceOverlayVisible(danmakuOverlayVisible)
+                                engine.setTargetFrameRateHz(danmakuTargetFrameRateHz)
+                                lastTargetFrameRateRef[0] = danmakuTargetFrameRateHz
                                 danmakuManager.attachView(this)
                             }
                         },
                         update = { view ->
                             danmakuManager.useFullscreenTextSize = isFullscreen
-                            view.visibility = if (showDanmakuLayer) {
+                            view.visibility = if (danmakuOverlayVisible) {
                                 android.view.View.VISIBLE
                             } else {
                                 android.view.View.GONE
+                            }
+                            view.setSurfaceOverlayVisible(danmakuOverlayVisible)
+                            if (lastTargetFrameRateRef[0] != danmakuTargetFrameRateHz) {
+                                view.engine.setTargetFrameRateHz(danmakuTargetFrameRateHz)
+                                lastTargetFrameRateRef[0] = danmakuTargetFrameRateHz
                             }
                             if (view.width > 0 && view.height > 0) {
                                 val sizeTag = "${view.width}x${view.height}"
@@ -850,7 +1394,13 @@ fun OfflineVideoPlayerScreen(
                                 }
                             }
                         },
-                        onRelease = { view -> danmakuManager.detachView(view) },
+                        onRelease = { view ->
+                            if (lastTargetFrameRateRef[0] != 0f) {
+                                view.engine.setTargetFrameRateHz(0f)
+                                lastTargetFrameRateRef[0] = 0f
+                            }
+                            danmakuManager.detachView(view)
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -859,18 +1409,27 @@ fun OfflineVideoPlayerScreen(
             // 2. 封面图（播放前显示，或是纯音频模式常驻显示）
             val showCover = (!player.isPlaying && player.playbackState == Player.STATE_IDLE) || task.isAudioOnly
             AnimatedVisibility(visible = showCover, enter = fadeIn(), exit = fadeOut()) {
-                val localCoverFile = task.localCoverPath?.let { File(it) }
                 AsyncImage(
-                    model = if (localCoverFile?.exists() == true) localCoverFile else task.cover,
+                    model = coverModel,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().background(Color.Black)
                 )
             }
 
+            if (!task.isAudioOnly) {
+                PiliExternalSubtitleOverlay(
+                    tools = subtitleTools,
+                    isFullscreen = isFullscreen,
+                    controlsVisible = showControls,
+                    bottomControlsHeightPx = bottomControlsHeightPx,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+
             // 3. 手势指示器（亮度/音量/进度）
             if (isGestureVisible) {
-                if (gestureMode == GestureMode.Seek) {
+                if (gestureMode == VideoGestureMode.Seek) {
                     Box(
                         modifier = Modifier.align(Alignment.Center),
                         contentAlignment = Alignment.Center
@@ -896,12 +1455,12 @@ fun OfflineVideoPlayerScreen(
                         }
                     }
                 } else if (
-                    gestureMode == GestureMode.Brightness ||
-                    gestureMode == GestureMode.Volume
+                    gestureMode == VideoGestureMode.Brightness ||
+                    gestureMode == VideoGestureMode.Volume
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         GestureLevelOverlayContent(
-                            mode = if (gestureMode == GestureMode.Brightness) {
+                            mode = if (gestureMode == VideoGestureMode.Brightness) {
                                 VideoGestureMode.Brightness
                             } else {
                                 VideoGestureMode.Volume
@@ -911,7 +1470,7 @@ fun OfflineVideoPlayerScreen(
                             modifier = Modifier
                                 .align(
                                     if (playerChromeProfile.effects.usesTonalContainerTreatment) {
-                                        if (gestureMode == GestureMode.Volume) {
+                                        if (gestureMode == VideoGestureMode.Volume) {
                                             Alignment.CenterEnd
                                         } else {
                                             Alignment.CenterStart
@@ -932,64 +1491,54 @@ fun OfflineVideoPlayerScreen(
                 }
             }
 
-            // 4. 双击跳转反馈
-            AnimatedVisibility(
+            PlayerSeekFeedback(
                 visible = seekFeedbackVisible,
+                seekFeedbackText = seekFeedbackText,
+                uiLayoutPolicy = uiLayoutPolicy,
                 modifier = Modifier.align(Alignment.Center),
-                enter = scaleIn(initialScale = 0.5f) + fadeIn(),
-                exit = scaleOut(targetScale = 0.8f) + fadeOut()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(100.dp)
-                        .background(Color.Black.copy(0.75f), AppShapes.container(ContainerLevel.Floating)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppText(
-                        text = seekFeedbackText ?: "",
-                        color = com.android.purebilibili.core.ui.MediaContrastPalette.Foreground,
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
-            }
+            )
 
-            // 5. 长按倍速提示
-            AnimatedVisibility(
-                visible = longPressSpeedVisible,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 100.dp),
-                enter = scaleIn() + fadeIn(),
-                exit = scaleOut() + fadeOut()
-            ) {
-                AppSurface(
-                    color = Color.Black.copy(alpha = 0.7f),
-                    shape = AppShapes.container(ContainerLevel.Floating)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppIcon(
-                            Icons.Outlined.FastForward,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        AppText(
-                            text = "${longPressSpeed}x 倍速播放中",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
+            TwoFingerSpeedFeedbackOverlay(
+                visible = isFullscreen && playbackFailure == null && twoFingerSpeedFeedbackVisible,
+                speed = twoFingerSpeedFeedback,
+                mode = twoFingerSpeedMode,
+            )
+
+            SwipeToFullscreenHint(
+                visible = isGestureVisible && showFullscreenSwipeHint,
+                progressProvider = { fullscreenSwipeProgress },
+                isFullscreen = isFullscreen,
+            )
+
+            PlayerSpeedLockZones(
+                visible = speedLockEnabled && isLongPressing && !longPressSpeedLocked,
+                longPressSpeedLockSensitivity = speedLockSensitivity,
+                gestureMotionSpec = gestureMotionSpec,
+                modifier = Modifier.matchParentSize(),
+            )
+
+            PlayerLongPressSpeedHint(
+                visible = isLongPressing && !playerInteractionSettings.longPressSpeedHintHidden &&
+                    !longPressSpeedHintDismissed,
+                longPressSpeedLocked = longPressSpeedLocked,
+                effectiveLongPressSpeed = longPressSpeed,
+                longPressSpeedHintScale = playerInteractionSettings.longPressSpeedHintScale,
+                longPressSpeedHintAlpha = playerInteractionSettings.longPressSpeedHintAlpha,
+                longPressSpeedHintCloseEnabled = playerInteractionSettings.longPressSpeedHintCloseEnabled,
+                gestureMotionSpec = gestureMotionSpec,
+                onDismiss = { longPressSpeedHintDismissed = true },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp),
+            )
 
             // 6. 顶部渐变遮罩
             NextWatchOverlay(
                 player = player,
                 mediaKey = "offline:${task.id}",
                 eligible = !showControls && playbackFailure == null && !task.isAudioOnly &&
-                    gestureMode == GestureMode.None && player.repeatMode != Player.REPEAT_MODE_ONE,
+                    gestureMode == VideoGestureMode.None && !isLongPressing && !twoFingerSpeedGestureActive &&
+                    resolvePlaybackCompletionRepeatMode(completionBehavior) != Player.REPEAT_MODE_ONE,
                 resolve = {
                     episodeQueue.getOrNull(currentEpisodeIndex + 1)?.let { next ->
                         com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion(
@@ -1071,13 +1620,44 @@ fun OfflineVideoPlayerScreen(
                     Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
 
                     AppText(
-                        text = task.episodeLabel?.takeIf { it.isNotBlank() } ?: task.title,
+                        text = resolveOfflinePlayerDisplayTitle(task),
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         modifier = Modifier.weight(1f)
                     )
+
+                    if (canOpenEpisodeSheet) {
+                        Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
+                        AppSurface(
+                            onClick = { showEpisodeSheet = true },
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = AppShapes.container(ContainerLevel.Pill),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AppIcon(
+                                    imageVector = Icons.Outlined.List,
+                                    contentDescription = if (episodeQueue.size > 1) "选集" else "本地缓存",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                AppText(
+                                    text = if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
+                                        "${currentEpisodeIndex + 1}/${episodeQueue.size}"
+                                    } else {
+                                        "缓存库 ${allOfflinePlayableEpisodes.size}"
+                                    },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1091,6 +1671,7 @@ fun OfflineVideoPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { bottomControlsHeightPx = it.height }
                         .navigationBarsPadding()
                         .padding(horizontal = AppSpacingTokens.Medium, vertical = AppSpacingTokens.Small)
                 ) {
@@ -1104,7 +1685,7 @@ fun OfflineVideoPlayerScreen(
 
                     Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
 
-                    if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
+                    if (canOpenEpisodeSheet) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1112,55 +1693,81 @@ fun OfflineVideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)
                         ) {
-                            AppSurface(
-                                onClick = {
-                                    val previousTask = episodeQueue.getOrNull(currentEpisodeIndex - 1) ?: return@AppSurface
-                                    switchEpisode(previousTask.id)
-                                },
-                                enabled = currentEpisodeIndex > 0,
-                                color = Color.White.copy(alpha = if (currentEpisodeIndex > 0) 0.15f else 0.08f),
-                                shape = AppShapes.container(ContainerLevel.Chip)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
+                                AppSurface(
+                                    onClick = {
+                                        val previousTask = episodeQueue.getOrNull(currentEpisodeIndex - 1) ?: return@AppSurface
+                                        switchEpisode(previousTask.id)
+                                    },
+                                    enabled = currentEpisodeIndex > 0,
+                                    color = Color.White.copy(alpha = if (currentEpisodeIndex > 0) 0.15f else 0.08f),
+                                    shape = AppShapes.container(ContainerLevel.Chip)
                                 ) {
-                                    AppIcon(
-                                        Icons.Outlined.SkipPrevious,
-                                        contentDescription = "上一集",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
-                                    AppText("上一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppIcon(
+                                            Icons.Outlined.SkipPrevious,
+                                            contentDescription = "上一集",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
+                                        AppText("上一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
-                            AppText(
-                                text = "${currentEpisodeIndex + 1}/${episodeQueue.size}",
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
                             AppSurface(
-                                onClick = {
-                                    val nextTask = episodeQueue.getOrNull(currentEpisodeIndex + 1) ?: return@AppSurface
-                                    switchEpisode(nextTask.id)
-                                },
-                                enabled = currentEpisodeIndex < episodeQueue.lastIndex,
-                                color = Color.White.copy(alpha = if (currentEpisodeIndex < episodeQueue.lastIndex) 0.15f else 0.08f),
-                                shape = AppShapes.container(ContainerLevel.Chip)
+                                onClick = { showEpisodeSheet = true },
+                                color = Color.White.copy(alpha = 0.15f),
+                                shape = AppShapes.container(ContainerLevel.Chip),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    AppText("下一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                                    Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
                                     AppIcon(
-                                        Icons.Outlined.SkipNext,
-                                        contentDescription = "下一集",
+                                        imageVector = Icons.Outlined.List,
+                                        contentDescription = "选集列表",
                                         tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    AppText(
+                                        text = if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
+                                            "选集 ${currentEpisodeIndex + 1}/${episodeQueue.size}"
+                                        } else {
+                                            "切换本地缓存 (${allOfflinePlayableEpisodes.size})"
+                                        },
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
+                            if (episodeQueue.size > 1 && currentEpisodeIndex >= 0) {
+                                AppSurface(
+                                    onClick = {
+                                        val nextTask = episodeQueue.getOrNull(currentEpisodeIndex + 1) ?: return@AppSurface
+                                        switchEpisode(nextTask.id)
+                                    },
+                                    enabled = currentEpisodeIndex < episodeQueue.lastIndex,
+                                    color = Color.White.copy(alpha = if (currentEpisodeIndex < episodeQueue.lastIndex) 0.15f else 0.08f),
+                                    shape = AppShapes.container(ContainerLevel.Chip)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppText("下一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                        Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
+                                        AppIcon(
+                                            Icons.Outlined.SkipNext,
+                                            contentDescription = "下一集",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1174,16 +1781,7 @@ fun OfflineVideoPlayerScreen(
                         val activeControlColors = resolveAdaptivePrimaryAccentColors(MaterialTheme.colorScheme)
                         // 播放/暂停按钮
                         AppIconButton(
-                            onClick = {
-                                if (player.playbackState == Player.STATE_ENDED) {
-                                    player.seekTo(0)
-                                    player.play()
-                                } else if (player.isPlaying) {
-                                    player.pause()
-                                } else {
-                                    player.play()
-                                }
-                            },
+                            onClick = { togglePlayerPlaybackFromUserAction(player) },
                             modifier = Modifier.size(36.dp)
                         ) {
                             AppIcon(
@@ -1203,6 +1801,36 @@ fun OfflineVideoPlayerScreen(
 
                         Spacer(modifier = Modifier.weight(1f))
 
+                        val speedHighlighted = abs(observedPlaybackSpeed - 1.0f) > 0.01f
+                        AppSurface(
+                            onClick = { showSpeedSheet = true },
+                            color = if (speedHighlighted) {
+                                activeControlColors.backgroundColor.copy(alpha = 0.9f)
+                            } else {
+                                Color.White.copy(alpha = 0.15f)
+                            },
+                            shape = AppShapes.container(ContainerLevel.Chip),
+                            modifier = Modifier.height(40.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                            ) {
+                                AppText(
+                                    text = if (speedHighlighted) {
+                                        formatLongPressSpeedLabel(observedPlaybackSpeed)
+                                    } else {
+                                        "倍速"
+                                    },
+                                    color = if (speedHighlighted) activeControlColors.contentColor else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
                         if (danmakuAvailable) {
                             AppSurface(
                                 onClick = { danmakuEnabled = !danmakuEnabled },
@@ -1219,6 +1847,35 @@ fun OfflineVideoPlayerScreen(
                                         commentIcon,
                                         contentDescription = if (danmakuEnabled) "关闭弹幕" else "开启弹幕",
                                         tint = if (danmakuEnabled) activeControlColors.contentColor else Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+
+                        if (!task.isAudioOnly) {
+                            val subtitleActive = subtitleTools.controls.trackAvailable && subtitleTools.controls.enabled
+                            AppSurface(
+                                onClick = { showSubtitleSheet = true },
+                                color = if (subtitleActive) {
+                                    activeControlColors.backgroundColor.copy(alpha = 0.9f)
+                                } else {
+                                    Color.White.copy(alpha = 0.15f)
+                                },
+                                shape = AppShapes.container(ContainerLevel.Chip),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    AppIcon(
+                                        imageVector = if (subtitleActive) {
+                                            Icons.Filled.ClosedCaption
+                                        } else {
+                                            Icons.Outlined.ClosedCaptionOff
+                                        },
+                                        contentDescription = "字幕设置",
+                                        tint = if (subtitleActive) activeControlColors.contentColor else Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -1259,7 +1916,10 @@ fun OfflineVideoPlayerScreen(
                 exit = scaleOut() + fadeOut()
             ) {
                 AppSurface(
-                    onClick = { player.play() },
+                    onClick = {
+                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                        player.play()
+                    },
                     color = Color.Black.copy(alpha = 0.5f),
                     shape = CircleShape,
                     modifier = Modifier.size(72.dp)
@@ -1306,6 +1966,15 @@ fun OfflineVideoPlayerScreen(
                     }
                 }
             }
+
+            PlayerFeedbackSnackbarHost(
+                hostState = offlineSnackbarHostState,
+                hintAlpha = playerInteractionSettings.longPressSpeedHintAlpha,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (isFullscreen) 24.dp else 12.dp),
+            )
         }
     }
     // 无二级内容的播放器仅避让物理遮挡铰链；软折痕跨整窗，避免半开下半屏留黑。
@@ -1319,6 +1988,531 @@ fun OfflineVideoPlayerScreen(
         )
     } else {
         offlinePlayerSurface()
+    }
+
+    if (showSubtitleSheet && !task.isAudioOnly) {
+        OfflineSubtitleControlSheet(
+            subtitleTools = subtitleTools,
+            isRefreshingSubtitle = isRefreshingSubtitle,
+            onDismiss = { showSubtitleSheet = false },
+            onRefreshSubtitle = {
+                if (!NetworkUtils.isNetworkAvailable(context)) {
+                    showOfflineFeedback("当前无网络，无法拉取字幕")
+                } else if (!isRefreshingSubtitle) {
+                    isRefreshingSubtitle = true
+                    feedbackScope.launch {
+                        try {
+                            DownloadManager.refreshTaskSubtitle(task.id)
+                                .onSuccess { count ->
+                                    showOfflineFeedback("已缓存 $count 条字幕轨道")
+                                }
+                                .onFailure { error ->
+                                    showOfflineFeedback(error.message ?: "获取字幕失败")
+                                }
+                        } finally {
+                            isRefreshingSubtitle = false
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    if (showEpisodeSheet && canOpenEpisodeSheet) {
+        OfflineEpisodePickerSheet(
+            episodes = episodeQueue,
+            allOfflineEpisodes = allOfflinePlayableEpisodes,
+            currentTaskId = task.id,
+            groupTitle = task.groupTitle?.takeIf { it.isNotBlank() } ?: task.title,
+            onSelectEpisode = { targetTask ->
+                showEpisodeSheet = false
+                if (targetTask.id != task.id) {
+                    switchEpisode(targetTask.id)
+                }
+            },
+            onDeleteEpisode = { targetTask ->
+                if (targetTask.id != task.id) {
+                    feedbackScope.launch {
+                        DownloadManager.removeTask(targetTask.id)
+                        android.widget.Toast.makeText(
+                            context,
+                            "已删除「${targetTask.episodeLabel ?: targetTask.title}」",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            onDismiss = { showEpisodeSheet = false },
+        )
+    }
+
+    if (showSpeedSheet) {
+        val options = remember(playbackSpeedOptions) {
+            playbackSpeedOptions.ifEmpty { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+        }
+        OfflineSpeedPickerSheet(
+            options = options,
+            currentSpeed = observedPlaybackSpeed,
+            onSelectSpeed = { speed ->
+                if (longPressSpeedLocked) {
+                    longPressSpeedLocked = false
+                }
+                originalPlaybackParameters = player.playbackParameters.withSpeed(speed)
+                player.setPlaybackSpeed(speed)
+                observedPlaybackSpeed = speed
+                showSpeedSheet = false
+            },
+            onDismiss = { showSpeedSheet = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun OfflineEpisodePickerSheet(
+    episodes: List<DownloadTask>,
+    allOfflineEpisodes: List<DownloadTask> = episodes,
+    currentTaskId: String,
+    groupTitle: String,
+    onSelectEpisode: (DownloadTask) -> Unit,
+    onDeleteEpisode: ((DownloadTask) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    var pendingDeleteEpisode by remember { mutableStateOf<DownloadTask?>(null) }
+    var showAllLibrary by remember(currentTaskId) { mutableStateOf(false) }
+    val hasOtherEpisodes = allOfflineEpisodes.size > episodes.size
+    val displayingAll = hasOtherEpisodes && (episodes.size <= 1 || showAllLibrary)
+    val activeList = if (displayingAll) allOfflineEpisodes else episodes
+    val currentIndex = activeList.indexOfFirst { it.id == currentTaskId }.coerceAtLeast(0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0))
+    val isCollectionGroup = remember(activeList, displayingAll) {
+        displayingAll ||
+            activeList.map { it.bvid }.distinct().size > 1 ||
+            activeList.any {
+                it.groupKey?.let { key ->
+                    key.startsWith("season:") ||
+                        key.startsWith("collection:") ||
+                        key.startsWith("ugc:")
+                } == true ||
+                    it.isCourse ||
+                    it.pgcSeasonId > 0L
+            }
+    }
+    var episodeQuery by remember(currentTaskId) { mutableStateOf("") }
+    val filteredEpisodes = remember(activeList, episodeQuery) {
+        val trimmed = episodeQuery.trim()
+        activeList.mapIndexedNotNull { idx, item ->
+            if (
+                trimmed.isEmpty() ||
+                PinyinUtils.matches(item.title, trimmed) ||
+                (!item.episodeLabel.isNullOrBlank() && PinyinUtils.matches(item.episodeLabel, trimmed)) ||
+                (!item.groupTitle.isNullOrBlank() && PinyinUtils.matches(item.groupTitle, trimmed)) ||
+                item.bvid.contains(trimmed, ignoreCase = true)
+            ) {
+                idx to item
+            } else {
+                null
+            }
+        }
+    }
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        useWindowPredictiveBack = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                AppText(
+                    text = if (displayingAll) "全部本地缓存" else groupTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppContentColors.primaryText(),
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                AppText(
+                    text = "${currentIndex + 1}/${activeList.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AppContentColors.secondaryText(),
+                )
+            }
+            if (episodes.size > 1 && hasOtherEpisodes) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppFilterChip(
+                        selected = !showAllLibrary,
+                        onClick = { showAllLibrary = false },
+                        label = { AppText("当前列表 (${episodes.size})") },
+                    )
+                    AppFilterChip(
+                        selected = showAllLibrary,
+                        onClick = { showAllLibrary = true },
+                        label = { AppText("全部缓存 (${allOfflineEpisodes.size})") },
+                    )
+                }
+            }
+            if (activeList.size > 6) {
+                AppLiquidAwareSearchField(
+                    query = episodeQuery,
+                    onQueryChange = { episodeQuery = it },
+                    placeholder = "搜索选集、分 P 或 BV 号",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                itemsIndexed(
+                    filteredEpisodes,
+                    key = { _, pair -> pair.second.id },
+                    contentType = { _, _ -> "offline_episode" },
+                ) { _, (index, item) ->
+                    val selected = item.id == currentTaskId
+                    val itemTitle = resolveMultiPartRowTitle(item, index, isCollectionGroup = isCollectionGroup)
+                    val meta = buildString {
+                        append(item.qualityDesc)
+                        if (item.duration > 0) {
+                            append(" · ")
+                            append(FormatUtils.formatDuration(item.duration))
+                        }
+                        if (item.localSubtitlePaths.isNotEmpty()) append(" · 字幕")
+                        if (item.localDanmakuSegmentPaths.isNotEmpty()) append(" · 弹幕")
+                        if (item.lastPlaybackPositionMs > 1_000L && !selected) {
+                            append(" · 上次看到 ")
+                            append(FormatUtils.formatDuration((item.lastPlaybackPositionMs / 1000L).toInt()))
+                        }
+                    }
+                    AppSingleChoiceRow(
+                        selected = selected,
+                        onClick = { onSelectEpisode(item) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                AppText(
+                                    text = itemTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) AppContentColors.accent() else AppContentColors.primaryText(),
+                                    maxLines = 2,
+                                )
+                                AppText(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppContentColors.secondaryText(),
+                                    maxLines = 1,
+                                )
+                            }
+                            if (!selected && onDeleteEpisode != null) {
+                                AppIconButton(
+                                    onClick = { pendingDeleteEpisode = item },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    AppIcon(
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "删除此缓存",
+                                        tint = AppContentColors.error(),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeleteEpisode?.let { target ->
+        AppAlertDialog(
+            onDismissRequest = { pendingDeleteEpisode = null },
+            title = { AppText("删除本地缓存") },
+            text = { AppText("确定删除「${target.episodeLabel ?: target.title}」的本地缓存文件吗？") },
+            confirmButton = {
+                AppTextButton(
+                    onClick = {
+                        pendingDeleteEpisode = null
+                        onDeleteEpisode?.invoke(target)
+                    },
+                ) {
+                    AppText("删除", color = AppContentColors.error())
+                }
+            },
+            dismissButton = {
+                AppTextButton(onClick = { pendingDeleteEpisode = null }) {
+                    AppText("取消")
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OfflineSpeedPickerSheet(
+    options: List<Float>,
+    currentSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        useWindowPredictiveBack = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppText(
+                text = "播放倍速",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = AppContentColors.primaryText(),
+            )
+            options.forEach { speed ->
+                val selected = abs(speed - currentSpeed) < 0.01f
+                AppSingleChoiceRow(
+                    selected = selected,
+                    onClick = { onSelectSpeed(speed) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppText(
+                        text = formatLongPressSpeedLabel(speed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) AppContentColors.accent() else AppContentColors.primaryText(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun OfflineSubtitleControlSheet(
+    subtitleTools: PiliSubtitleTools,
+    isRefreshingSubtitle: Boolean,
+    onDismiss: () -> Unit,
+    onRefreshSubtitle: () -> Unit,
+) {
+    val controls = subtitleTools.controls
+    val callbacks = subtitleTools.callbacks
+    val displayOptions = remember(
+        controls.primaryLabel,
+        controls.secondaryLabel,
+        controls.primaryAvailable,
+        controls.secondaryAvailable,
+    ) {
+        resolveSubtitleDisplayOptions(
+            primaryLabel = controls.primaryLabel,
+            secondaryLabel = controls.secondaryLabel,
+            hasPrimaryTrack = controls.primaryAvailable,
+            hasSecondaryTrack = controls.secondaryAvailable,
+        )
+    }
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        useWindowPredictiveBack = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AppText(
+                text = "离线字幕",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = AppContentColors.primaryText(),
+            )
+
+            if (controls.trackAvailable) {
+                if (displayOptions.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppText(
+                            text = "显示模式",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.secondaryText(),
+                        )
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            displayOptions.forEach { option ->
+                                AppFilterChip(
+                                    selected = controls.displayMode == option.mode,
+                                    enabled = option.enabled,
+                                    onClick = { callbacks.onDisplayModeChange(option.mode) },
+                                    label = { AppText(option.label) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (controls.trackOptions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        AppText(
+                            text = "字幕轨道",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.secondaryText(),
+                        )
+                        controls.trackOptions.forEach { option ->
+                            AppSingleChoiceRow(
+                                selected = controls.enabled && option.selected,
+                                onClick = {
+                                    callbacks.onTrackSelected(option.trackKey)
+                                    if (!controls.enabled) {
+                                        callbacks.onDisplayModeChange(SubtitleDisplayMode.PRIMARY_ONLY)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                AppText(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AppContentColors.primaryText(),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(
+                        text = "大号字幕",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppContentColors.primaryText(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppSwitch(
+                        checked = controls.largeTextEnabled,
+                        onCheckedChange = callbacks.onLargeTextChange,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(
+                        text = "锁定字幕位置",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppContentColors.primaryText(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppSwitch(
+                        checked = controls.positionLocked,
+                        onCheckedChange = callbacks.onPositionLockedChange,
+                    )
+                }
+            } else {
+                AppText(
+                    text = "当前缓存尚未包含字幕，可联网更新或导入本地字幕文件（支持 SRT / VTT / ASS / JSON）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppContentColors.secondaryText(),
+                )
+            }
+
+            AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AppOutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        subtitleTools.onLoadSubtitle()
+                    },
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.FileOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AppText("导入字幕")
+                }
+
+                if (controls.trackAvailable) {
+                    AppOutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            subtitleTools.onSaveSubtitle()
+                        },
+                    ) {
+                        AppIcon(
+                            imageVector = rememberAppDownloadIcon(),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        AppText("导出字幕")
+                    }
+                }
+
+                AppOutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        subtitleTools.onSubtitleSettings()
+                    },
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AppText("样式与偏移")
+                }
+
+                AppOutlinedButton(
+                    enabled = !isRefreshingSubtitle,
+                    onClick = onRefreshSubtitle,
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AppText(if (isRefreshingSubtitle) "正在拉取…" else "联网更新字幕")
+                }
+            }
+        }
     }
 }
 

@@ -7,6 +7,18 @@ import kotlin.test.assertTrue
 class SettingsSearchPolicyTest {
 
     @Test
+    fun realtimeDataQueriesFindPlaybackInformationControl() {
+        listOf("实时数据", "关闭实时数据", "隐藏实时数据").forEach { query ->
+            val result = resolveSettingsSearchResults(query).first()
+
+            assertEquals("playback.player_insight_mode", result.settingId)
+            assertEquals("显示播放信息", result.title)
+            assertEquals(SettingsSearchFocusIds.PLAYBACK_DEBUG, result.focusId)
+            assertEquals(SettingsRootCategory.PLAYER_DIAGNOSTICS, result.page)
+        }
+    }
+
+    @Test
     fun dynamicCommentPreviewTitleAndAliasesOpenHomeCategory() {
         listOf("显示动态评论提示", "动态评论摘要", "动态评论预览", "相关评论").forEach { query ->
             val result = resolveSettingsSearchResults(query)
@@ -437,7 +449,8 @@ class SettingsSearchPolicyTest {
         assertTrue(resolveSettingsSearchResults("顶部标签").any { it.target == SettingsSearchTarget.NAVIGATION })
         assertTrue(resolveSettingsSearchResults("首页壁纸").any { it.target == SettingsSearchTarget.HOME_FEED })
         assertTrue(resolveSettingsSearchResults("评论装扮").any { it.target == SettingsSearchTarget.INTERACTION_COMMENT })
-        assertTrue(resolveSettingsSearchResults("IP属地").any { it.title == "评论 IP 属地" })
+        assertTrue(resolveSettingsSearchResults("IP属地").any { it.settingId == "playback.comment_ip_location_enabled" })
+        assertTrue(resolveSettingsSearchResults("显示性别").any { it.settingId == "playback.comment_sex_enabled" })
         assertTrue(resolveSettingsSearchResults("WebDAV").any { it.target == SettingsSearchTarget.DATA_BACKUP })
     }
 
@@ -474,7 +487,7 @@ class SettingsSearchPolicyTest {
     @Test
     fun allRestoredCommentSettingsHaveConcreteSearchDestinations() {
         val restored = settingsItemDirectory.filter { it.page == SettingsRootCategory.COMMENTS_CONTENT }
-        assertEquals(18, restored.size)
+        assertEquals(17, restored.size)
         restored.forEach { item ->
             val result = resolveSettingsSearchResults(item.title)
                 .first { it.settingId == item.settingId }
@@ -486,6 +499,37 @@ class SettingsSearchPolicyTest {
         assertTrue(resolveSettingsSearchResults("隐藏三连").any {
             it.settingId == "playback.hide_interactive_command_danmaku"
         })
+    }
+
+    @Test
+    fun queryByRemovedDanmakuCloudSync_returnsNoSettingResult() {
+        listOf("同步弹幕设置到账号", "弹幕云同步", "弹幕设置同步").forEach { query ->
+            val results = resolveSettingsSearchResults(query, Int.MAX_VALUE)
+            assertTrue(
+                results.none {
+                    it.settingId == "playback.danmaku_cloud_sync_enabled" ||
+                        it.focusId == SettingsSearchFocusIds.PLAYBACK_INTERACTION
+                },
+                "Unexpected result for removed setting query: $query -> $results"
+            )
+        }
+    }
+
+    @Test
+    fun queryByGamepadKeywords_hitsGamepadControlModule() {
+        listOf("手柄", "PS5", "Switch", "隐藏提示栏", "自定义键位").forEach { query ->
+            assertTrue(
+                resolveSettingsSearchResults(query).any { it.target == SettingsSearchTarget.GAMEPAD_CONTROL },
+                "Expected query '$query' to match GAMEPAD_CONTROL",
+            )
+        }
+        assertTrue(
+            resolveSettingsSearchResults("隐藏底部显示键位").any {
+                it.target == SettingsSearchTarget.GAMEPAD_CONTROL &&
+                    it.settingId == "gamepad.hide_bottom_key_hints"
+            },
+            "Expected query '隐藏底部显示键位' to hit gamepad.hide_bottom_key_hints",
+        )
     }
 
 }

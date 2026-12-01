@@ -6,14 +6,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,6 +30,16 @@ import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.motion.continuityTween
 
+/** 横竖屏和各材质读取同一份选择；设置未到达时也默认隐藏中央按钮。 */
+@Composable
+internal fun rememberHideCenterPlayback(): Boolean {
+    val context = LocalContext.current
+    val hidden by remember(context) {
+        com.android.purebilibili.core.store.player.PlayerSettingsStore.getHideCenterPlayback(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    return hidden
+}
+
 /** The central play/pause target follows the visibility of the rest of the player controls. */
 @Composable
 internal fun CenterPlaybackControl(
@@ -35,7 +49,7 @@ internal fun CenterPlaybackControl(
     diameter: Dp,
     modifier: Modifier = Modifier,
     viewportTopInset: Dp = 0.dp,
-    isBuffering: Boolean = false,
+    loading: Boolean = false,
 ) {
     val glass = LocalAppThemeConfig.current.liquidGlassEnabled
     // Inline chrome also covers the status-bar backdrop; that band is not part of the video viewport.
@@ -76,7 +90,7 @@ internal fun CenterPlaybackControl(
                             }
                         }
                     }
-                    if (isBuffering) {
+                    if (visible && loading) {
                         BiliTvAnimatedBufferingIndicator(
                             tint = Color.White,
                             size = 20.dp,

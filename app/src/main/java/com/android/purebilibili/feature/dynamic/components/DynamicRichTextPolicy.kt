@@ -14,6 +14,9 @@ import androidx.compose.ui.text.withStyle
 import com.android.purebilibili.core.util.BilibiliNavigationTarget
 import com.android.purebilibili.core.util.BilibiliNavigationTargetParser
 import com.android.purebilibili.data.model.response.DynamicDesc
+import com.android.purebilibili.data.model.response.DynamicItem
+import com.android.purebilibili.data.model.response.OpusContentBlock
+import com.android.purebilibili.data.model.response.plainText
 import com.android.purebilibili.data.model.response.EmojiInfo
 import com.android.purebilibili.data.model.response.RichTextNode
 
@@ -477,6 +480,44 @@ internal fun resolvePreferredDynamicDesc(
     }
 }
 
+private fun resolveDynamicCopyNodeText(nodes: List<RichTextNode>): String =
+    nodes.joinToString(separator = "") { node ->
+        node.text.ifEmpty { resolveDynamicRichTextNodeToken(node) }
+    }
+
+internal fun resolveDynamicFullText(item: DynamicItem): String {
+    val content = item.modules.module_dynamic
+    val major = content?.major
+    val opus = major?.opus
+    val paragraphs = opus?.contentBlocks.orEmpty().mapNotNull { block ->
+        val text = if (block is OpusContentBlock.Text) {
+            block.text.ifBlank { resolveDynamicCopyNodeText(block.richTextNodes) }
+        } else {
+            block.plainText
+        }
+        normalizeDynamicBodyText(text).takeIf { it.isNotBlank() }
+    }
+    val body = if (paragraphs.isNotEmpty()) {
+        paragraphs.joinToString("\n\n")
+    } else {
+        val hasImages = !opus?.pics.isNullOrEmpty() || !major?.draw?.items.isNullOrEmpty()
+        val desc = resolvePreferredDynamicDesc(
+            primary = content?.desc?.let { resolveDynamicDescForImages(it, hasImages) },
+            fallback = opus?.summary?.let {
+                resolveDynamicOpusSummaryDescForImages(it.text, it.rich_text_nodes, hasImages)
+            },
+        )
+        desc?.let {
+            it.text.ifBlank { resolveDynamicCopyNodeText(it.rich_text_nodes) }
+        }.orEmpty()
+    }
+    return listOfNotNull(
+        resolveDynamicHeadlineTitle(opus, major?.article),
+        body.takeIf { it.isNotBlank() },
+        item.orig?.let(::resolveDynamicFullText)?.takeIf { it.isNotBlank() },
+    ).joinToString("\n\n")
+}
+
 internal fun shouldRenderDynamicRichText(desc: DynamicDesc?): Boolean {
     if (desc == null) return false
     if (desc.text.isNotBlank()) return true
@@ -594,10 +635,11 @@ private fun AnnotatedString.Builder.appendDynamicRichTextNode(
         }
 
         shouldRenderDynamicRichTextLink(nodeType, node) -> {
-            appendDynamicRichTextLink(
+            appendDynamicRichTextLinkNode(
                 displayText = displayToken,
                 targetUrl = resolveDynamicRichTextLinkTarget(node),
                 primaryColor = primaryColor,
+                textColor = textColor,
                 linkListener = linkListener,
                 collapseWebLinks = collapseWebLinks,
             )
@@ -760,7 +802,8 @@ private val DYNAMIC_RICH_TEXT_LINK_NODE_TYPES = setOf(
 
 private fun resolveDynamicRichTextLinkTarget(node: RichTextNode): String? {
     normalizeDynamicRichTextUrl(node.jump_url)?.let { return it }
-    return DYNAMIC_RICH_TEXT_URL_PATTERN.find(resolveDynamicRichTextNodeToken(node))?.value
+    return DYNAMIC_RICH_TEXT_URL_PATTERN.find(node.orig_text)?.value
+        ?: DYNAMIC_RICH_TEXT_URL_PATTERN.find(resolveDynamicRichTextNodeToken(node))?.value
 }
 
 /**
@@ -931,6 +974,40 @@ private fun AnnotatedString.Builder.appendDynamicRichTextPlainText(
     }
     if (lastIndex < text.length) {
         append(text.substring(lastIndex))
+    }
+}
+
+private fun AnnotatedString.Builder.appendDynamicRichTextLinkNode(
+    displayText: String,
+    targetUrl: String?,
+    primaryColor: Color,
+    textColor: Color,
+    linkListener: LinkInteractionListener?,
+    collapseWebLinks: Boolean,
+) {
+    val urls = DYNAMIC_RICH_TEXT_URL_PATTERN.findAll(displayText).toList()
+    if (urls.isEmpty()) {
+        appendDynamicRichTextLink(displayText, targetUrl, primaryColor, linkListener, collapseWebLinks)
+        return
+    }
+
+    // 部分富文本节点会把说明和网址一起返回。链接的点击范围只覆盖网址。
+    var cursor = 0
+    urls.forEach { url ->
+        withStyle(SpanStyle(color = textColor)) {
+            append(displayText.substring(cursor, url.range.first))
+        }
+        appendDynamicRichTextLink(
+            displayText = url.value,
+            targetUrl = if (urls.size == 1) targetUrl else url.value,
+            primaryColor = primaryColor,
+            linkListener = linkListener,
+            collapseWebLinks = collapseWebLinks,
+        )
+        cursor = url.range.last + 1
+    }
+    withStyle(SpanStyle(color = textColor)) {
+        append(displayText.substring(cursor))
     }
 }
 

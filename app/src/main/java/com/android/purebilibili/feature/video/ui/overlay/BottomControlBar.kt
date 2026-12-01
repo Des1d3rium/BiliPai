@@ -8,8 +8,11 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.ClosedCaptionOff
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.ViewSidebar
+import com.android.purebilibili.feature.video.screen.LocalTabletTheaterModeController
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -207,6 +210,8 @@ fun BottomControlBar(
     viewPoints: List<com.android.purebilibili.data.model.response.ViewPoint> = emptyList(),
     sponsorMarkers: List<SponsorProgressMarker> = emptyList(),
     pbpRidgeSamples: List<PbpRidgeSample> = emptyList(),
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     onChapterClick: () -> Unit = {},
     onSeekStart: () -> Unit = {},
     onSeekDragStart: (Long) -> Unit = {},
@@ -217,12 +222,28 @@ fun BottomControlBar(
     seekPositionProvider: (() -> Long)? = null,
     progressProvider: () -> PlayerProgress = { progress },
     onFloatingPanelVisibilityChange: (Boolean) -> Unit = {},
+    simplifiedPortrait: Boolean = false,
+    menuRequest: PlayerControlAnchor? = null,
+    onMenuRequestConsumed: () -> Unit = {},
+    showPlayPauseButton: Boolean = false,
+    isPlaying: Boolean = false,
+    onPlayPauseClick: () -> Unit = {},
+    danmakuEnabled: Boolean = true,
+    onDanmakuToggle: () -> Unit = {},
+    onSendDanmakuClick: () -> Unit = {},
+    showFullscreenSpeedAction: Boolean = true,
+    showFullscreenQualityAction: Boolean = true,
 ) {
     val glass = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
+    // 玻璃时间和文字胶囊对齐圆形按钮；MD3、Miuix 保留原生 30dp 控件高度。
+    val controlContentHeight = if (glass) PlayerGlassIconButtonSize else 30.dp
+
     val menuSources = PlayerControlAnchor.entries.associateWith {
         com.android.purebilibili.core.ui.components.rememberAppGlassMenuSource()
     }
     val widthDp = viewportWidthDpOverride ?: LocalConfiguration.current.screenWidthDp
+    val compactInline = !isFullscreen &&
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val slotWidth = if (viewportIsLandscape && isFullscreen) 42.dp else 35.dp
     val showExtendedOptions = isFullscreen || widthDp >= 500
     // 画面宽高描述视频视口，不代表页面方向；竖屏页面播放横向视频也属于内嵌控制栏。
@@ -242,6 +263,12 @@ fun BottomControlBar(
         mutableStateMapOf<PlayerControlAnchor, IntRect>()
     }
     var localMenu by remember(isFullscreen, viewportIsLandscape) { mutableStateOf<PlayerControlAnchor?>(null) }
+    LaunchedEffect(menuRequest) {
+        if (menuRequest != null) {
+            localMenu = menuRequest
+            onMenuRequestConsumed()
+        }
+    }
     val latestVisibility by rememberUpdatedState(onFloatingPanelVisibilityChange)
     LaunchedEffect(localMenu) { latestVisibility(localMenu != null) }
     DisposableEffect(Unit) { onDispose { latestVisibility(false) } }
@@ -252,174 +279,287 @@ fun BottomControlBar(
             onActionSourceChanged(action, menuSources.getValue(action))
         }.appGlassMenuSource(menuSources.getValue(action))
     val density = LocalDensity.current
-    // Reference player chrome uses fixed 13sp labels; menus still respect system font scaling.
-    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
-        Column(
-            modifier = modifier.fillMaxWidth()
-                .semantics { testTagsAsResourceId = true }
-                .windowInsetsPadding(playerControlHorizontalInsets(isFullscreen, !viewportIsLandscape))
-                .padding(vertical = PILI_PLAYER_BOTTOM_VERTICAL_PADDING_DP.dp),
+    // 竖屏全屏使用独立布局；内嵌与横屏保留原有参数、槽位与菜单行为。
+    if (isFullscreen && simplifiedPortrait) {
+        // 竖屏底部始终使用原生控件；顶部与弹出菜单保留各自的玻璃配置。
+        val portraitControlsTheme = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
+        CompositionLocalProvider(
+            com.android.purebilibili.core.ui.LocalAppThemeConfig provides portraitControlsTheme.copy(liquidGlassEnabled = false),
+            LocalPlayerControlGlassEnabled provides false,
         ) {
-            val seekInsets = WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal).union(
-                WindowInsets(left = 20.dp, right = 20.dp),
-            )
-            val hasSegments = showViewPoints && viewPoints.isNotEmpty()
-            Box(Modifier.windowInsetsPadding(seekInsets).padding(bottom = PILI_PLAYER_PROGRESS_GAP_DP.dp)
-                .height((if (hasSegments) PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP else PILI_PLAYER_PROGRESS_HEIGHT_DP).dp)) {
-                PlayerControlProgressBar(
-                    progressProvider = progressProvider,
-                    displayPositionProvider = displayPosition,
-                    isSeekScrubbing = isSeekScrubbing,
-                    layoutPolicy = progressLayout,
-                    seekAreaHeight = PILI_PLAYER_PROGRESS_HEIGHT_DP.dp,
-                    onSeek = onSeek,
-                    onSeekStart = onSeekStart,
-                    onSeekDragStart = onSeekDragStart,
-                    onSeekDragUpdate = onSeekDragUpdate,
-                    onSeekDragCancel = onSeekDragCancel,
-                    videoshotData = videoshotData,
-                    viewPoints = if (showViewPoints) viewPoints else emptyList(),
-                    sponsorMarkers = sponsorMarkers,
-                    pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
-                    currentChapterProvider = { null },
-                    onChapterClick = onChapterClick,
-                    // 进度条槽位固定为 14dp；预览按完整高度向上展开，不能被槽位压缩到按钮区。
-                    // 横竖屏与玻璃开关共用该槽位，控件行的位置不随拖动改变。
-                    modifier = Modifier
-                        .align(androidx.compose.ui.Alignment.BottomCenter)
-                        .testTag("player_progress")
-                        .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = isSeekScrubbing),
-                )
-                PlayerControlViewPointSegments(
-                    progressProvider = progressProvider,
-                    viewPoints = if (showViewPoints) viewPoints else emptyList(),
-                    onSeek = onSeek,
-                    spacing = 0.dp,
-                    interactive = false,
-                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).height(PILI_PLAYER_PROGRESS_HEIGHT_DP.dp).testTag("player_viewpoint_segments"),
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .semantics { testTagsAsResourceId = true }
+                    .windowInsetsPadding(playerControlHorizontalInsets(true, true))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                    PlayerControlProgressBar(
+                        progressProvider = progressProvider,
+                        displayPositionProvider = displayPosition,
+                        isSeekScrubbing = isSeekScrubbing,
+                        layoutPolicy = progressLayout.copy(
+                            trackHeightDp = if (isSeekScrubbing) 5f else 2f,
+                            thumbIdleSizeDp = 0,
+                            thumbDraggingSizeDp = 12,
+                        ),
+                        seekAreaHeight = 40.dp,
+                        horizontalSeekOnly = true,
+                        onSeek = onSeek,
+                        onSeekStart = onSeekStart,
+                        onSeekDragStart = onSeekDragStart,
+                        onSeekDragUpdate = onSeekDragUpdate,
+                        onSeekDragCancel = onSeekDragCancel,
+                        videoshotData = videoshotData,
+                        viewPoints = if (showViewPoints) viewPoints else emptyList(),
+                        sponsorMarkers = sponsorMarkers,
+                        pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
+                        abLoopPointAMs = abLoopPointAMs,
+                        abLoopPointBMs = abLoopPointBMs,
+                        currentChapterProvider = { null },
+                        onChapterClick = onChapterClick,
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .testTag("player_progress")
+                            .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = isSeekScrubbing),
+                    )
+                }
+                PortraitPlaybackControls(
+                    isPlaying = isPlaying,
+                    onPlayPause = onPlayPauseClick,
+                    positionProvider = displayPosition,
+                    durationProvider = { progressProvider().duration },
+                    speed = currentSpeed,
+                    quality = currentQualityLabel,
+                    onSpeedClick = onSpeedClick,
+                    onQualityClick = onQualityClick,
+                    speedModifier = anchor(PlayerControlAnchor.SPEED, "player_speed_action"),
+                    qualityModifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action"),
+                    danmakuEnabled = danmakuEnabled,
+                    onDanmakuToggle = onDanmakuToggle,
+                    onSendDanmakuClick = onSendDanmakuClick,
+                    subtitleControlState = subtitleControlState,
+                    onSubtitleClick = { localMenu = PlayerControlAnchor.SUBTITLE },
+                    subtitleModifier = anchor(PlayerControlAnchor.SUBTITLE, "player_subtitle_action"),
+                    onExitFullscreen = onToggleFullscreen,
+                    modifier = Modifier.fillMaxWidth().testTag("player_control_row"),
                 )
             }
-            PiliPlayerBar(
-                groupGlassControls = false,
-                distributeActions = !isFullscreen,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP.dp)
-                    .testTag("player_control_row"),
-                left = {
-                    PlayerControlGlassDock(enabled = glass, shape = androidx.compose.foundation.shape.RoundedCornerShape(50)) {
-                        ProgressTimeText(
-                            positionProvider = displayPosition,
-                            durationProvider = { progressProvider().duration },
-                            modifier = Modifier.padding(horizontal = 8.dp).testTag("player_time_viewport"),
-                        )
-                    }
-                    if (hasEpisodeEntry) {
-                        PlayerControlIconAction(
-                            icon = Icons.Filled.SkipPrevious, description = "上一集",
-                            width = slotWidth, height = 30.dp, onClick = onPreviousEpisodeClick,
-                            modifier = Modifier.testTag("player_previous_episode"),
-                        )
-                        PlayerControlIconAction(
-                            icon = Icons.Filled.SkipNext, description = "下一集",
-                            width = slotWidth, height = 30.dp, onClick = onNextEpisodeClick,
-                            modifier = Modifier.testTag("player_next_episode"),
-                        )
-                    }
-                },
-                right = {
-                    // 竖屏内嵌控制栏优先提供画质入口，热度曲线仍按原设置绘制。
-                    if (showInlineQuality) {
-                        PlayerControlTextAction(
-                            text = currentQualityLabel.ifBlank { "画质" },
-                            description = "画质",
-                            onClick = onQualityClick,
-                            modifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action"),
-                        )
-                    } else if (pbpRidgeSamples.isNotEmpty()) {
-                        PlayerControlIconAction(
-                            icon = Icons.Filled.ShowChart, description = "高能进度条",
-                            width = slotWidth, height = 30.dp, onClick = onHeatmapToggle,
-                            selected = heatmapEnabled, dimmed = !heatmapEnabled,
-                            modifier = Modifier.testTag("player_heatmap_action"),
-                        )
-                    }
-                    if (anime4kAvailable) {
-                        PlayerControlTextAction(
-                            text = if (!anime4kEnabled) "禁用" else if (anime4kPreset == Anime4KPreset.FAST) "效率" else "画质",
-                            description = "超分辨率",
-                            modifier = anchor(PlayerControlAnchor.ENHANCEMENT, "player_enhancement_action"),
-                            onClick = { localMenu = PlayerControlAnchor.ENHANCEMENT },
-                        )
-                    }
-                    if (viewPoints.isNotEmpty()) {
-                        PlayerControlIconAction(
-                            icon = Icons.AutoMirrored.Filled.ViewList, description = "分段信息",
-                            width = slotWidth, height = 30.dp, onClick = onChapterClick,
-                            onLongClick = onViewPointsToggle,
-                            dimmed = !showViewPoints, selected = showViewPoints,
-                            modifier = anchor(PlayerControlAnchor.CHAPTERS, "player_chapter_action"),
-                        )
-                    }
-                    if (hasEpisodeEntry) {
-                        PlayerControlIconAction(
-                            icon = Icons.AutoMirrored.Filled.PlaylistPlay, description = "选集",
-                            width = slotWidth, height = 30.dp, onClick = onEpisodeClick,
-                            modifier = anchor(PlayerControlAnchor.EPISODES, "player_episode_action"),
-                        )
-                    }
-                    if (showExtendedOptions) {
-                        PlayerControlTextAction(
-                            text = currentRatio.displayName, description = "画面比例", onClick = onRatioClick,
-                            modifier = anchor(PlayerControlAnchor.RATIO, "player_ratio_action"),
-                        )
-                    }
-                    if (!aiAudioInfo?.items.isNullOrEmpty()) {
-                        PlayerControlIconAction(
-                            icon = Icons.Filled.Translate, description = "翻译",
-                            width = slotWidth, height = 30.dp, iconSize = 18.dp,
-                            onClick = { localMenu = PlayerControlAnchor.TRANSLATION },
-                            modifier = anchor(PlayerControlAnchor.TRANSLATION, "player_translation_action"),
-                        )
-                    }
-                    if (subtitleControlState.trackAvailable) {
-                        PlayerControlIconAction(
-                            icon = if (subtitleControlState.enabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaptionOff,
-                            description = "字幕", width = slotWidth, height = 30.dp,
-                            selected = subtitleControlState.enabled,
-                            selectedTint = com.android.purebilibili.core.ui.AppContentColors.accent(),
-                            onClick = { localMenu = PlayerControlAnchor.SUBTITLE },
-                            modifier = anchor(PlayerControlAnchor.SUBTITLE, "player_subtitle_action"),
-                        )
-                    }
-                    PlayerControlTextAction(
-                        text = "${currentSpeed}X", description = "倍速", onClick = onSpeedClick,
-                        modifier = anchor(PlayerControlAnchor.SPEED, "player_speed_action"),
+        }
+    } else {
+        // Reference player chrome uses fixed 13sp labels; menus still respect system font scaling.
+        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
+            Column(
+                modifier = modifier.fillMaxWidth()
+                    .semantics { testTagsAsResourceId = true }
+                    .windowInsetsPadding(playerControlHorizontalInsets(isFullscreen, !viewportIsLandscape))
+                    .padding(vertical = PILI_PLAYER_BOTTOM_VERTICAL_PADDING_DP.dp),
+            ) {
+                val seekInsets = WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal).union(
+                    WindowInsets(left = 20.dp, right = 20.dp),
+                )
+                val hasSegments = showViewPoints && viewPoints.isNotEmpty()
+                Box(Modifier.windowInsetsPadding(seekInsets).padding(bottom = (if (compactInline) 2 else PILI_PLAYER_PROGRESS_GAP_DP).dp)
+                    .height((if (hasSegments) PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP else PILI_PLAYER_PROGRESS_HEIGHT_DP).dp)) {
+                    PlayerControlProgressBar(
+                        progressProvider = progressProvider,
+                        displayPositionProvider = displayPosition,
+                        isSeekScrubbing = isSeekScrubbing,
+                        layoutPolicy = progressLayout,
+                        seekAreaHeight = PILI_PLAYER_PROGRESS_HEIGHT_DP.dp,
+                        onSeek = onSeek,
+                        onSeekStart = onSeekStart,
+                        onSeekDragStart = onSeekDragStart,
+                        onSeekDragUpdate = onSeekDragUpdate,
+                        onSeekDragCancel = onSeekDragCancel,
+                        videoshotData = videoshotData,
+                        viewPoints = if (showViewPoints) viewPoints else emptyList(),
+                        sponsorMarkers = sponsorMarkers,
+                        pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
+                        abLoopPointAMs = abLoopPointAMs,
+                        abLoopPointBMs = abLoopPointBMs,
+                        currentChapterProvider = { null },
+                        onChapterClick = onChapterClick,
+                        // 进度条槽位固定为 14dp；预览按完整高度向上展开，不能被槽位压缩到按钮区。
+                        // 横竖屏与玻璃开关共用该槽位，控件行的位置不随拖动改变。
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .testTag("player_progress")
+                            .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = isSeekScrubbing),
                     )
-                    // 竖屏详情入口共用同一动作，玻璃与原生只由按钮材质决定外观。
-                    if (!isFullscreen && LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) {
-                        onPortraitFullscreen?.let { enterPortrait ->
-                            PlayerControlTextAction(
-                                text = "竖屏", description = "竖屏播放", onClick = enterPortrait,
-                                modifier = Modifier.testTag("player_portrait_fullscreen"),
+                    PlayerControlViewPointSegments(
+                        progressProvider = progressProvider,
+                        positionProvider = displayPosition,
+                        viewPoints = if (showViewPoints) viewPoints else emptyList(),
+                        onSeek = onSeek,
+                        spacing = 0.dp,
+                        interactive = false,
+                        modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).height(PILI_PLAYER_PROGRESS_HEIGHT_DP.dp).testTag("player_viewpoint_segments"),
+                    )
+                }
+                PiliPlayerBar(
+                    groupGlassControls = false,
+                    // 竖屏按时间与工具分组收口，两种材质均不将空隙摊到每个按钮之间。
+                    distributeActions = !isFullscreen && !compactInline,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP.dp)
+                        .testTag("player_control_row"),
+                    left = {
+                        if (showPlayPauseButton) {
+                            PlayerControlIconAction(
+                                icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                description = if (isPlaying) "暂停播放" else "开始播放",
+                                width = slotWidth,
+                                height = 30.dp,
+                                onClick = onPlayPauseClick,
+                                modifier = Modifier.testTag("player_play_pause"),
                             )
                         }
-                    }
-                    if (!showInlineQuality && showExtendedOptions && currentQualityLabel.isNotEmpty()) {
-                        PlayerControlTextAction(
-                            text = currentQualityLabel, description = "画质", onClick = onQualityClick,
-                            modifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action"),
-                        )
-                    }
-                    PlayerControlIconAction(
-                        icon = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                        description = if (isFullscreen) "退出全屏" else "全屏",
-                        width = slotWidth, height = 30.dp, iconSize = 24.dp,
-                        onClick = onToggleFullscreen, modifier = Modifier.testTag("player_fullscreen_toggle"),
-                    )
-                },
-            )
+                        PlayerControlGlassDock(enabled = glass, shape = androidx.compose.foundation.shape.RoundedCornerShape(50)) {
+                            ProgressTimeText(
+                                positionProvider = displayPosition,
+                                durationProvider = { progressProvider().duration },
+                                modifier = Modifier
+                                    .heightIn(min = controlContentHeight)
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("player_time_viewport"),
+                            )
+                        }
+                        if (!simplifiedPortrait && hasEpisodeEntry) {
+                            PlayerControlIconAction(
+                                icon = Icons.Filled.SkipPrevious, description = "上一集",
+                                width = slotWidth, height = 30.dp, onClick = onPreviousEpisodeClick,
+                                modifier = Modifier.testTag("player_previous_episode"),
+                            )
+                            PlayerControlIconAction(
+                                icon = Icons.Filled.SkipNext, description = "下一集",
+                                width = slotWidth, height = 30.dp, onClick = onNextEpisodeClick,
+                                modifier = Modifier.testTag("player_next_episode"),
+                            )
+                        }
+                    },
+                    right = {
+                        // 竖屏内嵌控制栏优先提供画质入口，热度曲线仍按原设置绘制。
+                        if (showInlineQuality) {
+                            PlayerControlTextAction(
+                                height = controlContentHeight,
+                                text = currentQualityLabel.ifBlank { "画质" },
+                                description = "画质",
+                                onClick = onQualityClick,
+                                modifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action"),
+                            )
+                        } else if (!simplifiedPortrait && pbpRidgeSamples.isNotEmpty()) {
+                            PlayerControlIconAction(
+                                icon = Icons.Filled.ShowChart, description = "高能进度条",
+                                width = slotWidth, height = 30.dp, onClick = onHeatmapToggle,
+                                selected = heatmapEnabled, dimmed = !heatmapEnabled,
+                                modifier = Modifier.testTag("player_heatmap_action"),
+                            )
+                        }
+                        if (!simplifiedPortrait && anime4kAvailable) {
+                            PlayerControlTextAction(
+                                height = controlContentHeight,
+                                text = if (!anime4kEnabled) "禁用" else if (anime4kPreset == Anime4KPreset.FAST) "效率" else "画质",
+                                description = "超分辨率",
+                                modifier = anchor(PlayerControlAnchor.ENHANCEMENT, "player_enhancement_action"),
+                                onClick = { localMenu = PlayerControlAnchor.ENHANCEMENT },
+                            )
+                        }
+                        if (!simplifiedPortrait && viewPoints.isNotEmpty()) {
+                            PlayerControlIconAction(
+                                icon = Icons.AutoMirrored.Filled.ViewList, description = "分段信息",
+                                width = slotWidth, height = 30.dp, onClick = onChapterClick,
+                                onLongClick = onViewPointsToggle,
+                                dimmed = !showViewPoints, selected = showViewPoints,
+                                modifier = anchor(PlayerControlAnchor.CHAPTERS, "player_chapter_action"),
+                            )
+                        }
+                        if (!simplifiedPortrait && hasEpisodeEntry) {
+                            PlayerControlIconAction(
+                                icon = Icons.AutoMirrored.Filled.PlaylistPlay, description = "选集",
+                                width = slotWidth, height = 30.dp, onClick = onEpisodeClick,
+                                modifier = anchor(PlayerControlAnchor.EPISODES, "player_episode_action"),
+                            )
+                        }
+                        if (!simplifiedPortrait && showExtendedOptions) {
+                            PlayerControlTextAction(
+                                height = controlContentHeight,
+                                text = currentRatio.displayName, description = "画面比例", onClick = onRatioClick,
+                                modifier = anchor(PlayerControlAnchor.RATIO, "player_ratio_action"),
+                            )
+                        }
+                        if (!simplifiedPortrait && !aiAudioInfo?.items.isNullOrEmpty()) {
+                            PlayerControlIconAction(
+                                icon = Icons.Filled.Translate, description = "翻译",
+                                width = slotWidth, height = 30.dp, iconSize = 18.dp,
+                                onClick = { localMenu = PlayerControlAnchor.TRANSLATION },
+                                modifier = anchor(PlayerControlAnchor.TRANSLATION, "player_translation_action"),
+                            )
+                        }
+                        if ((!simplifiedPortrait || !isFullscreen) && subtitleControlState.trackAvailable) {
+                            PlayerControlIconAction(
+                                icon = if (subtitleControlState.enabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaptionOff,
+                                description = "字幕", width = slotWidth, height = 30.dp,
+                                selected = subtitleControlState.enabled,
+                                selectedTint = com.android.purebilibili.core.ui.AppContentColors.accent(),
+                                onClick = { localMenu = PlayerControlAnchor.SUBTITLE },
+                                modifier = anchor(PlayerControlAnchor.SUBTITLE, "player_subtitle_action"),
+                            )
+                        }
+                        if (!isFullscreen || showFullscreenSpeedAction) {
+                            PlayerControlTextAction(
+                                height = controlContentHeight,
+                                text = "${currentSpeed}X", description = "倍速", onClick = onSpeedClick,
+                                modifier = anchor(PlayerControlAnchor.SPEED, "player_speed_action"),
+                            )
+                        }
+                        // 竖屏详情入口共用同一动作，玻璃与原生只由按钮材质决定外观。
+                        if (!isFullscreen && LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                            onPortraitFullscreen?.let { enterPortrait ->
+                                PlayerControlTextAction(
+                                    height = controlContentHeight,
+                                    text = "竖屏", description = "竖屏播放", onClick = enterPortrait,
+                                    modifier = Modifier.testTag("player_portrait_fullscreen"),
+                                )
+                            }
+                        }
+                        if (!showInlineQuality && showFullscreenQualityAction &&
+                            (simplifiedPortrait || showExtendedOptions) && currentQualityLabel.isNotEmpty()
+                        ) {
+                            PlayerControlTextAction(
+                                height = controlContentHeight,
+                                text = currentQualityLabel, description = "画质", onClick = onQualityClick,
+                                modifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action"),
+                            )
+                        }
+                        val theaterController = LocalTabletTheaterModeController.current
+                        if (!isFullscreen && theaterController != null) {
+                            PlayerControlIconAction(
+                                icon = if (theaterController.isActive) Icons.Outlined.ViewSidebar else Icons.Outlined.AspectRatio,
+                                description = if (theaterController.isActive) "退出影院模式" else "影院模式",
+                                width = slotWidth, height = 30.dp, iconSize = 22.dp,
+                                onClick = theaterController.toggle,
+                                modifier = Modifier.testTag("player_theater_toggle"),
+                            )
+                        }
+                        if (!isFullscreen || viewportIsLandscape) {
+                            PlayerControlIconAction(
+                                icon = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                                description = if (isFullscreen) "退出全屏" else "全屏",
+                                width = slotWidth, height = 30.dp, iconSize = 24.dp,
+                                onClick = onToggleFullscreen, modifier = Modifier.testTag("player_fullscreen_toggle"),
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
     localMenu?.let { menu ->
+        // 竖屏内嵌字幕仍有实际 CC 按钮，定位与玻璃过渡均使用该按钮。
+        // 只有竖屏全屏从更多菜单打开、没有对应按钮时才保持居中。
+        val useControlAnchor = !simplifiedPortrait || bounds[menu] != null
         PlayerSelectionPopup(
             title = when (menu) {
                 PlayerControlAnchor.SUBTITLE -> "字幕"
@@ -427,32 +567,40 @@ fun BottomControlBar(
                 else -> "超分辨率"
             },
             showTitle = false,
-            placement = PlayerListPopupPlacement.ANCHOR_END,
+            placement = if (useControlAnchor) PlayerListPopupPlacement.ANCHOR_END else PlayerListPopupPlacement.CENTER,
             anchorBounds = bounds[menu],
-            source = menuSources[menu],
+            source = if (useControlAnchor) menuSources[menu] else null,
             onDismissRequest = { localMenu = null },
         ) {
             when (menu) {
                 PlayerControlAnchor.SUBTITLE -> {
                     val tracks = resolveSubtitlePanelTrackOptions(subtitleControlState.trackOptions)
-                    PlayerSelectionItem(
-                        index = 0, optionCount = tracks.size + 1,
-                        text = "关闭字幕", selected = !subtitleControlState.enabled,
-                        onClick = {
-                            localMenu = null
-                            subtitleControlCallbacks.onDisplayModeChange(SubtitleDisplayMode.OFF)
-                        },
-                    )
-                    tracks.forEachIndexed { index, track ->
+                    if (!subtitleControlState.trackAvailable) {
                         PlayerSelectionItem(
-                            index = index + 1, optionCount = tracks.size + 1,
-                            text = track.label, selected = subtitleControlState.enabled && track.selected,
+                            index = 0, optionCount = 1,
+                            text = "暂无可选字幕", selected = false, enabled = false,
+                            onClick = {},
+                        )
+                    } else {
+                        PlayerSelectionItem(
+                            index = 0, optionCount = tracks.size + 1,
+                            text = "关闭字幕", selected = !subtitleControlState.enabled,
                             onClick = {
                                 localMenu = null
-                                subtitleControlCallbacks.onTrackSelected(track.trackKey)
-                                subtitleControlCallbacks.onDisplayModeChange(SubtitleDisplayMode.PRIMARY_ONLY)
+                                subtitleControlCallbacks.onDisplayModeChange(SubtitleDisplayMode.OFF)
                             },
                         )
+                        tracks.forEachIndexed { index, track ->
+                            PlayerSelectionItem(
+                                index = index + 1, optionCount = tracks.size + 1,
+                                text = track.label, selected = subtitleControlState.enabled && track.selected,
+                                onClick = {
+                                    localMenu = null
+                                    subtitleControlCallbacks.onTrackSelected(track.trackKey)
+                                    subtitleControlCallbacks.onDisplayModeChange(SubtitleDisplayMode.PRIMARY_ONLY)
+                                },
+                            )
+                        }
                     }
                 }
                 PlayerControlAnchor.TRANSLATION -> {

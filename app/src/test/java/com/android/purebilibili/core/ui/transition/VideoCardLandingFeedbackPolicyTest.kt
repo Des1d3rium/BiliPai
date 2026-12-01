@@ -1,11 +1,9 @@
 package com.android.purebilibili.core.ui.transition
 
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.TargetBasedAnimation
 import androidx.compose.animation.core.VectorConverter
 import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -56,17 +54,16 @@ class VideoCardLandingFeedbackPolicyTest {
     fun compressionImpulseKeepsItsOriginalBudgetAndDecay() {
         for (layout in VideoCardSourceLayout.entries) {
             val motion = resolveVideoCardLandingMotion(layout)
-            val omega = sqrt(motion.stiffness)
-            val decay = motion.dampingRatio * omega
-            val dampedOmega = omega * sqrt(1f - motion.dampingRatio * motion.dampingRatio)
+            val compressionSpring = FloatSpringSpec(
+                dampingRatio = motion.dampingRatio, stiffness = motion.stiffness,
+            )
             for (width in listOf(100f, 180f, 400f, 800f)) {
                 val height = if (layout == stacked) width * 4f / 3f else width / 3f
                 val budget = resolveVideoCardLandingEdgeCompressionDp(width, height, 1f, layout)
                 val velocity = resolveVideoCardLandingImpulseVelocity(budget, layout)
                 var peak = 0f
                 for (ms in 0..500) {
-                    val time = ms / 1000f
-                    val edge = velocity * exp(-decay * time) * sin(dampedOmega * time) / dampedOmega
+                    val edge = compressionSpring.getValueFromNanos(ms * 1_000_000L, 0f, 0f, velocity)
                     peak = maxOf(peak, edge)
                     val scale = resolveVideoCardLandingScale(width, height, 1f, edge.coerceAtLeast(0f), layout)
                     assertTrue(scale in 0.988f..1f)
@@ -92,15 +89,14 @@ class VideoCardLandingFeedbackPolicyTest {
                 targetValue = 0f,
             )
             val velocity = resolveVideoCardLandingImpulseVelocity(compression, layout)
-            val omega = sqrt(motion.stiffness)
-            val decay = motion.dampingRatio * omega
-            val dampedOmega = omega * sqrt(1f - motion.dampingRatio * motion.dampingRatio)
+            val compressionSpring = FloatSpringSpec(
+                dampingRatio = motion.dampingRatio, stiffness = motion.stiffness,
+            )
             var outwardIntervals = 0
             var wasOutward = false
             var peakOutwardDp = 0f
             for (ms in 0..500) {
-                val time = ms / 1000f
-                val spring = velocity * exp(-decay * time) * sin(dampedOmega * time) / dampedOmega
+                val spring = compressionSpring.getValueFromNanos(ms * 1_000_000L, 0f, 0f, velocity)
                 val releaseValue = releaseAnimation.getValueFromNanos(ms * 1_000_000L)
                 val travel = spring.coerceAtLeast(0f) - releaseValue
                 val scale = resolveVideoCardLandingScale(width, height, 1f, travel, layout)
@@ -127,5 +123,57 @@ class VideoCardLandingFeedbackPolicyTest {
         val releaseCap = resolveVideoCardLandingReleaseDp(200f, 100f, 1f, stacked)
         assertEquals(1f + 2f * releaseCap / 200f, resolveVideoCardLandingScale(200f, 100f, 1f, -100f, stacked))
         assertEquals(1f, resolveVideoCardLandingScale(200f, 100f, 1f, Float.NaN, stacked))
+    }
+
+    @Test
+    fun systemInterfaceLandingResolvesTheSamePerLayoutTravelAsTheEngine() {
+        for (layout in VideoCardSourceLayout.entries) {
+            for (longestEdgeDp in listOf(120f, 180f, 360f, 800f)) {
+                assertEquals(
+                    resolveVideoCardLandingEdgeCompressionDp(longestEdgeDp, longestEdgeDp, 1f, layout),
+                    resolveVideoCardLandingEdgeTravelDp(longestEdgeDp, layout),
+                    0.0001f,
+                )
+            }
+        }
+        // 双列瓦片在 360dp 最长边下取 1.1dp 布局预算，而不是旧系统接口的固定 3dp。
+        assertEquals(1.1f, resolveVideoCardLandingEdgeTravelDp(360f, stacked), 0.0001f)
+    }
+
+    @Test
+    fun impulseScaleFollowsReleaseVelocityInsideFixedBounds() {
+        assertEquals(1f, resolveVideoCardLandingImpulseScale(0f), 0.0001f)
+        assertEquals(1.1f, resolveVideoCardLandingImpulseScale(1f), 0.0001f)
+        assertEquals(1.4f, resolveVideoCardLandingImpulseScale(6f), 0.0001f)
+        assertEquals(0.85f, resolveVideoCardLandingImpulseScale(-4f), 0.0001f)
+        assertEquals(1f, resolveVideoCardLandingImpulseScale(Float.NaN), 0.0001f)
+        var previous = -1f
+        for (velocity in listOf(0f, 0.5f, 1f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f)) {
+            val scale = resolveVideoCardLandingImpulseScale(velocity)
+            assertTrue(scale >= previous)
+            previous = scale
+        }
+    }
+
+    @Test
+    fun scaledImpulseProportionallyScalesTheCompressionPeak() {
+        val motion = resolveVideoCardLandingMotion(stacked)
+        val spring = FloatSpringSpec(
+            dampingRatio = motion.dampingRatio,
+            stiffness = motion.stiffness,
+        )
+        val budget = resolveVideoCardLandingEdgeCompressionDp(360f, 480f, 1f, stacked)
+        val baseVelocity = resolveVideoCardLandingImpulseVelocity(budget, stacked)
+        var peak = 0f
+        for (ms in 0..500) {
+            peak = maxOf(peak, spring.getValueFromNanos(ms * 1_000_000L, 0f, 0f, baseVelocity))
+        }
+        assertEquals(budget, peak, 0.001f)
+        val fastVelocity = baseVelocity * resolveVideoCardLandingImpulseScale(3f)
+        var fastPeak = 0f
+        for (ms in 0..500) {
+            fastPeak = maxOf(fastPeak, spring.getValueFromNanos(ms * 1_000_000L, 0f, 0f, fastVelocity))
+        }
+        assertEquals(budget * resolveVideoCardLandingImpulseScale(3f), fastPeak, 0.001f)
     }
 }

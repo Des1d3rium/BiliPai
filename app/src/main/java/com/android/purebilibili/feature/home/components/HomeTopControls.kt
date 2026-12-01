@@ -13,12 +13,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppPressShiftContent
@@ -37,9 +35,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -56,18 +51,26 @@ internal fun HomeTopAvatarContent(
 ) {
     val displayFace = user.face
     if (user.isLogin && displayFace.isNotEmpty()) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(FormatUtils.fixImageUrl(displayFace))
-                .size(128, 128)
-                .crossfade(true)
-                .build(),
-            contentDescription = "用户头像",
-            contentScale = ContentScale.Crop,
+        val imageFallbackColor = fallbackBackgroundColor.takeIf { it.alpha > 0.01f }
+            ?: MaterialTheme.colorScheme.surfaceVariant
+        androidx.compose.foundation.layout.Box(
             modifier = modifier
                 .fillMaxSize()
                 .clip(shape)
-        )
+                .background(imageFallbackColor),
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(FormatUtils.fixImageUrl(displayFace))
+                    .size(128, 128)
+                    // 共享元素回收时首帧必须直接绘制缓存头像，淡入会露出黑色底。
+                    .crossfade(false)
+                    .build(),
+                contentDescription = "用户头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     } else {
         androidx.compose.foundation.layout.Box(
             modifier = modifier
@@ -90,8 +93,6 @@ internal fun HomeTopAvatarContent(
 internal fun HomeTopSearchPillContent(
     searchIcon: ImageVector,
     contentColor: Color,
-    textFontSize: TextUnit,
-    iconTextGap: Dp,
     modifier: Modifier = Modifier,
     pressed: Boolean = false,
     searchIconOpticalScale: Float = 1f,
@@ -102,7 +103,7 @@ internal fun HomeTopSearchPillContent(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
             AppIcon(
@@ -115,16 +116,6 @@ internal fun HomeTopSearchPillContent(
                         scaleX = searchIconOpticalScale
                         scaleY = searchIconOpticalScale
                     }
-            )
-            Spacer(modifier = Modifier.width(iconTextGap))
-            AppText(
-                text = "搜索视频、UP主...",
-                style = MaterialTheme.typography.bodyMedium,
-                fontSize = textFontSize,
-                fontWeight = FontWeight.Normal,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

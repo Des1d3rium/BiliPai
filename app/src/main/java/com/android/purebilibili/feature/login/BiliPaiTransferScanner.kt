@@ -57,6 +57,15 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun resolvePreferredScannerCameraSelector(
+    hasBackCamera: Boolean,
+    hasFrontCamera: Boolean,
+): CameraSelector? = when {
+    hasBackCamera -> CameraSelector.DEFAULT_BACK_CAMERA
+    hasFrontCamera -> CameraSelector.DEFAULT_FRONT_CAMERA
+    else -> null
+}
+
 /** CameraX scanner shared by Bilibili login authorization and BiliPai session transfer. */
 @Composable
 fun BiliPaiTransferScanner(
@@ -105,7 +114,10 @@ fun BiliPaiTransferScanner(
             }
             when {
                 text == null -> currentOnError("未能识别图片中的二维码，请选择清晰、完整的二维码截图")
-                acceptAnyQr || text.startsWith("bilipai://transfer/") || parseBilibiliLoginQr(text) != null ->
+                acceptAnyQr ||
+                    text.startsWith("bilipai://transfer/") ||
+                    text.startsWith("bilipai://ext/") ||
+                    parseBilibiliLoginQr(text) != null ->
                     currentOnCode(text)
                 else -> currentOnError("已识别二维码，但它不是受支持的 B 站登录或哔哩派转移二维码")
             }
@@ -180,7 +192,11 @@ fun BiliPaiTransferScanner(
             if (!active.get()) return@Runnable
             try {
                 val provider = providerFuture.get()
-                if (!provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                val cameraSelector = resolvePreferredScannerCameraSelector(
+                    hasBackCamera = provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA),
+                    hasFrontCamera = provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA),
+                )
+                if (cameraSelector == null) {
                     reportError()
                     return@Runnable
                 }
@@ -243,7 +259,7 @@ fun BiliPaiTransferScanner(
                     }
                 }
                 val camera = provider.bindToLifecycle(
-                    lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis,
+                    lifecycleOwner, cameraSelector, preview, analysis,
                 )
                 boundProvider = provider
                 boundPreview = preview

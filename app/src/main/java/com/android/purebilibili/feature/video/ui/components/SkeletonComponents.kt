@@ -33,8 +33,10 @@ import com.android.purebilibili.core.ui.ContainerLevel
  *  骨架屏组件 - iOS 风格加载占位
  */
 
+internal val LocalVideoDetailLoadingTitle = staticCompositionLocalOf { "" }
+
 private val LocalVideoSkeletonPulse = staticCompositionLocalOf<androidx.compose.runtime.State<Float>?> { null }
-private val LocalVideoSkeletonAnimationAllowed = staticCompositionLocalOf { true }
+internal val LocalVideoSkeletonAnimationAllowed = staticCompositionLocalOf { true }
 
 // 基础 Shimmer 容器
 @Composable
@@ -44,16 +46,22 @@ fun ShimmerContainer(
     content: @Composable () -> Unit
 ) {
     val animationAllowed = animated && LocalVideoSkeletonAnimationAllowed.current
-    val pulse = if (animationAllowed) {
-        LocalVideoSkeletonPulse.current ?: rememberVideoSkeletonPulse()
-    } else {
-        androidx.compose.runtime.rememberUpdatedState(Float.NaN)
+    val inheritedPulse = LocalVideoSkeletonPulse.current
+    val animationGate = if (animationAllowed && inheritedPulse == null) {
+        com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(respectComponentMotion = false)
+    } else null
+    val pulse = when {
+        !animationAllowed -> androidx.compose.runtime.rememberUpdatedState(Float.NaN)
+        inheritedPulse != null -> inheritedPulse
+        else -> com.android.purebilibili.core.ui.skeleton.rememberSkeletonSweepState(
+            animated = animationGate?.active == true,
+        )
     }
     CompositionLocalProvider(
         LocalVideoSkeletonPulse provides pulse,
         LocalVideoSkeletonAnimationAllowed provides animationAllowed,
     ) {
-        Box(modifier = modifier) {
+        Box(modifier = modifier.then(animationGate?.modifier ?: Modifier)) {
             content()
         }
     }
@@ -82,7 +90,9 @@ fun SkeletonCircle(size: Dp = 48.dp) {
  *  视频详情页内容骨架屏（不包含播放器区域）
  */
 @Composable
-fun VideoDetailSkeleton(animated: Boolean = true) {
+fun VideoDetailSkeleton(
+    animated: Boolean = true,
+) {
     ShimmerContainer(
         modifier = Modifier.fillMaxSize(),
         animated = animated,
@@ -216,11 +226,23 @@ private fun VideoDetailTitleInfoSkeleton() {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top
         ) {
-            SkeletonBox(
-                modifier = Modifier.weight(1f),
-                height = 18.dp,
-                cornerRadius = 9.dp
-            )
+            val loadingTitle = LocalVideoDetailLoadingTitle.current
+            if (loadingTitle.isNotBlank()) {
+                com.android.purebilibili.core.ui.components.AppText(
+                    text = loadingTitle,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = AppContentColors.primaryText(),
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            } else {
+                SkeletonBox(
+                    modifier = Modifier.weight(1f),
+                    height = 18.dp,
+                    cornerRadius = 9.dp
+                )
+            }
             Spacer(Modifier.width(8.dp))
             SkeletonBox(
                 modifier = Modifier.size(20.dp),
@@ -282,32 +304,44 @@ internal fun RelatedVideoGridRowSkeleton(
     modifier: Modifier = Modifier,
     cardPresentation: RelatedVideoCardLayout? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
-    val pulse = rememberRelatedSkeletonSweepState(
-        animationGate.active && LocalVideoSkeletonAnimationAllowed.current,
-    )
+    val animationGate = if (LocalVideoSkeletonAnimationAllowed.current) {
+        com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
+    } else null
+    val inheritedPulse = LocalVideoSkeletonPulse.current
+    val pulse = when {
+        animationGate?.active != true -> androidx.compose.runtime.rememberUpdatedState(Float.NaN)
+        inheritedPulse != null -> inheritedPulse
+        else -> rememberRelatedSkeletonSweepState()
+    }
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .then(animationGate?.modifier ?: Modifier)
+        .clearAndSetSemantics { }
+        .padding(horizontal = cardLayout.outerPaddingDp.dp, vertical = 2.dp)
+    val row: @Composable (RelatedVideoCardLayout) -> Unit = { presentation ->
+        RelatedVideoItemSkeleton(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+            coverAspectRatio = cardLayout.coverAspectRatio,
+            stacked = presentation == RelatedVideoCardLayout.STACKED,
+        )
+    }
     CompositionLocalProvider(LocalVideoSkeletonPulse provides pulse) {
-        BoxWithConstraints(
-            modifier = modifier
-                .fillMaxWidth()
-                .then(animationGate.modifier)
-                .clearAndSetSemantics { }
-                .padding(horizontal = cardLayout.outerPaddingDp.dp, vertical = 2.dp),
-        ) {
-            RelatedVideoItemSkeleton(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                coverAspectRatio = cardLayout.coverAspectRatio,
-                stacked = (cardPresentation ?: resolveRelatedVideoCardLayout(maxWidth.value.toInt())) == RelatedVideoCardLayout.STACKED,
-            )
+        // 列表已经按栏宽解析卡片样式时，直接测量行内容。
+        if (cardPresentation != null) {
+            Box(modifier = rowModifier) { row(cardPresentation) }
+        } else {
+            BoxWithConstraints(modifier = rowModifier) {
+                row(resolveRelatedVideoCardLayout(maxWidth.value.toInt()))
+            }
         }
     }
 }
 
 /** 可见行共用帧时间作为扫光相位，移出视口后停止逐帧工作。 */
 @Composable
-private fun rememberRelatedSkeletonSweepState(active: Boolean): androidx.compose.runtime.State<Float> {
+private fun rememberRelatedSkeletonSweepState(): androidx.compose.runtime.State<Float> {
     val enabled = com.android.purebilibili.core.ui.skeleton.rememberSkeletonBreathingEnabled()
-    if (!active || !enabled) return androidx.compose.runtime.rememberUpdatedState(Float.NaN)
+    if (!enabled) return androidx.compose.runtime.rememberUpdatedState(Float.NaN)
     return androidx.compose.runtime.produceState(initialValue = Float.NaN) {
         while (true) {
             androidx.compose.animation.core.withInfiniteAnimationFrameNanos { frameTime ->
@@ -400,10 +434,6 @@ private fun SkeletonBlock(
             .skeletonBackground(rememberVideoSkeletonBlockColor())
     )
 }
-
-@Composable
-private fun rememberVideoSkeletonPulse(): androidx.compose.runtime.State<Float> =
-    com.android.purebilibili.core.ui.skeleton.rememberSkeletonSweepState()
 
 @Composable
 private fun rememberVideoSkeletonBlockColor(): () -> Color {

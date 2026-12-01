@@ -20,6 +20,7 @@ import top.yukonga.miuix.kmp.icon.extended.Recording
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Stopwatch
 import top.yukonga.miuix.kmp.icon.extended.Store
+import top.yukonga.miuix.kmp.icon.extended.Tasks
 import top.yukonga.miuix.kmp.icon.extended.Theme
 import top.yukonga.miuix.kmp.icon.extended.TopDownloads
 
@@ -31,6 +32,7 @@ private enum class HomeNavigationIconRole {
     LISTEN_VIDEO,
     PROFILE,
     FAVORITE,
+    FAVORITE_SUBSCRIBED,
     LIVE,
     WATCH_LATER,
     SETTINGS,
@@ -57,6 +59,7 @@ private fun resolveHomeNavigationIconRole(tabId: String): HomeNavigationIconRole
     "LISTEN_VIDEO" -> HomeNavigationIconRole.LISTEN_VIDEO
     "PROFILE" -> HomeNavigationIconRole.PROFILE
     "FAVORITE" -> HomeNavigationIconRole.FAVORITE
+    "FAVORITE_SUBSCRIBED" -> HomeNavigationIconRole.FAVORITE_SUBSCRIBED
     "LIVE" -> HomeNavigationIconRole.LIVE
     "WATCHLATER", "WATCH_LATER" -> HomeNavigationIconRole.WATCH_LATER
     "SETTINGS" -> HomeNavigationIconRole.SETTINGS
@@ -91,7 +94,7 @@ internal fun resolveMiuixPreferredHomeNavigationIcon(
     return resolveMiuixHomeNavigationIcon(role, selected)
 }
 
-/** Top tabs and bottom navigation share the same selected glyph for the same role. */
+/** Top tabs share the same selected glyph for the same role. */
 private fun resolveMiuixNavigationFilledResource(role: HomeNavigationIconRole): Int? = when (role) {
     HomeNavigationIconRole.HOME -> R.drawable.ms_home_fill_24
     HomeNavigationIconRole.DYNAMIC -> R.drawable.bp_nav_community_filled_24
@@ -100,6 +103,7 @@ private fun resolveMiuixNavigationFilledResource(role: HomeNavigationIconRole): 
     HomeNavigationIconRole.LISTEN_VIDEO -> R.drawable.bp_nav_music_filled_24
     HomeNavigationIconRole.PROFILE -> R.drawable.ic_home_nav_profile_filled
     HomeNavigationIconRole.FAVORITE -> R.drawable.bp_nav_favorite_filled_24
+    HomeNavigationIconRole.FAVORITE_SUBSCRIBED -> R.drawable.ph_bookmarks_24
     HomeNavigationIconRole.LIVE -> R.drawable.ic_home_nav_live_filled
     HomeNavigationIconRole.WATCH_LATER -> R.drawable.ms_watch_later_fill_24
     HomeNavigationIconRole.SETTINGS -> null
@@ -113,14 +117,28 @@ private fun resolveMiuixNavigationFilledResource(role: HomeNavigationIconRole): 
     HomeNavigationIconRole.SUBSCRIPTIONS -> R.drawable.ms_rss_feed_24
 }
 
-@Composable
+/**
+ * 底栏与侧栏固定使用同一个 Miuix 字形，选中态由颜色、胶囊和标签字重表达。
+ * 顶部分区仍沿用 [resolveMiuixPreferredHomeNavigationIcon] 的共享映射。
+ */
+@Suppress("UNUSED_PARAMETER")
 internal fun resolveMiuixBottomNavigationIcon(
     item: BottomNavItem,
     selected: Boolean,
-): ImageVector = if (item == BottomNavItem.LIVE && !selected) {
-    ImageVector.vectorResource(R.drawable.ic_home_nav_live)
-} else {
-    resolveMiuixPreferredHomeNavigationIcon(item.name, selected = selected)
+): ImageVector = when (item) {
+    BottomNavItem.HOME -> MiuixIcons.Regular.Home
+    BottomNavItem.DYNAMIC -> MiuixIcons.Regular.Community
+    BottomNavItem.STORY -> MiuixIcons.Regular.Play
+    BottomNavItem.HISTORY -> MiuixIcons.Regular.Recent
+    BottomNavItem.LISTEN_VIDEO -> MiuixIcons.Regular.Music
+    BottomNavItem.PROFILE -> MiuixIcons.Regular.ContactsCircle
+    BottomNavItem.FAVORITE -> MiuixIcons.Regular.Favorites
+    BottomNavItem.FAVORITE_SUBSCRIBED -> MiuixIcons.Regular.Tasks
+    BottomNavItem.SUBSCRIPTIONS -> MiuixIcons.Regular.Notes
+    BottomNavItem.LIVE -> MiuixIcons.Regular.Recording
+    BottomNavItem.WATCHLATER -> MiuixIcons.Regular.Stopwatch
+    BottomNavItem.SETTINGS -> MiuixIcons.Regular.Settings
+    BottomNavItem.PLUGINS -> MiuixIcons.Regular.Folder
 }
 
 @Composable
@@ -140,6 +158,7 @@ private fun resolveMiuixHomeNavigationIcon(
         HomeNavigationIconRole.LISTEN_VIDEO -> MiuixIcons.Light.Music
         HomeNavigationIconRole.PROFILE -> MiuixIcons.Light.ContactsCircle
         HomeNavigationIconRole.FAVORITE -> MiuixIcons.Light.Favorites
+        HomeNavigationIconRole.FAVORITE_SUBSCRIBED -> MiuixIcons.Light.Tasks
         HomeNavigationIconRole.LIVE -> MiuixIcons.Light.Recording
         HomeNavigationIconRole.WATCH_LATER -> MiuixIcons.Light.Stopwatch
         HomeNavigationIconRole.SETTINGS -> if (selected) MiuixIcons.Demibold.Settings else MiuixIcons.Light.Settings

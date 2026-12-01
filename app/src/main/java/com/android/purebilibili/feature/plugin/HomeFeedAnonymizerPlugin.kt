@@ -7,7 +7,7 @@ import com.android.purebilibili.core.ui.AppContentColors
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.android.purebilibili.core.ui.common.AppSelectionContainer as SelectionContainer
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PersonOff
 import androidx.compose.material3.MaterialTheme
@@ -290,7 +290,7 @@ private fun HomeFeedAnonymizerInfoRowView(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
+            .appCombinedClickable(
                 onClick = {
                     row.url?.let { url ->
                         runCatching { uriHandler.openUri(url) }

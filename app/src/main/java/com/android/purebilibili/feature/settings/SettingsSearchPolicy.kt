@@ -21,6 +21,7 @@ enum class SettingsSearchTarget {
     SPACE_PRIVACY,
     LOGIN_ACTIVITY,
     MESSAGE_NOTIFICATION,
+    CUSTOM_PUSH,
     BLOCKED_LIST,
     SETTINGS_SHARE,
     WEBDAV_BACKUP,
@@ -36,6 +37,8 @@ enum class SettingsSearchTarget {
     VIEW_RELEASE_NOTES,
     REPLAY_ONBOARDING,
     TIPS,
+    KEYBOARD_SHORTCUTS,
+    GAMEPAD_CONTROL,
     OPEN_LINKS,
     DONATE,
     TELEGRAM,
@@ -74,7 +77,14 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.INTERFACE_THEME).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.INTERFACE_THEME).summary,
         section = "设置",
-        aliases = listOf("界面与主题", "外观与动画", "界面", "主题", "ui预设", "md3", "miuix", "字体", "dpi", "动态图标", "应用图标", "开屏", "开屏壁纸")
+        aliases = listOf(
+            "界面与主题", "外观与主题", "外观与动画", "外观设置", "外观", "界面", "主题",
+            "ui预设", "md3", "miuix", "字体", "dpi", "动态图标", "应用图标", "开屏", "开屏壁纸",
+            "文字粗细", "参与随机的壁纸", "图标", "皮肤", "动态取色", "自定义颜色", "主题色",
+            "动态颜色", "语言", "应用字体", "本地字体", "导入字体", "自定义字体", "ttf", "otf",
+            "界面缩放", "自定义壁纸", "相册壁纸", "material", "android", "安卓", "原生",
+            "透明底栏", "磨砂玻璃", "毛玻璃", "液态玻璃", "改图标颜色", "夜间纯黑", "护眼黑", "改字体", "风格配方",
+        ),
     ),
     SettingsSearchEntry(
         settingId = "legacy.002",
@@ -82,7 +92,7 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = "首页与推荐",
         subtitle = "首页卡片、推荐内容、动态和更新时间表",
         section = "设置",
-        aliases = listOf("番剧影视更新时间表", "列表顶栏显示", "首页与推荐", "列表页顶栏折叠", "搜索顶栏", "收藏顶栏", "历史记录顶部栏", "稍后再看顶部栏", "列表顶部栏", "仅回顶显示", "上滑时显示", "首页", "推荐", "推荐流", "首页展示", "首页壁纸", "壁纸效果", "刷新数量", "动态栏位", "动态顶栏", "追番时间表", "影视时间表", "电影时间线", "展示番剧影视时间表", "首页顶栏收起", "动态图片", "动态详情图片", "缩略图", "展开大图", "展开图片", "图文动态", "图片展示")
+        aliases = listOf("番剧影视更新时间表", "列表顶栏显示", "首页与推荐", "列表页顶栏折叠", "搜索顶栏", "收藏顶栏", "历史记录顶部栏", "稍后再看顶部栏", "列表顶部栏", "仅回顶显示", "上滑时显示", "首页", "推荐", "推荐流", "首页展示", "首页壁纸", "壁纸效果", "刷新数量", "动态栏位", "动态顶栏", "追番时间表", "影视时间表", "电影时间线", "展示番剧影视时间表", "首页顶栏收起", "动态图片", "动态详情图片", "缩略图", "展开大图", "展开图片", "图文动态", "图片展示", "专注观赏", "无数字焦虑", "隐藏播放量", "隐藏点赞数", "纯净观赏")
     ),
     SettingsSearchEntry(
         settingId = "legacy.003",
@@ -90,7 +100,7 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.NAVIGATION).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.NAVIGATION).summary,
         section = "设置",
-        aliases = listOf("导航与标签", "导航布局", "导航", "底栏", "底部栏", "顶部标签", "顶部标签页", "首页搜索框", "全局顶栏显示", "首页顶栏显示", "仅回顶显示", "仅收起标签", "全部收起", "始终显示", "首页顶栏收起", "顶栏收起", "标签排序", "平板侧边栏", "侧边导航栏", "底栏顺序", "底栏项目", "底栏搜索入口", "搜索入口", "悬浮搜索", "搜索分类", "搜索分类顺序")
+        aliases = listOf("导航与标签", "导航布局", "导航", "底栏", "底部栏", "顶部标签", "顶部标签页", "首页搜索框", "全局顶栏显示", "首页顶栏显示", "仅回顶显示", "仅收起标签", "全部收起", "始终显示", "首页顶栏收起", "顶栏收起", "标签排序", "平板侧边栏", "侧边导航栏", "底栏顺序", "底栏项目", "底栏搜索入口", "搜索入口", "悬浮搜索", "搜索分类", "搜索分类顺序", "搜索页展示", "大家都在搜", "搜索发现", "搜索框推荐词", "搜索框默认词", "个性化搜索推荐", "搜索推荐词", "搜索联想词", "搜索建议")
     ),
     SettingsSearchEntry(
         settingId = "legacy.004",
@@ -98,7 +108,12 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.PLAYBACK_QUALITY).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.PLAYBACK_QUALITY).summary,
         section = "设置",
-        aliases = listOf("播放与画质", "播放设置", "播放", "解码", "画质", "音质", "默认画质", "默认音质", "Hi-Res", "杜比", "最高画质", "自动最高画质", "省流量", "定向流量", "字幕", "倍速", "自动连播", "动态环境光", "环境光", "光晕", "ambient", "ambilight")
+        aliases = listOf(
+            "播放与画质", "播放设置", "播放", "解码", "画质", "音质", "默认画质", "默认音质",
+            "Hi-Res", "杜比", "最高画质", "自动最高画质", "省流量", "定向流量", "字幕", "倍速",
+            "自动连播", "动态环境光", "环境光", "光晕", "ambient", "ambilight",
+            "声音忽大忽小", "音量均衡", "响度均衡", "定时淡出", "渐弱淡出", "白噪音", "助眠", "黑胶", "播放配方",
+        )
     ),
     SettingsSearchEntry(
         settingId = "legacy.005",
@@ -106,7 +121,11 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = "全屏与手势",
         subtitle = "全屏方向、截图、锁定按钮、亮度、音量与进度手势",
         section = "设置",
-        aliases = listOf("全屏", "全屏方向", "自动横竖屏", "锁定按钮", "截图", "截图按钮", "应用内截图", "应用内干净截图", "手选区域", "区域截图", "三指截图", "亮度", "音量", "进度手势", "手势")
+        aliases = listOf(
+            "全屏", "全屏方向", "自动横竖屏", "锁定按钮", "截图", "截图按钮", "应用内截图",
+            "应用内干净截图", "手选区域", "区域截图", "三指截图", "亮度", "音量", "进度手势", "手势",
+            "长按锁倍速", "双指倍速", "双指调速", "台词明信片",
+        )
     ),
     SettingsSearchEntry(
         settingId = "legacy.006",
@@ -119,10 +138,19 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(
         settingId = "legacy.007",
         target = SettingsSearchTarget.INTERACTION_COMMENT,
-        title = "评论 IP 属地",
-        subtitle = "有数据时自动显示，无需开启；B站未返回时无法强制显示",
+        title = settingItemTitle("playback.comment_ip_location_enabled"),
+        subtitle = "在评论时间旁显示 IP 归属地，默认开启；部分评论没有属地数据",
         section = "设置",
         aliases = listOf("IP属地", "IP归属地", "显示IP", "评论地区", "评论定位"),
+        focusId = SettingsSearchFocusIds.PLAYBACK_INTERACTION,
+    ),
+    SettingsSearchEntry(
+        settingId = "legacy.013",
+        target = SettingsSearchTarget.INTERACTION_COMMENT,
+        title = settingItemTitle("playback.comment_sex_enabled"),
+        subtitle = "在评论和 UP 主页的 IP 归属地后显示性别；未公开性别的用户不显示",
+        section = "设置",
+        aliases = listOf("显示性别", "评论性别", "性别", "男女", "男女性别", "IP后面显示性别"),
         focusId = SettingsSearchFocusIds.PLAYBACK_INTERACTION,
     ),
     SettingsSearchEntry(
@@ -148,7 +176,7 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.PRIVACY_PERMISSION).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.PRIVACY_PERMISSION).summary,
         section = "设置",
-        aliases = listOf("隐私与权限", "我的回顾", "回顾", "阅读统计", "观看统计", "搜索框默认词", "搜索框推荐词", "默认搜索词", "一小时前搜索", "搜索提示", "个性化搜索推荐", "搜索推荐词", "推荐词", "搜索联想词", "搜索建议", "联想开关", "隐私", "无痕", "权限", "权限管理", "黑名单", "屏蔽", "拉黑")
+        aliases = listOf("隐私与权限", "阅读与观看统计", "阅读统计", "观看统计", "我的回顾", "回顾", "隐私", "无痕", "权限", "权限管理", "黑名单", "屏蔽", "拉黑", "网络代理", "代理", "代理地址", "http代理", "proxy", "遥测", "数据收集", "崩溃报告", "使用统计", "收集信息", "关闭遥测", "Firebase")
     ),
     SettingsSearchEntry(
         settingId = "legacy.011",
@@ -199,46 +227,6 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         subtitle = settingsDestinationCopy(SettingsSearchTarget.ABOUT_SUPPORT).summary,
         section = "设置",
         aliases = listOf("SHA-256", "provenance", "安装包来源验证", "版本来源", "关于与支持", "帮助与关于", "关于", "支持", "版本", "更新", "开源", "发布渠道", "小贴士", "默认打开链接", "telegram", "twitter", "捐赠", "打赏")
-    ),
-    SettingsSearchEntry(
-        settingId = "legacy.013",
-        target = SettingsSearchTarget.APPEARANCE,
-        title = settingsDestinationCopy(SettingsSearchTarget.APPEARANCE).title,
-        subtitle = "主题、字体、缩放、开屏与应用图标",
-        section = settingsDestinationCopy(SettingsSearchTarget.APPEARANCE).title,
-        // 泛入口别名：具体子项词（主题色/hex/md3颜色/字体大小/dpi/开屏壁纸等）交由
-        // 更具体的子项条目承接，避免泛条目靠堆叠别名压过具体结果。
-        aliases = listOf(
-            "文字粗细",
-            "参与随机的壁纸",
-            "首页卡片淡入",
-            "外观",
-            "主题",
-            "图标",
-            "皮肤",
-            "动态取色",
-            "自定义颜色",
-            "主题色",
-            "动态颜色",
-            "语言",
-            "字体",
-            "应用字体",
-            "本地字体",
-            "导入字体",
-            "自定义字体",
-            "ttf",
-            "otf",
-            "界面缩放",
-            "开屏",
-            "自定义壁纸",
-            "相册壁纸",
-            "应用图标",
-            "md3",
-            "material",
-            "android",
-            "安卓",
-            "原生",
-        )
     ),
     SettingsSearchEntry(
         settingId = "legacy.014",
@@ -451,6 +439,14 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         aliases = listOf("保持后台运行", "消息通知", "后台通知", "私信通知", "私信", "回复我的", "@我", "收到的赞", "系统通知", "开播提醒", "关注更新", "新消息提醒", "常驻后台", "后台消息", "通知")
     ),
     SettingsSearchEntry(
+        settingId = "custom_push.settings",
+        target = SettingsSearchTarget.CUSTOM_PUSH,
+        title = settingsDestinationCopy(SettingsSearchTarget.CUSTOM_PUSH).title,
+        subtitle = settingsDestinationCopy(SettingsSearchTarget.CUSTOM_PUSH).summary,
+        section = settingsDestinationCopy(SettingsSearchTarget.MESSAGE_NOTIFICATION).title,
+        aliases = listOf("自建推送", "远程推送", "服务器推送", "UnifiedPush", "ntfy", "Sunup", "FCM", "无状态中转", "推送加密", "AES", "推送密钥", "Endpoint", "Apple Push", "APNs", "Worker"),
+    ),
+    SettingsSearchEntry(
         settingId = "legacy.018",
         target = SettingsSearchTarget.BLOCKED_LIST,
         title = settingsDestinationCopy(SettingsSearchTarget.BLOCKED_LIST).title,
@@ -574,7 +570,7 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.VIEW_RELEASE_NOTES).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.VIEW_RELEASE_NOTES).summary,
         section = "应用信息",
-        aliases = listOf("更新日志", "changelog", "版本说明")
+        aliases = listOf("更新日志", "changelog", "版本说明", "本次更新", "更新预览", "更新要点")
     ),
     SettingsSearchEntry(
         settingId = "legacy.030",
@@ -590,7 +586,38 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = settingsDestinationCopy(SettingsSearchTarget.TIPS).title,
         subtitle = settingsDestinationCopy(SettingsSearchTarget.TIPS).summary,
         section = "帮助与工具",
-        aliases = listOf("贴士", "技巧", "帮助", "隐藏操作", "摸鱼模式", "空降助手", "自动连播", "自动横竖屏")
+        aliases = listOf("贴士", "技巧", "帮助", "隐藏操作", "摸鱼模式", "空降助手", "自动连播", "自动横竖屏", "配方引导", "玩法引导", "快速配方", "隐藏手感", "关闭配方")
+    ),
+    SettingsSearchEntry(
+        target = SettingsSearchTarget.KEYBOARD_SHORTCUTS,
+        title = settingsDestinationCopy(SettingsSearchTarget.KEYBOARD_SHORTCUTS).title,
+        subtitle = settingsDestinationCopy(SettingsSearchTarget.KEYBOARD_SHORTCUTS).summary,
+        section = "帮助与工具",
+        aliases = listOf("快捷键", "键盘", "键鼠", "鼠标右键", "外接键盘", "Ctrl", "touchpad", "keyboard")
+    ),
+    SettingsSearchEntry(
+        target = SettingsSearchTarget.GAMEPAD_CONTROL,
+        title = settingsDestinationCopy(SettingsSearchTarget.GAMEPAD_CONTROL).title,
+        subtitle = settingsDestinationCopy(SettingsSearchTarget.GAMEPAD_CONTROL).summary,
+        section = "设置",
+        aliases = listOf(
+            "手柄", "手柄控制", "手柄操控", "游戏手柄", "外接手柄",
+            "xbox", "playstation", "ps", "ps4", "ps5", "dualsense", "dualshock",
+            "switch", "nintendo", "joycon", "joy-con", "gamepad", "controller",
+            "自定义键位", "键位映射", "提示栏", "隐藏提示栏", "底部提示栏",
+            "隐藏底部键位", "隐藏底部显示键位", "虚拟光标", "摇杆", "死区", "灵敏度", "互换确认返回",
+        )
+    ),
+    SettingsSearchEntry(
+        settingId = "gamepad.hide_bottom_key_hints",
+        target = SettingsSearchTarget.GAMEPAD_CONTROL,
+        title = "隐藏底部键位显示",
+        subtitle = "开启后隐藏屏幕底部的手柄键位提示栏，使用中也可按快捷键随时切换",
+        section = settingsDestinationCopy(SettingsSearchTarget.GAMEPAD_CONTROL).title,
+        aliases = listOf(
+            "隐藏底部显示键位", "隐藏底部键位", "隐藏底部键位提示", "隐藏键位提示",
+            "隐藏提示栏", "关闭底部提示栏", "底部键位", "手柄提示栏", "HUD",
+        ),
     ),
     SettingsSearchEntry(
         settingId = "legacy.032",
@@ -662,10 +689,10 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
     ),
     SettingsSearchEntry(
         settingId = "legacy.039",
-        target = SettingsSearchTarget.APPEARANCE,
+        target = SettingsSearchTarget.ANIMATION,
         title = "液态玻璃",
-        subtitle = "首页顶栏、搜索框、底栏和评论底栏使用玻璃效果",
-        section = settingsDestinationCopy(SettingsSearchTarget.APPEARANCE).title,
+        subtitle = "液态玻璃总开关，可在液态玻璃场景中分别控制各处效果",
+        section = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).title,
         aliases = listOf(
             "安卓液态玻璃",
             "安卓原生液态玻璃",
@@ -679,24 +706,24 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
             "底部导航栏液态玻璃",
             "底栏液态玻璃",
         ),
-        focusId = SettingsSearchFocusIds.APPEARANCE_THEME
+        focusId = SettingsSearchFocusIds.ANIMATION_VISUAL_EFFECTS
     ),
     SettingsSearchEntry(
         settingId = "legacy.040",
-        target = SettingsSearchTarget.HOME_FEED,
+        target = SettingsSearchTarget.ANIMATION,
         title = "卡片背景模糊",
         subtitle = "独立控制视频卡片信息区的壁纸模糊",
-        section = settingsDestinationCopy(SettingsSearchTarget.HOME_FEED).title,
+        section = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).title,
         aliases = listOf("卡片毛玻璃", "卡片模糊", "磨砂卡片", "视频卡片毛玻璃"),
-        focusId = SettingsSearchFocusIds.HOME_OVERVIEW,
+        focusId = SettingsSearchFocusIds.ANIMATION_VISUAL_EFFECTS,
     ),
     SettingsSearchEntry(
         settingId = "legacy.041",
         target = SettingsSearchTarget.HOME_FEED,
-        title = "卡片跟随背景变色",
-        subtitle = "独立控制视频卡片跟随壁纸或封面颜色",
+        title = "视频卡片背景",
+        subtitle = "选择跟随取色或固定高斯模糊",
         section = settingsDestinationCopy(SettingsSearchTarget.HOME_FEED).title,
-        aliases = listOf("卡片动态取色", "卡片取色", "封面取色", "视频卡片动态取色"),
+        aliases = listOf("卡片跟随背景变色", "卡片动态取色", "壁纸取色", "封面取色", "固定高斯模糊"),
         focusId = SettingsSearchFocusIds.HOME_OVERVIEW,
     ),
     SettingsSearchEntry(
@@ -729,10 +756,12 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(
         settingId = "legacy.045",
         target = SettingsSearchTarget.ANIMATION,
-        title = "动画、振动与玻璃效果",
-        subtitle = "页面动画、玻璃效果与振动反馈",
-        section = "动画与触感",
+        title = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).title,
+        subtitle = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).summary,
+        section = "设置",
         aliases = listOf(
+            "动画、振动与玻璃效果",
+            "动画与振动",
             "返回时模糊背景",
             "加载占位动画",
             "动画与触感",
@@ -742,11 +771,8 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
             "进场动画",
             "首页卡片淡入",
             "返回内容跟随进度",
-            "返回时渐变为卡片",
             "视频返回跟手姿态",
-            "返回时倾斜",
             "视频返回跟手位移",
-            "返回时跟手",
             "预见式返回最大进度",
             "返回预览幅度",
             "全屏滑动返回",
@@ -763,7 +789,9 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
             "中心展开",
             "iOS 风格",
             "侧滑与视差",
+            "一镜到底动画",
             "卡片展开动画",
+            "系统动画",
             "首页动画强度",
             "动效与触感",
             "骨架呼吸动画",
@@ -836,7 +864,7 @@ private val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = "播放操作与内容显示",
         subtitle = "自动播放、双击操作、字幕、弹幕和笔记",
         section = settingsDestinationCopy(SettingsSearchTarget.PLAYBACK).title,
-        aliases = listOf("双击快进或后退", "浏览评论时收起顶栏", "自动连播 / 跳过片头片尾 / 双击操作 / 弹幕 / 字幕 / 笔记", "自动连播", "自动播放下一个", "进入视频自动播放", "进入视频不要自动播放", "不要自动播放", "自动跳过片头片尾", "跳过片头", "跳过片尾", "跳过op", "跳过ed", "双击点赞", "双击跳转", "取消双击跳转", "关闭双击跳转", "双击快进", "双击后退", "快进秒数", "后退秒数", "关注点赞弹幕", "关注弹幕", "点赞弹幕", "三连弹幕", "弹幕屏蔽", "弹幕同步", "弹幕云同步", "同步弹幕设置", "弹幕设置同步", "网页版弹幕", "字幕", "自动启用字幕", "ai总结", "视频简介", "默认展开视频简介", "简介默认展开", "视频标签", "视频标签大小", "标签大小", "标签紧凑", "标签更小", "tag", "视频笔记", "显示视频笔记", "默认折叠视频笔记", "笔记折叠", "播放器缩小策略", "竖屏视频缩小", "竖屏评论区缩小", "评论上滑缩小播放器", "详情页控件随滚动隐藏", "详情页标签栏隐藏", "评论排序隐藏", "下滑隐藏详情控件", "回顶显示详情控件", "横屏视频缩小", "上滑隐藏播放器", "暂停时缩小", "暂停评论缩小", "缩小后自动暂停", "自动暂停", "相关推荐暂停", "点击视频直接播放"),
+        aliases = listOf("双击快进或后退", "浏览评论时收起顶栏", "自动连播 / 跳过片头片尾 / 双击操作 / 弹幕 / 字幕 / 笔记", "自动连播", "自动播放下一个", "进入视频自动播放", "进入视频不要自动播放", "不要自动播放", "自动跳过片头片尾", "跳过片头", "跳过片尾", "跳过op", "跳过ed", "双击点赞", "双击跳转", "取消双击跳转", "关闭双击跳转", "双击快进", "双击后退", "快进秒数", "后退秒数", "关注点赞弹幕", "关注弹幕", "点赞弹幕", "三连弹幕", "弹幕屏蔽", "字幕", "自动启用字幕", "ai总结", "视频简介", "默认展开视频简介", "简介默认展开", "视频标签", "视频标签大小", "标签大小", "标签紧凑", "标签更小", "tag", "视频笔记", "显示视频笔记", "默认折叠视频笔记", "笔记折叠", "播放器缩小策略", "竖屏视频缩小", "竖屏评论区缩小", "评论上滑缩小播放器", "详情页控件随滚动隐藏", "详情页标签栏隐藏", "评论排序隐藏", "下滑隐藏详情控件", "回顶显示详情控件", "横屏视频缩小", "上滑隐藏播放器", "暂停时缩小", "暂停评论缩小", "缩小后自动暂停", "自动暂停", "相关推荐暂停", "点击视频直接播放"),
         focusId = SettingsSearchFocusIds.PLAYBACK_INTERACTION
     ),
     SettingsSearchEntry(
@@ -1022,6 +1050,7 @@ internal fun resolveSettingsSearchResults(
                 "playback.image_preview3d_page_enabled" -> listOf("图片立体翻页3D", "3D翻页")
                 "playback.comment_fraud_detection_enabled" -> listOf("发评反诈", "评论检测", "评论检查")
                 "playback.comment_avatar_push_enabled" -> listOf("头像碰撞", "头像吸附", "头像推挤", "评论动效")
+                "playback.sub_reply_preview_likes_enabled" -> listOf("评论点赞数", "回复点赞", "楼中楼点赞", "预览点赞图标")
                 "playback.comment_member_decorations_enabled" -> listOf("评论装扮", "个性装扮")
                 "playback.image_preview_long_press_save_enabled" -> listOf("图片长按保存", "长按保存图片")
                 "playback.video_info_default_expanded" -> listOf("简介默认展开")

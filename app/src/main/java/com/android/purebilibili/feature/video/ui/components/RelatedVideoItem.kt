@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
+import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
+import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -9,7 +12,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,10 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.WatchLater
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import com.android.purebilibili.core.ui.components.AppDropdownMenu
 import com.android.purebilibili.core.ui.components.AppDropdownMenuItem
 import com.android.purebilibili.core.ui.common.copyPlainTextToClipboard
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -87,7 +90,6 @@ import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.rememberNativeVideoCardSnapshotController
 import com.android.purebilibili.core.ui.transition.resolveVideoCardSharedTransitionMotionSpec
 import com.android.purebilibili.core.ui.transition.shouldUseVideoCardShellSharedBounds
-import com.android.purebilibili.core.ui.transition.videoCardShellSharedBoundsOrEmpty
 import com.android.purebilibili.core.ui.transition.withMeasuredCoverDecodeSize
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
@@ -182,7 +184,7 @@ internal fun rememberRelatedVideoCardLayout(): HomeFeedCardLayout {
     val context = LocalContext.current
     val homeFeedCardStyle by SettingsManager
         .getHomeFeedCardStyle(context)
-        .collectAsStateWithLifecycle(initialValue = HomeFeedCardStyle.BILIPAI)
+        .collectAsStateWithLifecycle(initialValue = HomeFeedCardStyle.CURRENT)
     return remember(homeFeedCardStyle) {
         resolveHomeFeedCardLayout(homeFeedCardStyle)
     }
@@ -254,9 +256,7 @@ fun RelatedVideoItem(
     val cardCoordinatesRef = remember { object { var value: LayoutCoordinates? = null } }
     val coverCoordinatesRef = remember { object { var value: LayoutCoordinates? = null } }
     val infoCoordinatesRef = remember { object { var value: LayoutCoordinates? = null } }
-    val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(
-        video.bvid, enabled = sharedTransitionEnabled,
-    )
+    val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(video.bvid)
     // 透明横卡只由封面自身裁剪圆角；整行及共享转场外框不能再切掉封面左侧。
     val cardShape = androidx.compose.ui.graphics.RectangleShape
     val cardCornerRadiusDp = 0
@@ -283,57 +283,57 @@ fun RelatedVideoItem(
             // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
             return@relatedClick
         }
-        cardCoordinatesRef.value
+        val bounds = cardCoordinatesRef.value
             ?.takeIf { it.isAttached }
             ?.videoCardSourceBoundsInRoot()
-            ?.let { bounds ->
-                val sourceCoverBounds = coverCoordinatesRef.value
-                    ?.takeIf { it.isAttached }
-                    ?.videoCardSourceBoundsInRoot()
-                CardPositionManager.recordVideoCardPosition(
-                    bvid = video.bvid,
-                    sourceRoute = sourceRoute,
-                    bounds = bounds,
-                    screenWidth = screenWidthPx,
-                    screenHeight = screenHeightPx,
-                    density = densityValue,
-                    sourceCornerDp = cardCornerRadiusDp,
-                    coverBounds = sourceCoverBounds,
-                    sourceLayout = if (stacked) {
-                        VideoCardSourceLayout.STACKED
-                    } else {
-                        VideoCardSourceLayout.SIDE_BY_SIDE
-                    },
-                    infoBounds = infoCoordinatesRef.value
-                        ?.takeIf { it.isAttached }
-                        ?.videoCardSourceBoundsInRoot(),
-                    sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
-                        title = video.title,
-                        ownerName = video.owner.name,
-                        ownerFaceUrl = video.owner.face,
-                        viewText = FormatUtils.formatStat(video.stat.view.toLong()),
-                        danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
-                        durationText = FormatUtils.formatDuration(video.duration),
-                        followed = isFollowed,
-                        // Related horizontal card keeps play/danmaku in the info column.
-                        infoPresentation = com.android.purebilibili.core.ui.transition
-                            .resolveVideoCardSourceInfoPresentation(
-                                publishTimeText = FormatUtils.formatPublishTime(video.pubdate),
-                                showStatsInInfo = true,
-                                showOverflowMenu = onMoreClick != null,
-                            ),
-                        coverPresentation = VideoCardSourceCoverPresentation(
-                            cornerRadiusDp = coverCornerDp.value,
-                            showDurationOnCover = true,
-                        ),
-                        coverUrl = stationaryCoverUrl,
-                        coverCacheKey = stationaryCoverUrl,
-                    ).withMeasuredCoverDecodeSize(sourceCoverBounds),
-                )
-                nativeCardSnapshot.capture()
+            ?: run {
+                onClick()
+                return@relatedClick
             }
-        onClick()
-        Unit
+        val sourceCoverBounds = coverCoordinatesRef.value
+            ?.takeIf { it.isAttached }
+            ?.videoCardSourceBoundsInRoot()
+        CardPositionManager.recordVideoCardPosition(
+            bvid = video.bvid,
+            sourceRoute = sourceRoute,
+            bounds = bounds,
+            screenWidth = screenWidthPx,
+            screenHeight = screenHeightPx,
+            density = densityValue,
+            sourceCornerDp = cardCornerRadiusDp,
+            coverBounds = sourceCoverBounds,
+            sourceLayout = if (stacked) {
+                VideoCardSourceLayout.STACKED
+            } else {
+                VideoCardSourceLayout.SIDE_BY_SIDE
+            },
+            infoBounds = infoCoordinatesRef.value
+                ?.takeIf { it.isAttached }
+                ?.videoCardSourceBoundsInRoot(),
+            sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
+                title = video.title,
+                ownerName = video.owner.name,
+                ownerFaceUrl = video.owner.face,
+                viewText = FormatUtils.formatStat(video.stat.view.toLong()),
+                danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
+                durationText = FormatUtils.formatDuration(video.duration),
+                followed = isFollowed,
+                // Related horizontal card keeps play/danmaku in the info column.
+                infoPresentation = com.android.purebilibili.core.ui.transition
+                    .resolveVideoCardSourceInfoPresentation(
+                        publishTimeText = FormatUtils.formatPublishTime(video.pubdate),
+                        showStatsInInfo = true,
+                        showOverflowMenu = onMoreClick != null,
+                    ),
+                coverPresentation = VideoCardSourceCoverPresentation(
+                    cornerRadiusDp = coverCornerDp.value,
+                    showDurationOnCover = true,
+                ),
+                coverUrl = stationaryCoverUrl,
+                coverCacheKey = stationaryCoverUrl,
+            ).withMeasuredCoverDecodeSize(sourceCoverBounds),
+        )
+        nativeCardSnapshot.captureThen(onClick)
     }
     // 排版对齐首页单列卡片:标题用 feed 紧凑级,统计用 labelSmall。
     val contentTypography = com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography()
@@ -343,18 +343,18 @@ fun RelatedVideoItem(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 5.dp)
-            .onGloballyPositioned { coordinates ->
+            .onPlaced { coordinates ->
                 cardCoordinatesRef.value = coordinates
             }
-            .videoCardShellSharedBoundsOrEmpty(
-                enabled = useCardShellSharedBounds,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
-                bvid = video.bvid,
-                sourceRoute = sourceRoute,
-                motionSpec = sharedTransitionMotionSpec,
-                clipShape = cardShape,
-                crossfadeSourceContent = true,
+            .videoCardSourceAnchor(
+                video.bvid,
+                cardShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = if (stacked) {
+                    VideoCardSourceLayout.STACKED
+                } else {
+                    VideoCardSourceLayout.SIDE_BY_SIDE
+                },
             )
             .then(nativeCardSnapshot.modifier)
             .clip(cardShape)
@@ -365,15 +365,16 @@ fun RelatedVideoItem(
             coverAspectRatio = coverAspectRatio,
             stacked = stacked,
             fillInfoHeight = true,
-            coverModifier = Modifier.onGloballyPositioned { coordinates ->
+            coverModifier = Modifier.onPlaced { coordinates ->
                 coverCoordinatesRef.value = coordinates
             },
-            infoModifier = Modifier.onGloballyPositioned { coordinates ->
+            infoModifier = Modifier.onPlaced { coordinates ->
                 infoCoordinatesRef.value = coordinates
             },
             coverOverlayModifier = nativeCardSnapshot.coverOverlayModifier,
             coverContent = {
                 AsyncImage(
+                    colorFilter = rememberContentImageDimFilter(),
                     model = coverRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -528,8 +529,6 @@ internal fun RelatedVideoGridRow(
     var summaryVideo by remember { mutableStateOf<RelatedVideo?>(null) }
     var summaryLoading by remember { mutableStateOf(false) }
     var summaryText by remember { mutableStateOf("") }
-    val privacyEnabled by remember { SettingsManager.getPrivacyModeEnabled(context) }
-        .collectAsStateWithLifecycle(initialValue = false)
     val actionMenuSource = rememberAppGlassMenuSource()
     Row(
         modifier = Modifier
@@ -570,8 +569,56 @@ internal fun RelatedVideoGridRow(
                                 Toast.makeText(context, result.fold({ "已添加到稍后再看" }, { it.message ?: "添加失败" }), Toast.LENGTH_SHORT).show()
                             }
                         })
+                        if (video.bvid.isNotBlank()) {
+                            AppDropdownMenuItem(
+                                text = { AppText("下一集播放") },
+                                leadingIcon = { AppIcon(Icons.AutoMirrored.Outlined.PlaylistPlay, null) },
+                                onClick = {
+                                    menuVideo = null
+                                    val added = com.android.purebilibili.feature.video.player.PlaylistManager.enqueuePlayNext(
+                                        com.android.purebilibili.feature.video.player.PlaylistItem(
+                                            bvid = video.bvid,
+                                            cid = video.cid,
+                                            title = video.title,
+                                            cover = video.pic,
+                                            owner = video.owner.name,
+                                            ownerFace = video.owner.face,
+                                            duration = video.duration.toLong(),
+                                        )
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        if (added) "已设为下一集播放" else "当前正在播放该视频",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            )
+                            AppDropdownMenuItem(
+                                text = { AppText("加入待播队列") },
+                                leadingIcon = { AppIcon(Icons.Outlined.QueueMusic, null) },
+                                onClick = {
+                                    menuVideo = null
+                                    val added = com.android.purebilibili.feature.video.player.PlaylistManager.enqueueToEnd(
+                                        com.android.purebilibili.feature.video.player.PlaylistItem(
+                                            bvid = video.bvid,
+                                            cid = video.cid,
+                                            title = video.title,
+                                            cover = video.pic,
+                                            owner = video.owner.name,
+                                            ownerFace = video.owner.face,
+                                            duration = video.duration.toLong(),
+                                        )
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        if (added) "已加入待播队列" else "已在待播队列中",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            )
+                        }
                         if (video.cid > 0L && video.bvid.isNotBlank()) {
-                            AppDropdownMenuItem(text = { AppText("AI总结") }, leadingIcon = { AppIcon(Icons.Outlined.AutoAwesome, null) }, onClick = {
+                            AppDropdownMenuItem(text = { AppText("AI总结") }, leadingIcon = { com.android.purebilibili.core.ui.ClientAiSummaryIcon(Modifier.size(20.dp)) }, onClick = {
                                 menuVideo = null
                                 summaryVideo = video
                                 summaryLoading = true
@@ -591,13 +638,6 @@ internal fun RelatedVideoGridRow(
                                 onUpClick(video.owner.mid)
                             })
                         }
-                        AppDropdownMenuItem(text = { AppText(if (privacyEnabled) "退出无痕模式" else "进入无痕模式") }, leadingIcon = { AppIcon(if (privacyEnabled) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, null) }, onClick = {
-                            menuVideo = null
-                            scope.launch {
-                                SettingsManager.setPrivacyModeEnabled(context, !privacyEnabled)
-                                Toast.makeText(context, if (privacyEnabled) "已退出无痕模式" else "已进入无痕模式", Toast.LENGTH_SHORT).show()
-                            }
-                        })
                     }
                 },
             )

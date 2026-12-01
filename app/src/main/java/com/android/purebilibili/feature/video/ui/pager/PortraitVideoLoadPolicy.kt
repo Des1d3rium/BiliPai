@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.player.PlaybackMediaCache
@@ -18,6 +17,10 @@ import com.android.purebilibili.data.model.response.ViewInfo
 import com.android.purebilibili.data.model.response.getBestVideo
 import com.android.purebilibili.data.repository.playableVideoQualityIds
 import com.android.purebilibili.plugin.sdk.PlaybackCdnPlugin
+import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.applyPlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.buildPlaybackCdnCandidates
+import com.android.purebilibili.feature.video.viewmodel.buildPlaybackVideoUrlCandidates
 import com.android.purebilibili.feature.video.playback.audio.AudioSelectionDecision
 import com.android.purebilibili.feature.video.playback.audio.resolveAudioStreamSelection
 import com.android.purebilibili.feature.video.viewmodel.buildPlaybackAudioUrlCandidates
@@ -45,7 +48,8 @@ internal data class PortraitPagePlaybackIdentity(
 internal data class PortraitPlaybackStreamUrls(
     val videoUrl: String,
     val audioUrl: String?,
-    val audioSelection: AudioSelectionDecision? = null
+    val audioSelection: AudioSelectionDecision? = null,
+    val videoQualityId: Int? = null,
 )
 
 /**
@@ -268,14 +272,17 @@ internal fun resolvePortraitPlaybackStreamUrls(
     playbackSpeed: Float = 1.0f,
     preferCodec: String = "hev1",
     secondPreferCodec: String = "avc1",
+    videoTrackFilter: (List<DashVideo>) -> List<DashVideo> = { it },
 ): PortraitPlaybackStreamUrls? {
     val dash = playData.dash
     if (dash != null) {
-        val dashVideo = dash.getBestVideo(
+        val playableVideos = videoTrackFilter(dash.video)
+        if (dash.video.isNotEmpty() && playableVideos.isEmpty()) return null
+        val dashVideo = dash.copy(video = playableVideos).getBestVideo(
             targetQn = resolvePortraitDisplayedQualityId(
                 requestedQuality = targetQuality,
                 returnedQuality = playData.quality,
-                dashVideoIds = playData.playableVideoQualityIds()
+                dashVideoIds = playableVideos.filter { it.getValidUrl().isNotBlank() }.map { it.id }
             ),
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
@@ -297,7 +304,8 @@ internal fun resolvePortraitPlaybackStreamUrls(
         return PortraitPlaybackStreamUrls(
             videoUrl = videoUrl,
             audioUrl = audioUrl,
-            audioSelection = audioSelection
+            audioSelection = audioSelection,
+            videoQualityId = dashVideo?.id,
         )
     }
 
@@ -314,7 +322,9 @@ internal fun resolvePortraitPlaybackCdnUrls(
     cachedDashVideos: List<DashVideo>,
     cachedDashAudios: List<DashAudio>,
     targetQuality: Int = PORTRAIT_PLAYBACK_TARGET_QUALITY,
-    cdnPlugin: PlaybackCdnPlugin?
+    cdnPlugin: PlaybackCdnPlugin?,
+    preference: PlaybackCdnPreference = PlaybackCdnPreference.DEFAULT,
+    measuredPreference: PlaybackCdnPreference? = com.android.purebilibili.feature.plugin.CdnSpeedTest.recommendedPreference(),
 ): PortraitPlaybackStreamUrls {
     // Discovery can select a different quality (or codec) than the preference.
     // Only take backups from that exact URL's track, never from the requested tier.
@@ -323,13 +333,11 @@ internal fun resolvePortraitPlaybackCdnUrls(
     } ?: cachedDashVideos.find {
         it.getValidUrl() == streamUrls.videoUrl || streamUrls.videoUrl in it.backupUrl.orEmpty()
     }
-    val rawVideoUrls = buildList {
-        add(streamUrls.videoUrl)
-        selectedTrack?.backupUrl
-            .orEmpty()
-            .filter { it.isNotBlank() }
-            .let(::addAll)
-    }.distinct()
+    val rawVideoUrls = buildPlaybackVideoUrlCandidates(
+        videoUrl = streamUrls.videoUrl,
+        quality = selectedTrack?.id ?: targetQuality,
+        cachedDashVideos = cachedDashVideos,
+    )
 
     val rawAudioUrls = buildPlaybackAudioUrlCandidates(
         audioUrl = streamUrls.audioUrl,
@@ -337,12 +345,15 @@ internal fun resolvePortraitPlaybackCdnUrls(
     )
     val rewrite = cdnPlugin?.rewritePlaybackCandidates(rawVideoUrls, rawAudioUrls)
     com.android.purebilibili.btr.BtrTransport.registerTracks(listOf(rawVideoUrls), listOf(rawAudioUrls))
-    return PortraitPlaybackStreamUrls(
-        videoUrl = rewrite?.videoUrls?.firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: streamUrls.videoUrl,
-        audioUrl = rewrite?.audioUrls?.firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: streamUrls.audioUrl,
-        audioSelection = streamUrls.audioSelection
+    val selected = applyPlaybackCdnPreference(
+        candidates = rewrite?.candidates ?: buildPlaybackCdnCandidates(rawVideoUrls, rawAudioUrls),
+        preference = preference,
+        pluginApplied = rewrite != null,
+        measuredPreference = measuredPreference,
+    ).firstOrNull()
+    return streamUrls.copy(
+        videoUrl = selected?.videoUrl ?: streamUrls.videoUrl,
+        audioUrl = selected?.audioUrl ?: streamUrls.audioUrl,
     )
 }
 
@@ -452,8 +463,7 @@ internal suspend fun prefetchPortraitPlaybackHead(
     // 头部预取是纯加速项：蜂窝网络下跳过，滑动多页累积的流量不小。
     if (!com.android.purebilibili.core.util.NetworkUtils.isWifi(context)) return
     coroutineScope {
-        val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-            .setDefaultRequestProperties(buildPortraitPlaybackHttpHeaders())
+        val headers = buildPortraitPlaybackHttpHeaders()
         buildList {
             add(streamUrls.videoUrl to PORTRAIT_VIDEO_HEAD_PREFETCH_BYTES)
             streamUrls.audioUrl?.takeIf { it.isNotBlank() }?.let { audioUrl ->
@@ -461,6 +471,10 @@ internal suspend fun prefetchPortraitPlaybackHead(
             }
         }.map { (url, length) ->
             async(Dispatchers.IO) {
+                val (upstreamFactory, cancelUpstream) = PlaybackMediaCache.buildCancelableOkHttpDataSourceFactory(
+                    callFactory = NetworkModule.playbackOkHttpClient,
+                    defaultRequestProperties = headers,
+                )
                 val uri = Uri.parse(url)
                 PlaybackMediaCache.prefetchRange(
                     context = context.applicationContext,
@@ -468,7 +482,8 @@ internal suspend fun prefetchPortraitPlaybackHead(
                     url = uri,
                     cacheKey = buildPlaybackCacheKey(uri = uri, explicitKey = null),
                     position = 0L,
-                    length = length
+                    length = length,
+                    onCancelUpstream = cancelUpstream,
                 )
             }
         }.awaitAll()
@@ -478,8 +493,9 @@ internal suspend fun prefetchPortraitPlaybackHead(
 @UnstableApi
 internal fun buildPortraitCachedMediaSourceFactory(context: Context): DefaultMediaSourceFactory {
     val headers = buildPortraitPlaybackHttpHeaders()
-    val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-        .setDefaultRequestProperties(headers)
+    val upstreamFactory = com.android.purebilibili.core.player.PlaybackHttpDataSourceFactory.create(
+        headers = headers,
+    )
     val dataSourceFactory: DataSource.Factory =
         PlaybackMediaCache.buildCachedDataSourceFactory(context, upstreamFactory)
     return DefaultMediaSourceFactory(context)

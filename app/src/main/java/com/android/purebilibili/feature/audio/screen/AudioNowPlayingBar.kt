@@ -3,15 +3,19 @@ package com.android.purebilibili.feature.audio.screen
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import com.android.purebilibili.core.ui.components.appElasticPress
+import com.android.purebilibili.core.ui.components.appPressHighlightPressSpec
 import com.android.purebilibili.core.ui.components.rememberAppElasticPressState
 import com.android.purebilibili.core.ui.components.LocalElasticPressEnabled
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SkipNext
@@ -35,10 +40,12 @@ import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.theme.LocalSettingsLiquidGlassEnabled
 import dev.chrisbanes.haze.HazeState
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.animation.gl.ThanosEffectView
 import com.android.purebilibili.core.ui.animation.gl.isThanosEffectSupported
 import com.android.purebilibili.core.ui.findHostActivity
@@ -47,17 +54,26 @@ import com.android.purebilibili.core.ui.transition.captureNativeVideoCardBitmap
 import com.android.purebilibili.core.ui.transition.recordNativeVideoCardLayer
 import com.android.purebilibili.core.ui.transition.rememberNativeVideoCardLayer
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import com.android.purebilibili.core.ui.transition.NowPlayingBarHandoffState
+import com.android.purebilibili.core.ui.transition.LocalVideoCardSourceTrackingEnabled
 import com.android.purebilibili.core.ui.transition.VideoCardSourceChromeSnapshot
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.resolveNowPlayingBarReturnVisibility
@@ -73,13 +89,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import com.android.purebilibili.feature.audio.lyrics.halcyon.darken
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
+import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -96,8 +114,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Scale
 import com.android.purebilibili.feature.home.components.LiquidGlassTuning
 import com.android.purebilibili.feature.home.components.LocalLiquidGlassRenderConfig
 import com.android.purebilibili.feature.home.components.biliPaiFloatingDockShell
@@ -106,25 +130,64 @@ import com.android.purebilibili.feature.home.components.resolveBottomBarDarkThem
 import com.android.purebilibili.feature.home.components.resolveSharedBottomBarCapsuleShape
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.tanh
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
+
+private const val NOW_PLAYING_CAPTURE_TIMEOUT_MILLIS = 500L
 
 internal data class AudioNowPlayingBarState(
     val bvid: String = "",
     val title: String,
     val artist: String,
     val artistAvatarUrl: String = "",
-    val coverUrl: String,
+    val cover: AudioNowPlayingCover,
     val isPlaying: Boolean,
     val playbackSpeed: Float = 1f
 )
 
+internal class AudioNowPlayingCover(val request: ImageRequest) {
+    // 当前播放项只保留一张已解码的静态封面，供独立条和合并底栏交接。
+    var bitmap: ImageBitmap? = null
+}
+
+@Composable
+internal fun rememberAudioNowPlayingCover(bvid: String, url: String): AudioNowPlayingCover {
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { resolveAudioNowPlayingCoverSizeDp(0f, 0f).dp.roundToPx() }
+    return remember(context, bvid, url, sizePx) {
+        AudioNowPlayingCover(
+            ImageRequest.Builder(context).data(url).size(sizePx).scale(Scale.FILL).build()
+        )
+    }
+}
+
+@Composable
+private fun AudioNowPlayingCoverImage(cover: AudioNowPlayingCover, modifier: Modifier) {
+    // 本宿主继续展示自己已启动的请求，交接后的宿主才直接使用已解码结果。
+    val bitmap = remember(cover) { cover.bitmap }
+    if (bitmap != null) {
+        Image(bitmap, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+    } else {
+        AsyncImage(
+            model = cover.request,
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Crop,
+            onSuccess = { success ->
+                val image = success.result.image as? BitmapImage
+                if (image != null && image.shareable) cover.bitmap = image.bitmap.asImageBitmap()
+            },
+        )
+    }
+}
+
 @Composable
 internal fun AudioNowPlayingBar(
     state: AudioNowPlayingBarState,
-    onExpand: () -> Unit,
+    showDeleteButton: Boolean,
+    onExpand: (hasRecordedSource: Boolean) -> Unit,
     onCompactClick: (() -> Unit)? = null,
     isLayoutStable: Boolean = true,
-    captureCardSourceOnExpand: Boolean = true,
     pauseArtworkRotation: Boolean = false,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -132,7 +195,7 @@ internal fun AudioNowPlayingBar(
     onCancelPlayback: () -> Unit,
     onDismiss: () -> Unit,
     expandDestinationLabel: String = "听视频",
-    sourceRoute: String? = null,
+    sourceRoute: String,
     handoff: NowPlayingBarHandoffState = NowPlayingBarHandoffState.Idle,
     glassEnabled: Boolean = LocalSettingsLiquidGlassEnabled.current,
     blurEnabled: Boolean = false,
@@ -141,6 +204,7 @@ internal fun AudioNowPlayingBar(
     liquidGlassTuning: LiquidGlassTuning = LocalLiquidGlassRenderConfig.current.tuning,
     liftAboveBottomBar: Boolean = true,
     consumeNavigationBarsPadding: Boolean = true,
+    bottomSpacing: Dp? = null,
     dockHosted: Boolean = false,
     dockMergeProgress: () -> Float = { 0f },
     iconOnlyProgress: () -> Float = { 0f },
@@ -160,22 +224,31 @@ internal fun AudioNowPlayingBar(
             CardPositionManager.invalidateVideoSourceIfWindowChanged(screenWidthPx, screenHeightPx)
         }
 
-        val nativeBarLayer = rememberNativeVideoCardLayer()
-        val snapshotScope = rememberCoroutineScope()
-        var captureInProgress by remember(state.bvid) { mutableStateOf(false) }
+        // 视频详情和听视频共用小横条的系统窗口来源。
+        val nativeBarLayer = if (LocalVideoCardSourceTrackingEnabled.current) {
+            rememberNativeVideoCardLayer()
+        } else null
+        val sharedBarSource = if (nativeBarLayer != null && state.bvid.isNotBlank()) {
+            com.android.purebilibili.navigation3.rememberNavigationSharedContainerSource(state.bvid)
+        } else null
+        val snapshotScope = key(state.bvid, sourceRoute) { rememberCoroutineScope() }
+        val latestLayoutStable by rememberUpdatedState(isLayoutStable)
+        var captureInProgress by remember(state.bvid, sourceRoute) { mutableStateOf(false) }
+        var freezeSourceLayer by remember(state.bvid, sourceRoute) { mutableStateOf(false) }
+        var pendingSourceFrame by remember(state.bvid, sourceRoute) {
+            mutableStateOf<CompletableDeferred<Unit>?>(null)
+        }
         val barCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val closeCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
         val coverCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
         val dissolveContext = LocalContext.current
         val artworkGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
-        val reduceMotion = rememberSystemReduceMotion()
-        val cancelCaptureJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        val reduceMotion = LocalSystemReduceMotion.current
+        val cancelCaptureJob = remember { arrayOfNulls<Job>(1) }
 
         // 从窗口已绘制的像素截取横条，避免离屏重绘实时模糊/旋转图层。
         // 点按取消立即暂停；粒子首帧隐藏本体，消散完成后再关闭会话。
         val dismissAfterCancel by rememberUpdatedState(onDismiss)
-        val showDeleteButton by remember(dissolveContext) {
-            com.android.purebilibili.core.store.SettingsManager.getAudioNowPlayingBarDeleteButton(dissolveContext)
-        }.collectAsStateWithLifecycle(initialValue = true)
         var cancelDissolving by remember(state.bvid) { mutableStateOf(false) }
         var dissolveContentHidden by remember(state.bvid) { mutableStateOf(false) }
         var dissolveEffectView by remember { mutableStateOf<ThanosEffectView?>(null) }
@@ -202,7 +275,7 @@ internal fun AudioNowPlayingBar(
                             withFrameNanos { }
                             val windowBounds = barCoordsRef[0]?.takeIf { it.isAttached }?.boundsInWindow()
                             val snapshot = if (windowBounds != null && !windowBounds.isEmpty) {
-                                withTimeoutOrNull(500L) {
+                                withTimeoutOrNull(NOW_PLAYING_CAPTURE_TIMEOUT_MILLIS) {
                                     captureAudioNowPlayingWindowSnapshot(hostWindow, windowBounds)
                                 }
                             } else {
@@ -219,6 +292,9 @@ internal fun AudioNowPlayingBar(
                                 window = hostWindow,
                                 bitmap = bitmap,
                                 windowBounds = android.graphics.RectF(snapshot.windowBounds),
+                                sweepReversed = true,
+                                originInWindow = closeCoordsRef[0]?.takeIf { it.isAttached }
+                                    ?.boundsInWindow()?.center?.let { android.graphics.PointF(it.x, it.y) },
                                 onFirstFrame = { dissolveContentHidden = true },
                                 onComplete = {
                                     finishCancelDissolveCleanup()
@@ -260,79 +336,101 @@ internal fun AudioNowPlayingBar(
             }
         }
 
+        suspend fun expandFromBar(layer: GraphicsLayer) {
+            // 布局落位只保证坐标已更新。等录制层真正绘完同一尺寸后再冻结像素。
+            val renderedFrame = CompletableDeferred<Unit>()
+            pendingSourceFrame = renderedFrame
+            val recorded = withTimeoutOrNull(NOW_PLAYING_CAPTURE_TIMEOUT_MILLIS) {
+                renderedFrame.await()
+            } != null
+            if (recorded) yield()
+            if (CardPositionManager.isVideoNavigationDebounceActive()) return
+            if (!recorded) {
+                onExpand(false)
+                return
+            }
+            val bounds = barCoordsRef[0]?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot()
+            if (bounds == null ||
+                !bounds.left.isFinite() || !bounds.top.isFinite() ||
+                !bounds.right.isFinite() || !bounds.bottom.isFinite() || bounds.isEmpty
+            ) {
+                onExpand(false)
+                return
+            }
+            CardPositionManager.recordVideoCardPosition(
+                bvid = state.bvid,
+                sourceRoute = sourceRoute,
+                bounds = bounds,
+                screenWidth = screenWidthPx,
+                screenHeight = screenHeightPx,
+                density = density.density,
+                sourceCornerDp = com.android.purebilibili.core.ui.transition
+                    .resolveNowPlayingBarSourceCornerDp(bounds.width, bounds.height, density.density),
+                coverBounds = coverCoordsRef[0]?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot(),
+                sourceLayout = if (iconOnlyProgress() >= 0.99f) {
+                    VideoCardSourceLayout.COVER_ONLY
+                } else {
+                    VideoCardSourceLayout.SIDE_BY_SIDE
+                },
+                sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
+                    title = state.title,
+                    ownerName = state.artist,
+                    ownerFaceUrl = state.artistAvatarUrl,
+                    viewText = "",
+                    danmakuText = "",
+                    durationText = "",
+                    followed = false,
+                    isNowPlayingBar = true,
+                ),
+            )
+            CardPositionManager.clearNativeVideoCardLayers()
+            captureNativeVideoCardImage(layer)
+            freezeSourceLayer = true
+            val expectedSourceKey = CardPositionManager.lastClickedVideoSourceKey
+            val sourceOwner = CardPositionManager.videoCardPixelOwnerFor(expectedSourceKey)
+            val capturedBitmap = try {
+                captureNativeVideoCardBitmap(layer, expectedSourceKey)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                com.android.purebilibili.core.util.Logger.w(
+                    "AudioNowPlayingBar", "Could not freeze return snapshot: ${error.message}",
+                )
+                null
+            }
+            if (sharedBarSource != null && capturedBitmap != null &&
+                capturedBitmap.width > 1 && capturedBitmap.height > 1
+            ) {
+                // 小横条内部采样 bottomBarBackdrop；转场只使用冻结位图，避免 RenderNode 环。
+                sharedBarSource.origin.capturedSourceLayer = null
+                sharedBarSource.origin.capturedSourceBitmap = capturedBitmap
+                sharedBarSource.origin.capturedSourceLayerWidth = capturedBitmap.width.toFloat()
+                sharedBarSource.origin.capturedSourceLayerHeight = capturedBitmap.height.toFloat()
+            }
+            if (CardPositionManager.isActiveVideoCardPixelOwner(sourceOwner)) {
+                onExpand(true)
+            }
+        }
         val handleExpand = nowPlayingBarExpand@{
             if (onCompactClick != null) {
                 onCompactClick()
-            } else if (!captureCardSourceOnExpand && !captureInProgress &&
-                canOpenAudioNowPlayingBarSource(isLayoutStable)
-            ) {
-                if (CardPositionManager.isVideoNavigationDebounceActive()) {
-                    // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
-                    return@nowPlayingBarExpand
-                }
-                // 听视频页使用普通导航，不等待仅供视频详情形变使用的来源快照。
-                onExpand()
-            } else if (captureCardSourceOnExpand && !captureInProgress &&
-                canOpenAudioNowPlayingBarSource(isLayoutStable)
-            ) {
-                if (CardPositionManager.isVideoNavigationDebounceActive()) {
-                    // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
-                    return@nowPlayingBarExpand
-                }
-                barCoordsRef[0]?.takeIf { it.isAttached }?.boundsInRoot()?.let { bounds ->
-                    val sourceCoverBounds = coverCoordsRef[0]?.takeIf { it.isAttached }?.boundsInRoot()
-                    val effectiveSourceLayout = if (iconOnlyProgress() >= 0.99f) {
-                        VideoCardSourceLayout.COVER_ONLY
-                    } else {
-                        VideoCardSourceLayout.SIDE_BY_SIDE
-                    }
-                    if (state.bvid.isNotBlank() &&
-                        bounds.left.isFinite() && bounds.top.isFinite() &&
-                        bounds.right.isFinite() && bounds.bottom.isFinite() &&
-                        bounds.width > 0f && bounds.height > 0f
-                    ) {
-                        CardPositionManager.recordVideoCardPosition(
-                            bvid = state.bvid,
-                            sourceRoute = sourceRoute,
-                            bounds = bounds,
-                            screenWidth = screenWidthPx,
-                            screenHeight = screenHeightPx,
-                            density = density.density,
-                            sourceCornerDp = com.android.purebilibili.core.ui.transition
-                                .resolveNowPlayingBarSourceCornerDp(bounds.width, bounds.height, density.density),
-                            coverBounds = sourceCoverBounds,
-                            sourceLayout = effectiveSourceLayout,
-                            sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
-                                title = state.title,
-                                ownerName = state.artist,
-                                ownerFaceUrl = state.artistAvatarUrl,
-                                viewText = "",
-                                danmakuText = "",
-                                durationText = "",
-                                followed = false,
-                                isNowPlayingBar = true,
-                            )
-                        )
-                    }
-                }
-                // Finish freezing before navigation removes the bar's graphics layer.
-                CardPositionManager.clearNativeVideoCardLayers()
-                captureNativeVideoCardImage(nativeBarLayer)
-                val expectedSourceKey = CardPositionManager.lastClickedVideoSourceKey
-                captureInProgress = true
-                snapshotScope.launch {
-                    try {
-                        captureNativeVideoCardBitmap(nativeBarLayer, expectedSourceKey)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        com.android.purebilibili.core.util.Logger.w(
-                            "AudioNowPlayingBar", "Could not freeze return snapshot: ${error.message}",
-                        )
-                    } finally {
-                        captureInProgress = false
-                    }
-                    onExpand()
+                return@nowPlayingBarExpand
+            }
+            if (captureInProgress || CardPositionManager.isVideoNavigationDebounceActive()) {
+                return@nowPlayingBarExpand
+            }
+            if (nativeBarLayer == null || state.bvid.isBlank()) {
+                onExpand(false)
+                return@nowPlayingBarExpand
+            }
+            captureInProgress = true
+            snapshotScope.launch {
+                try {
+                    expandFromBar(nativeBarLayer)
+                } finally {
+                    pendingSourceFrame = null
+                    freezeSourceLayer = false
+                    captureInProgress = false
                 }
             }
         }
@@ -348,9 +446,9 @@ internal fun AudioNowPlayingBar(
         )
         val shape = resolveSharedBottomBarCapsuleShape()
         val glassActive = glassEnabled && miuixBackdrop != null
-        val immersiveBackdrop: Color? =
+        val immersiveBackdrop =
             com.android.purebilibili.feature.audio.player.AudioNowPlayingSession
-                .immersiveBackdropColor.collectAsState().value
+                .immersiveBackdropColor.collectAsStateWithLifecycle().value
         val defaultContainerColor = resolveBiliPaiBottomBarShellColor(
             containerColor = AppSurfaceTokens.surfaceContainer(),
             liquidGlassEnabled = glassEnabled,
@@ -379,14 +477,23 @@ internal fun AudioNowPlayingBar(
             !pauseArtworkRotation && !captureInProgress && !cancelDissolving && !sourceInActiveReturn
         val elasticState = rememberAppElasticPressState()
         val glassMotion = glassActive && miuixBackdrop != null
+        val interactionEnabled = !sourceInActiveReturn && !captureInProgress && !cancelDissolving
+        val swipeFeedbackEnabled = interactionEnabled && !reduceMotion && LocalComponentMotionEnabled.current &&
+            LocalElasticPressEnabled.current && LocalAppThemeConfig.current.globalDragFeedbackEnabled
+        val swipeOffset = remember(sourceRoute, swipeFeedbackEnabled) { mutableFloatStateOf(0f) }
+        val latestSkipNext = rememberUpdatedState(onSkipNext)
+        val latestSkipPrevious = rememberUpdatedState(onSkipPrevious)
+        // 玻璃外壳与正文共用位移，折射采样跟着外壳；原生路径移动整条。
+        val glassLayer: GraphicsLayerScope.() -> Unit = remember(elasticState, swipeOffset) {
+            {
+                translationX = 0f
+                elasticState.layerBlock(this)
+                translationX += swipeOffset.floatValue
+            }
+        }
         Box(
             modifier = modifier
                 .then(artworkGate.modifier)
-                .appElasticPress(
-                    enabled = !sourceInActiveReturn && !captureInProgress && !cancelDissolving,
-                    state = elasticState,
-                    transformInBackdrop = glassMotion,
-                )
                 .fillMaxWidth()
                 .then(if (consumeNavigationBarsPadding) Modifier.navigationBarsPadding() else Modifier)
                 .padding(
@@ -395,13 +502,27 @@ internal fun AudioNowPlayingBar(
                     bottom = when {
                         dockHosted -> 0.dp
                         liftAboveBottomBar -> 72.dp
+                        // 独立入口显式统一各材质间距；首页保留原有宿主布局和默认值。
+                        bottomSpacing != null -> bottomSpacing
                         !glassActive && chrome.uiStyle == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3 -> 16.dp
                         else -> 8.dp
                     }
                 )
-                .onGloballyPositioned { coordinates ->
+                .videoCardSourceAnchor(
+                    bvid = state.bvid,
+                    shape = shape,
+                    enabled = nativeBarLayer != null,
+                    sharedSource = sharedBarSource,
+                    recordSharedSourceLayer = false,
+                ) { coordinates ->
                     barCoordsRef[0] = coordinates
                 }
+                // 源锚点和录制层使用同一个未缩放的胶囊尺寸，松手回弹不会改变系统落点。
+                .appElasticPress(
+                    enabled = interactionEnabled,
+                    state = elasticState,
+                    transformInBackdrop = glassMotion,
+                )
                 .graphicsLayer {
                     // The transition host owns the source pixels during return; do not
                     // start a second settle animation when the real bar is revealed.
@@ -412,12 +533,24 @@ internal fun AudioNowPlayingBar(
                 }
                 .recordNativeVideoCardLayer(
                     layer = nativeBarLayer,
+                    // 小横条只在点击展开时录制一次来源像素。常驻录制会让每个静止帧
+                    // 重新生成 GraphicsLayer display list，且返回交接期间已有冻结位图。
+                    enabled = captureInProgress,
                     freezeProvider = {
-                        (captureInProgress || sourceInActiveReturn) &&
+                        nativeBarLayer != null && freezeSourceLayer &&
                             CardPositionManager.isNativeVideoCardLayerCurrentOwner(nativeBarLayer)
                     },
                     // Visibility is owned by the explicit now-playing handoff above.
                     sourceRoute = sourceRoute,
+                    onRecorded = {
+                        val frame = pendingSourceFrame
+                        val coordinates = barCoordsRef[0]
+                        if (frame != null && latestLayoutStable && coordinates?.isAttached == true &&
+                            coordinates.size == nativeBarLayer?.size
+                        ) {
+                            frame.complete(Unit)
+                        }
+                    },
                 )
                 .semantics {
                     customActions = listOf(CustomAccessibilityAction("删除听视频条") {
@@ -431,19 +564,23 @@ internal fun AudioNowPlayingBar(
                     }
                 }
                 .clickable(
-                    enabled = !sourceInActiveReturn && !captureInProgress && !cancelDissolving,
+                    enabled = interactionEnabled,
                     onClick = handleExpand,
                 )
                 .then(
-                    if (!sourceInActiveReturn && !cancelDissolving) {
+                    if (interactionEnabled) {
                         Modifier.audioNowPlayingSkipGesture(
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious,
+                            swipeOffset = swipeOffset.takeIf { swipeFeedbackEnabled },
+                            onSkipNext = latestSkipNext,
+                            onSkipPrevious = latestSkipPrevious,
                         )
                     } else {
                         Modifier
                     }
                 )
+                .then(if (!glassMotion && swipeFeedbackEnabled) {
+                    Modifier.graphicsLayer { translationX = swipeOffset.floatValue }
+                } else Modifier)
                 .then(if (sourceInActiveReturn) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             if (!dissolveContentHidden) Box(
@@ -451,7 +588,7 @@ internal fun AudioNowPlayingBar(
                     .graphicsLayer { alpha = 1f - surfaceMergeProgress().coerceIn(0f, 1f) }
                     .biliPaiFloatingDockShell(
                         backdrop = miuixBackdrop,
-                        interactionLayerBlock = elasticState.layerBlock.takeIf { glassMotion },
+                        interactionLayerBlock = glassLayer.takeIf { glassMotion },
                         interactionState = elasticState.takeIf { glassMotion },
                         containerColor = containerColor,
                         pressProgress = 0f,
@@ -465,9 +602,8 @@ internal fun AudioNowPlayingBar(
                         readabilitySurfaceColor = AppSurfaceTokens.background(),
                     )
             )
-            // 玻璃拖拽变形覆盖内容与关闭按钮，二者使用同一尺寸和变换中心；原生路径不施加变形。
             Box(
-                modifier = if (glassMotion) Modifier.graphicsLayer(elasticState.layerBlock) else Modifier,
+                modifier = if (glassMotion) Modifier.graphicsLayer(glassLayer) else Modifier,
             ) {
                 CompositionLocalProvider(LocalElasticPressEnabled provides false) {
                     AudioNowPlayingBarContentRow(
@@ -476,16 +612,14 @@ internal fun AudioNowPlayingBar(
                         searchProgress = iconOnlyProgress,
                         showDeleteButton = showDeleteButton,
                         cover = {
-                            AsyncImage(
-                                model = state.coverUrl,
-                                contentDescription = null,
+                            AudioNowPlayingCoverImage(
+                                cover = state.cover,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .onGloballyPositioned { coordinates ->
                                         coverCoordsRef[0] = coordinates
                                     }
                                     .clip(RoundedCornerShape(6.dp)),
-                                contentScale = ContentScale.Crop
                             )
                         },
                         title = {
@@ -510,7 +644,7 @@ internal fun AudioNowPlayingBar(
                                     color = immersiveContentColor
                                         ?: AppContentColors.primaryText(),
                                     fontWeight = FontWeight.Normal,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp)
+                                    style = MaterialTheme.typography.labelMedium
                                 )
                                 Box(
                                     modifier = Modifier
@@ -527,7 +661,7 @@ internal fun AudioNowPlayingBar(
                                         text = state.artist,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = immersiveContentColor?.copy(alpha = 0.72f)
                                             ?: AppContentColors.secondaryText()
                                     )
@@ -596,6 +730,7 @@ internal fun AudioNowPlayingBar(
                             .align(Alignment.TopEnd)
                             .padding(top = 1.dp, end = 2.dp)
                             .size(24.dp)
+                            .onGloballyPositioned { closeCoordsRef[0] = it }
                             .layout { measurable, constraints ->
                                 val child = measurable.measure(constraints)
                                 layout(child.width, child.height) {
@@ -617,20 +752,49 @@ internal fun AudioNowPlayingBar(
 }
 
 private fun Modifier.audioNowPlayingSkipGesture(
-    onSkipNext: () -> Unit,
-    onSkipPrevious: () -> Unit
-): Modifier = pointerInput(onSkipNext, onSkipPrevious) {
-    var totalDrag = 0f
-    detectHorizontalDragGestures(
-        onDragEnd = {
-            if (abs(totalDrag) > 64f) {
-                if (totalDrag < 0f) onSkipNext() else onSkipPrevious()
+    swipeOffset: MutableFloatState?,
+    onSkipNext: State<() -> Unit>,
+    onSkipPrevious: State<() -> Unit>,
+): Modifier = pointerInput(swipeOffset) {
+    coroutineScope {
+        var totalDrag = 0f
+        var startOffset = 0f
+        var returnJob: Job? = null
+
+        fun releaseOffset() {
+            if (swipeOffset == null || swipeOffset.floatValue == 0f) return
+            returnJob = launch {
+                AnimationState(initialValue = swipeOffset.floatValue)
+                    .animateTo(0f, appPressHighlightPressSpec()) {
+                        swipeOffset.floatValue = value
+                    }
             }
-            totalDrag = 0f
-        },
-        onDragCancel = { totalDrag = 0f }
-    ) { _, dragAmount ->
-        totalDrag += dragAmount
+        }
+
+        detectHorizontalDragGestures(
+            onDragStart = {
+                returnJob?.cancel()
+                totalDrag = 0f
+                startOffset = swipeOffset?.floatValue ?: 0f
+            },
+            onDragEnd = {
+                releaseOffset()
+                if (abs(totalDrag) > 64f) {
+                    if (totalDrag < 0f) onSkipNext.value() else onSkipPrevious.value()
+                }
+            },
+            onDragCancel = { releaseOffset() },
+        ) { _, dragAmount ->
+            totalDrag += dragAmount
+            if (swipeOffset != null) {
+                // 短距离近似直接跟手，长距离逐渐增加阻力，窄槽位的移动范围随宽度收敛。
+                val limit = minOf(24.dp.toPx(), size.width * 0.25f)
+                if (limit > 0f) {
+                    val dragOffset = limit * tanh(totalDrag / limit)
+                    swipeOffset.floatValue = (startOffset + dragOffset).coerceIn(-limit, limit)
+                }
+            }
+        }
     }
 }
 
@@ -654,44 +818,46 @@ private fun AudioNowPlayingBarContentRow(
             Box(content = { next() })
         },
     ) { measurables, constraints ->
-        val rowHeight = constraints.constrainHeight(
-            resolveAudioNowPlayingBarHeightDp(mergeProgress(), searchProgress()).dp.roundToPx()
-        )
+        val merge = mergeProgress()
+        val search = searchProgress()
         val metrics = resolveAudioNowPlayingBarRowMetrics(
             maxWidthPx = (constraints.maxWidth - if (showDeleteButton) {
-                (16.dp.toPx() * resolveAudioNowPlayingPrimaryProgress(searchProgress())).roundToInt()
+                (16.dp.toPx() * resolveAudioNowPlayingPrimaryProgress(search)).roundToInt()
             } else 0).coerceAtLeast(0),
-            mergeProgress = mergeProgress(),
-            searchProgress = searchProgress(),
+            mergeProgress = merge,
+            searchProgress = search,
             density = density,
         )
+        val rowHeight = constraints.constrainHeight(metrics.controlHeightPx)
         val coverPlaceable = measurables[0].measure(
             Constraints.fixed(metrics.coverPx, metrics.coverPx)
         )
-        val titlePlaceable = measurables[1].measure(
+        val titlePlaceable = if (metrics.titleWidthPx > 0) measurables[1].measure(
             Constraints(
                 minWidth = 0,
                 maxWidth = metrics.titleWidthPx,
                 minHeight = 0,
                 maxHeight = rowHeight,
             )
-        )
-        val playPlaceable = measurables[2].measure(
+        ) else null
+        val playPlaceable = if (metrics.playWidthPx > 0) measurables[2].measure(
             Constraints.fixed(metrics.playWidthPx, metrics.controlHeightPx)
-        )
-        val nextPlaceable = measurables[3].measure(
+        ) else null
+        val nextPlaceable = if (metrics.extraWidthPx > 0) measurables[3].measure(
             Constraints.fixed(metrics.extraWidthPx, metrics.controlHeightPx)
-        )
+        ) else null
         layout(constraints.maxWidth, rowHeight) {
             var x = metrics.contentStartPx
             coverPlaceable.placeRelative(x, (rowHeight - coverPlaceable.height) / 2)
             x += metrics.coverPx + metrics.spacerPx
-            titlePlaceable.placeRelative(x, (rowHeight - titlePlaceable.height) / 2)
-            x += titlePlaceable.width
+            titlePlaceable?.let {
+                it.placeRelative(x, (rowHeight - it.height) / 2)
+                x += it.width
+            }
             val buttonY = (rowHeight - metrics.controlHeightPx) / 2
-            playPlaceable.placeRelative(x, buttonY)
+            playPlaceable?.placeRelative(x, buttonY)
             x += metrics.playWidthPx
-            nextPlaceable.placeRelative(x, buttonY)
+            nextPlaceable?.placeRelative(x, buttonY)
         }
     }
 }
@@ -724,9 +890,9 @@ internal fun AudioNowPlayingBarPresenceHost(
     visible: Boolean,
     modifier: Modifier = Modifier,
     animatePresence: Boolean = true,
-    content: @Composable () -> Unit,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
 ) {
-    val reduceMotion = rememberSystemReduceMotion()
+    val reduceMotion = LocalSystemReduceMotion.current
     val parentVisualWorkAllowed = com.android.purebilibili.core.ui.LocalVisualWorkAllowed.current
     val alphaEnterSpec = resolveAudioNowPlayingPresenceAnimationSpec(
         active = true,

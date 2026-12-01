@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [English](README_EN.md)
 
-<img src="https://img.shields.io/badge/Source-0.7.8%20%28551%29-007AFF?style=flat-square" alt="Source 0.7.8 (551)" />
+<img src="https://img.shields.io/badge/Source-0.11.0%20%28631%29-007AFF?style=flat-square" alt="Source 0.11.0 (631)" />
 <img src="https://img.shields.io/badge/Android-8.0%2B-34C759?style=flat-square" alt="Android 8.0+" />
 <img src="https://img.shields.io/badge/License-GPLv3-FF3B30?style=flat-square" alt="GPLv3" />
 
@@ -87,7 +87,7 @@
 
 ## 构建
 
-环境：JDK 21、Android SDK 37。
+构建需要 JDK 21，以及 Android SDK Platform 37.0 和 37.2。
 
 ```bash
 git clone https://github.com/jay3-yy/BiliPai.git
@@ -115,11 +115,14 @@ Miuix 依赖从 GitHub Packages 获取，需在本机 `~/.gradle/gradle.properti
 - [Compose Rich Editor](https://github.com/MohamedRejeb/Compose-Rich-Editor) — 富文本编辑
 - [DanmakuRenderEngine](https://github.com/bytedance/DanmakuRenderEngine) — 弹幕渲染引擎
 - [BiliBili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect) — B 站 API 文档
+- [大肥鱼消除计划](https://github.com/liyupi/dafeiyu-cleaner) — 评论区 AI 挂机账号识别规则
 - [BiliBiliSponsorBlock](https://github.com/hanydd/BilibiliSponsorBlock) — 空降助手数据与 API
 - [Miuix](https://github.com/compose-miuix-ui/miuix) — 界面组件库
 - [Haze](https://github.com/chrisbanes/haze) — 毛玻璃效果
 - [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) — 全局应用交互参考
 - [Bili Pilot](https://github.com/siwei-yuan/bili-pilot) — CDN 选线参考
+- [金标联盟（ITGSA）SharedViewKit](https://gitee.com/itgsa_sharedviewkit/SharedViewDemo) — 视频卡片系统级转场 SDK 与接入参考
+- 小米澎湃 OS 系统动效 — 卡片运动参数参考
 
 其余依赖与来源见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
@@ -131,6 +134,6 @@ Miuix 依赖从 GitHub Packages 获取，需在本机 `~/.gradle/gradle.properti
 
 <div align="center">
 
-<sub>源码版本 0.7.8（551） · 更新于 2026-11-05 · Made by [YangY](https://x.com/YangY_0x00)</sub>
+<sub>源码版本 0.11.0（631） · 更新于 2026-12-01 · Made by [YangY](https://x.com/YangY_0x00)</sub>
 
 </div>

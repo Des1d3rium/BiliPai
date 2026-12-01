@@ -64,7 +64,6 @@ import com.android.purebilibili.core.ui.blur.unifiedBlur
 import com.android.purebilibili.core.ui.blur.BlurSurfaceType
 import com.android.purebilibili.core.ui.blur.shouldAllowRuntimeShaderBackedHazeEffect
 import com.android.purebilibili.core.util.FormatUtils
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncUiState
 // Import reusable components from standalone files
 import com.android.purebilibili.feature.video.ui.components.glass.QualitySelectionMenu
 import com.android.purebilibili.feature.video.ui.components.glass.AudioQualitySelectionMenuDialog
@@ -78,6 +77,7 @@ import com.android.purebilibili.feature.video.ui.components.glass.AspectRatioMen
 import com.android.purebilibili.feature.video.ui.components.glass.VideoSettingsPanel
 import com.android.purebilibili.feature.video.ui.components.PlayerEpisodeMenu
 import com.android.purebilibili.feature.video.ui.components.PlayerEpisodeSourceMenu
+import com.android.purebilibili.feature.video.playback.next.episodesInPublishOrder
 import com.android.purebilibili.feature.video.ui.components.resolveCurrentUgcEpisodeLazyListIndex
 import com.android.purebilibili.feature.video.ui.components.LandscapeSidePanel
 import com.android.purebilibili.feature.video.ui.components.landscapeControlCenterGroup
@@ -103,7 +103,7 @@ import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 import com.android.purebilibili.core.ui.components.AppTextButton
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.AppModalPresentation
 import com.android.purebilibili.feature.video.ui.components.PlaybackCdnDiagnostics
@@ -470,7 +470,7 @@ fun VideoPlayerOverlay(
     // Keep the non-inline backdrop slot small. Capturing this screen's locals
     // here exceeds DEX's 255 argument-register limit in synthetic constructors.
     PlayerControlsBackdropHost(
-        enabled = true,
+        enabled = com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
         modifier = Modifier.fillMaxSize(),
     ) {
         VideoPlayerOverlayContent(state, actions)
@@ -483,12 +483,14 @@ private fun VideoPlayerOverlayContent(
     state: VideoPlayerOverlayState,
     actions: VideoPlayerOverlayActions,
 ) {
-    val autoHide = com.android.purebilibili.feature.video.ui.overlay.rememberPlayerControlsAutoHide(4_000L)
     val levelGestureActive = LocalPlayerLevelGestureActive.current
     val player = state.player
     val title = state.title
     val isVisible = state.isVisible
     val onToggleVisible = actions.onToggleVisible
+    val autoHide = if (onToggleVisible != null) {
+        com.android.purebilibili.feature.video.ui.overlay.rememberPlayerControlsAutoHide(4_000L)
+    } else null
     val isFullscreen = state.isFullscreen
     val currentQualityLabel = state.currentQualityLabel
     val qualityLabels = state.qualityLabels
@@ -574,9 +576,6 @@ private fun VideoPlayerOverlayContent(
     val danmakuFullscreenPanelWidthMode = state.danmakuFullscreenPanelWidthMode
     val portraitDanmakuDisplayAreaMode = state.portraitDanmakuDisplayAreaMode
     val danmakuSettingsScope = state.danmakuSettingsScope
-    val showDanmakuSyncSection = state.showDanmakuSyncSection
-    val danmakuCloudSyncEnabled = state.danmakuCloudSyncEnabled
-    val danmakuSyncUiState = state.danmakuSyncUiState
     val onDanmakuOpacityChange = actions.onDanmakuOpacityChange
     val onDanmakuFontScaleChange = actions.onDanmakuFontScaleChange
     val onDanmakuFontWeightChange = actions.onDanmakuFontWeightChange
@@ -603,8 +602,6 @@ private fun VideoPlayerOverlayContent(
     val onDanmakuSmartOcclusionChange = actions.onDanmakuSmartOcclusionChange
     val onDanmakuFullscreenPanelWidthModeChange = actions.onDanmakuFullscreenPanelWidthModeChange
     val onPortraitDanmakuDisplayAreaModeChange = actions.onPortraitDanmakuDisplayAreaModeChange
-    val onDanmakuCloudSyncEnabledChange = actions.onDanmakuCloudSyncEnabledChange
-    val onDanmakuSyncNowClick = actions.onDanmakuSyncNowClick
     val subtitleControlState = state.subtitleControlState
     val subtitleControlCallbacks = actions.subtitleControlCallbacks
     val doubleTapLikeEnabled = state.doubleTapLikeEnabled
@@ -706,9 +703,6 @@ private fun VideoPlayerOverlayContent(
     val hasExternalPlaylist = state.hasExternalPlaylist
     val onExternalPlaylistClick = actions.onExternalPlaylistClick
     val drawerHazeState = state.drawerHazeState
-    val statusBarAmbientFrame = state.statusBarAmbientFrame
-    val statusBarBackdropHeight = state.statusBarBackdropHeight
-    val ambientVideoBoundsInWindow = state.ambientVideoBoundsInWindow
     val onShowDanmakuPool = actions.onShowDanmakuPool
 
     var playerBoundsInWindow by remember(bvid, cid) { mutableStateOf<androidx.compose.ui.unit.IntRect?>(null) }
@@ -747,6 +741,7 @@ private fun VideoPlayerOverlayContent(
     }
     var showChapterList by remember { mutableStateOf(false) }  // 📖 章节列表
     var showCastDialog by remember { mutableStateOf(false) }   // 📺 投屏对话框
+    var showPortraitAiSummarySheet by remember(bvid, cid) { mutableStateOf(false) }
     var activeCastPlugin by remember { mutableStateOf<CastPluginApi?>(null) }
     var activeCastRoute by remember { mutableStateOf<CastPluginRoute?>(null) }
     var lastCastMediaSignature by remember { mutableStateOf<CastMediaSourceSignature?>(null) }
@@ -1040,32 +1035,22 @@ private fun VideoPlayerOverlayContent(
             delay(1000)
         }
     }
-    val showFullscreenLockButton by SettingsManager
-        .getShowFullscreenLockButton(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val showFullscreenScreenshotButton by SettingsManager
-        .getShowFullscreenScreenshotButton(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val showFullscreenBatteryLevel by SettingsManager
-        .getShowFullscreenBatteryLevel(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val showFullscreenTime by SettingsManager
-        .getShowFullscreenTime(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val showFullscreenActionItems by SettingsManager
-        .getShowFullscreenActionItems(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val showOnlineCount by SettingsManager
-        .getShowOnlineCount(context)
-        .collectAsStateWithLifecycle(initialValue = false
-        )
-    val chapterDisplayMode by remember(context) { SettingsManager.getChapterDisplayMode(context) }
-        .collectAsStateWithLifecycle(initialValue = ChapterDisplayMode.WITH_CONTROLS)
+    val overlaySettings by remember(context) {
+        SettingsManager.getPlayerOverlaySettings(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            SettingsManager.PlayerOverlaySettings(
+                immersiveVideoPageStatusBar = SettingsManager.getHideVideoPageStatusBarSync(context),
+            )
+        },
+    )
+    val showFullscreenLockButton = overlaySettings.showFullscreenLockButton
+    val showFullscreenScreenshotButton = overlaySettings.showFullscreenScreenshotButton
+    val showFullscreenBatteryLevel = overlaySettings.showFullscreenBatteryLevel
+    val showFullscreenTime = overlaySettings.showFullscreenTime
+    val showFullscreenActionItems = overlaySettings.showFullscreenActionItems
+    val showOnlineCount = overlaySettings.showOnlineCount
+    val chapterDisplayMode = overlaySettings.chapterDisplayMode
     val showViewPointMarkers = chapterDisplayMode != ChapterDisplayMode.HIDDEN
     val onChapterVisibilityChange: (Boolean) -> Unit = { visible ->
         scope.launch {
@@ -1077,20 +1062,9 @@ private fun VideoPlayerOverlayContent(
             )
         }
     }
-    val bottomProgressBehavior by SettingsManager
-        .getBottomProgressBehavior(context)
-        .collectAsStateWithLifecycle(initialValue = BottomProgressBehavior.ALWAYS_HIDE
-        )
-    val playerControlVisibility by SettingsManager
-        .getPlayerControlVisibilitySettings(context)
-        .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.PlayerControlVisibilitySettings()
-        )
-    val progressPlacement by SettingsManager
-        .getPlayerProgressPlacement(context)
-        .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.PlayerProgressPlacement.ABOVE_CONTROLS
-        )
+    val bottomProgressBehavior = overlaySettings.bottomProgressBehavior
+    val playerControlVisibility = overlaySettings.playerControlVisibility
+    val progressPlacement = overlaySettings.progressPlacement
     val displayedOnlineCount = remember(onlineCount, showOnlineCount) {
         resolveDisplayedOnlineCount(
             onlineCount = onlineCount,
@@ -1124,8 +1098,8 @@ private fun VideoPlayerOverlayContent(
         if (hasExternalPlaylist) navigationPlaylist.map { PiliEpisodeNavigationEntry(it.bvid, it.cid) } else null
     }
     val navigationOuter = remember(ugcSeason, hasExternalPlaylist) {
-        if (hasExternalPlaylist) emptyList() else ugcSeason?.sections?.flatMap { section ->
-            section.episodes.map { PiliEpisodeNavigationEntry(it.bvid, it.cid) }
+        if (hasExternalPlaylist) emptyList() else ugcSeason?.episodesInPublishOrder()?.map {
+            PiliEpisodeNavigationEntry(it.bvid, it.cid)
         }.orEmpty()
     }
     val navigationRelated = remember(relatedVideos, hasExternalPlaylist) {
@@ -1141,10 +1115,7 @@ private fun VideoPlayerOverlayContent(
         )
         sort == com.android.purebilibili.feature.video.ui.components.CollectionSortMode.DESCENDING
     } else collectionSession.isReversed
-    val playbackCompletionBehavior by SettingsManager
-        .getPlaybackCompletionBehavior(context)
-        .collectAsStateWithLifecycle(initialValue = PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC
-        )
+    val playbackCompletionBehavior = overlaySettings.playbackCompletionBehavior
     val nextEpisodeTarget = resolvePiliEpisodeNavigation(
         pages = navigationPages,
         outer = navigationOuter,
@@ -1159,11 +1130,7 @@ private fun VideoPlayerOverlayContent(
         autoContinue = playbackCompletionBehavior == PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC,
     )
     // The legacy preference key now enables the inline-player Haze status-bar backdrop.
-    val immersiveVideoPageStatusBar by SettingsManager
-        .getHideVideoPageStatusBar(context)
-        .collectAsStateWithLifecycle(
-            initialValue = SettingsManager.getHideVideoPageStatusBarSync(context),
-        )
+    val immersiveVideoPageStatusBar = overlaySettings.immersiveVideoPageStatusBar
     val playerChromeStatusBarVisible = !resolveVideoDetailSystemBarsVisibilityPolicy(
         isFullscreenMode = isFullscreen,
         hideVideoPageStatusBar = immersiveVideoPageStatusBar,
@@ -1316,27 +1283,19 @@ private fun VideoPlayerOverlayContent(
     }
     val currentChapterProvider = remember(currentChapterState) { { currentChapterState.value } }
 
-    LaunchedEffect(
-        isVisible,
-        effectiveIsPlaying,
-        isSeekScrubbing,
-        bottomControlFloatingPanelVisible,
-        showCdnDiagnostics,
-        danmakuComposerVisible,
-        levelGestureActive,
-        autoHide.timeoutMillis,
-    ) {
-        val timeout = autoHide.timeoutMillis ?: return@LaunchedEffect
-        if (!danmakuComposerVisible && !levelGestureActive && !showCdnDiagnostics &&
-            shouldAutoHideInlineControlsAfterDelay(
-                controlsVisible = isVisible,
-                isPlaying = effectiveIsPlaying,
-                isSeekScrubbing = isSeekScrubbing,
-                floatingPanelVisible = bottomControlFloatingPanelVisible
-            )
+    if (autoHide != null && onToggleVisible != null) {
+        LaunchedEffect(
+            isVisible,
+            effectiveIsPlaying,
+            isSeekScrubbing,
+            bottomControlFloatingPanelVisible,
+            showCdnDiagnostics,
+            danmakuComposerVisible,
+            levelGestureActive,
+            autoHide.timeoutMillis,
         ) {
-            delay(timeout)
-            if (autoHide.canHide() && !danmakuComposerVisible && !levelGestureActive && !showCdnDiagnostics &&
+            val timeout = autoHide.timeoutMillis ?: return@LaunchedEffect
+            if (!danmakuComposerVisible && !levelGestureActive && !showCdnDiagnostics &&
                 shouldAutoHideInlineControlsAfterDelay(
                     controlsVisible = isVisible,
                     isPlaying = effectiveIsPlaying,
@@ -1344,7 +1303,17 @@ private fun VideoPlayerOverlayContent(
                     floatingPanelVisible = bottomControlFloatingPanelVisible
                 )
             ) {
-                onToggleVisible()
+                delay(timeout)
+                if (autoHide.canHide() && !danmakuComposerVisible && !levelGestureActive && !showCdnDiagnostics &&
+                    shouldAutoHideInlineControlsAfterDelay(
+                        controlsVisible = isVisible,
+                        isPlaying = effectiveIsPlaying,
+                        isSeekScrubbing = isSeekScrubbing,
+                        floatingPanelVisible = bottomControlFloatingPanelVisible
+                    )
+                ) {
+                    onToggleVisible()
+                }
             }
         }
     }
@@ -1438,21 +1407,11 @@ private fun VideoPlayerOverlayContent(
 
     Box(
         modifier = Modifier
-            .then(autoHide.focusModifier)
+            .then(autoHide?.focusModifier ?: Modifier)
             .fillMaxSize()
             .onVisibilityChanged(minFractionVisible = 0f) { progressInViewport = it }
             .playerActionBounds { playerBoundsInWindow = it },
     ) {
-        if (!isFullscreen) {
-            ImmersiveStatusBarBackdrop(
-                ambientFrame = statusBarAmbientFrame,
-                height = statusBarBackdropHeight,
-                useAmbientHaze = immersiveVideoPageStatusBar,
-                videoBoundsInWindow = ambientVideoBoundsInWindow,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-        }
-
         // --- 1. 顶部渐变遮罩 ---
         AnimatedVisibility(
             visible = isVisible,
@@ -1577,6 +1536,8 @@ private fun VideoPlayerOverlayContent(
                         showInteractiveActions = showFullscreenActionItems,
                         likeCount = state.likeCount.takeIf { state.engagementCountsKnown },
                         favoriteCount = state.favoriteCount.takeIf { state.engagementCountsKnown },
+                        coinCount = state.totalCoinCount.takeIf { state.engagementCountsKnown },
+                        shareCount = state.shareCount.takeIf { state.engagementCountsKnown },
                         commentCount = state.commentCount.takeIf { state.engagementCountsKnown },
                         onBack = onBack,
                         onHomeClick = actions.onHomeClick,
@@ -1599,7 +1560,18 @@ private fun VideoPlayerOverlayContent(
                             }
                         },
                         onCommentClick = onLandscapeCommentClick,
+                        onAiSummaryClick = if (bvid.isNotBlank()) ({
+                            if (isFullscreen) {
+                                if (landscapeCommentPanelVisible) onLandscapeCommentClick?.invoke()
+                                if (endDrawerVisible && endDrawerInitialTab == 2) onDismissEndDrawer()
+                                else onShowEndDrawer(2)
+                            } else {
+                                showPortraitAiSummarySheet = true
+                            }
+                        }) else null,
+                        aiSummaryVisible = (endDrawerVisible && endDrawerInitialTab == 2) || showPortraitAiSummarySheet,
                         isLoggedIn = isLoggedIn,
+                        onAudioClick = onAudioOnlyToggle,
                         onCastClick = onCastClickAction,
                         showCastButton = playerControlVisibility.showCastButton,
                         onMoreClick = {
@@ -1637,6 +1609,12 @@ private fun VideoPlayerOverlayContent(
                         .align(Alignment.BottomStart)
                         .onSizeChanged { onBottomControlsSizeChanged(it.height) }
                 ) {
+                    CompositionLocalProvider(
+                        LocalVideoProgressScrubbingConfig provides VideoProgressScrubbingConfig(
+                            fineScrubbingEnabled = overlaySettings.progressFineScrubbingEnabled,
+                            snapAndOriginCancelEnabled = overlaySettings.progressSnapAndOriginCancelEnabled,
+                        )
+                    ) {
                     key(player, bvid, cid) {
                     BottomControlBar(
                     onSelectionMenuSource = { secondaryMenuSource = it },
@@ -1732,6 +1710,8 @@ private fun VideoPlayerOverlayContent(
                     onViewPointsToggle = { onChapterVisibilityChange(!showViewPointMarkers) },
                     sponsorMarkers = sponsorMarkers,
                     pbpRidgeSamples = pbpRidgeSamples,
+                    abLoopPointAMs = state.abLoopState.pointAMs,
+                    abLoopPointBMs = state.abLoopState.pointBMs,
                     currentChapterProvider = { if (showViewPointMarkers) currentChapterProvider() else null },
                     onChapterClick = { showChapterList = true },
                     // 📱 [新增] 竖屏全屏模式
@@ -1743,7 +1723,7 @@ private fun VideoPlayerOverlayContent(
                     onCdnDiagnosticsClick = { showCdnDiagnostics = true },
                     onPlayerSettingsClick = {
                         onDismissEndDrawer()
-                        if (landscapeCommentPanelVisible) onLandscapeCommentClick()
+                        if (landscapeCommentPanelVisible) onLandscapeCommentClick?.invoke()
                         showVideoSettings = true
                     },
                     // 🔁 [新增] 播放模式
@@ -1759,6 +1739,7 @@ private fun VideoPlayerOverlayContent(
                     },
                     progressPlacement = effectiveProgressPlacement
                 )
+                    }
                     }
                 }
             }
@@ -1783,25 +1764,42 @@ private fun VideoPlayerOverlayContent(
         val centerPlaybackSupported = (isFullscreen ||
             configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) &&
             com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
-        val hideCenterPlayback = if (centerPlaybackSupported) rememberHideGlassCenterPlayback() else true
+        val hideCenterPlayback = if (centerPlaybackSupported) rememberHideCenterPlayback() else true
+        val loadingIndicatorsActive = visualWorkActive && progressInViewport
+        val showRebufferingIndicator = loadingIndicatorsActive && shouldShowBufferingIndicator(
+            isBuffering = isBuffering,
+            isQualitySwitching = isQualitySwitching,
+            playWhenReady = player.playWhenReady,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
+            suppressTransientOverlays = suppressTransientOverlaysForTransition,
+        ) && centerLoadingUiState == null && !state.startupLoadingActive && !player.isPlaying
+        val showCenterLoadingBadge = loadingIndicatorsActive && !pluginPlaybackStatus.first &&
+            !suppressTransientOverlaysForTransition &&
+            !state.startupLoadingActive && !player.isPlaying && hasRenderedFirstFrame &&
+            (showRebufferingIndicator || centerLoadingUiState != null)
+
         val showCenterPlaybackControl = centerPlaybackSupported && !hideCenterPlayback && showPlayerChrome &&
             (pluginPlaybackStatus.first || player.playbackState == Player.STATE_READY ||
                 player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_ENDED) &&
             !isSeekScrubbing && !endDrawerVisible && !landscapeCommentPanelVisible && !showInsightDetails
+        val tabletopUpperHeight = com.android.purebilibili.core.util.LocalTabletopVideoHostHeightDp.current
         if (centerPlaybackSupported) {
             com.android.purebilibili.feature.video.ui.overlay.CenterPlaybackControl(
                 visible = showCenterPlaybackControl,
+                loading = showCenterLoadingBadge,
                 isPlaying = effectiveIsPlaying,
                 onPlayPause = { togglePlayPause() },
                 diameter = if (isFullscreen) 72.dp else 56.dp,
-                modifier = Modifier.align(Alignment.Center),
-                isBuffering = !pluginPlaybackStatus.first && player.playWhenReady &&
-                    (player.playbackState == Player.STATE_BUFFERING || centerLoadingUiState != null),
+                modifier = if (tabletopUpperHeight != null) {
+                    Modifier.padding(top = tabletopUpperHeight, bottom = 72.dp)
+                } else {
+                    Modifier.align(Alignment.Center)
+                },
             )
         }
 
         // --- 3.5 🔒 [新增] 屏幕锁定按钮 (仅全屏模式) ---
-        if (isFullscreen && showFullscreenLockButton) {
+        if (isFullscreen && (showFullscreenLockButton || isScreenLocked)) {
             AnimatedVisibility(
                 visible = isVisible && !danmakuComposerVisible,  // 锁定后按控制栏状态自动隐藏
                 enter = fadeIn(OverlayControlFadeSpec),
@@ -1847,6 +1845,49 @@ private fun VideoPlayerOverlayContent(
                 }
             }
         }
+
+        var softwareOverloadBannerVisible by remember(bvid, cid) { mutableStateOf(false) }
+        com.android.purebilibili.feature.video.ui.overlay.SoftwareDecodeOverloadOverlayHost(
+            bvid = bvid,
+            cid = cid,
+            debugInfo = debugInfo,
+            currentQuality = currentQuality,
+            qualityIds = qualityIds,
+            qualityLabels = qualityLabels,
+            switchableQualityIds = switchableQualityIds,
+            isScreenLocked = isScreenLocked,
+            suppressTransientOverlays = suppressTransientOverlaysForTransition,
+            onQualitySelected = onQualitySelected,
+            onReloadVideo = actions.onReloadVideo,
+            onVisibilityChanged = { softwareOverloadBannerVisible = it },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(
+                    top = overlayVisualPolicy.statsTopPaddingDp.dp,
+                    start = 12.dp,
+                    end = 12.dp,
+                ),
+        )
+        com.android.purebilibili.feature.video.ui.overlay.WeakNetworkDegradeOverlayHost(
+            player = player,
+            mediaKey = "$bvid:$cid",
+            currentQuality = currentQuality,
+            qualityIds = qualityIds,
+            qualityLabels = qualityLabels,
+            switchableQualityIds = switchableQualityIds,
+            isScreenLocked = isScreenLocked,
+            suppressTransientOverlays = suppressTransientOverlaysForTransition,
+            suppressedByHigherPriorityBanner = softwareOverloadBannerVisible,
+            isBufferingSuppressed = isSeekScrubbing || isQualitySwitching,
+            onSelectLowerQuality = { target -> onQualitySelected(target.index) },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(
+                    top = overlayVisualPolicy.statsTopPaddingDp.dp,
+                    start = 12.dp,
+                    end = 12.dp,
+                ),
+        )
 
         val showInsightHud = shouldShowPlaybackInsightHud(
             mode = insightMode,
@@ -2027,86 +2068,74 @@ private fun VideoPlayerOverlayContent(
             }
         }
 
-        // --- 5.4  缓冲加载指示器 ---
-        AnimatedVisibility(
-            visible = shouldShowBufferingIndicator(
-                isBuffering = isBuffering,
-                isQualitySwitching = isQualitySwitching,
-                playWhenReady = player.playWhenReady,
-                hasRenderedFirstFrame = hasRenderedFirstFrame,
-                suppressTransientOverlays = suppressTransientOverlaysForTransition,
-            ) && centerLoadingUiState == null && !showCenterPlaybackControl,
-            modifier = Modifier.align(Alignment.Center),
-            // 首帧前整段不参与合成，出现时也硬切：淡入会让「已有画面后的再缓冲」
-            // 看起来像又一次进场闪烁。
-            enter = EnterTransition.None,
-            exit = fadeOut(OverlayControlFadeSpec)
-        ) {
-            BiliTvBufferingIndicator(
-                tint = centerLoadingVisualState.indicatorColor,
-                bufferedProvider = { progressProvider().buffered },
-            )
+        val glassCenterIndicatorHostModifier = if (tabletopUpperHeight != null) {
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(tabletopUpperHeight)
+        } else {
+            Modifier.fillMaxSize()
         }
-
-        AnimatedVisibility(
-            visible = centerLoadingUiState != null && !showCenterPlaybackControl,
-            modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(OverlayControlFadeSpec),
-            exit = fadeOut(OverlayControlFadeSpec)
-        ) {
-            val loadingState = centerLoadingUiState ?: return@AnimatedVisibility
-            Box(modifier = Modifier.padding(overlayVisualPolicy.qualitySwitchOuterPaddingDp.dp)) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(
-                        horizontal = overlayVisualPolicy.qualitySwitchContentHorizontalPaddingDp.dp,
-                        vertical = overlayVisualPolicy.qualitySwitchContentVerticalPaddingDp.dp
-                    )
-                ) {
-                    BiliTvAnimatedBufferingIndicator(tint = centerLoadingVisualState.indicatorColor)
-                    Spacer(modifier = Modifier.height(overlayVisualPolicy.qualitySwitchContentSpacingDp.dp))
-                    AppText(
-                        text = loadingState.primaryText,
-                        color = centerLoadingVisualState.primaryTextColor,
-                        fontSize = overlayVisualPolicy.qualitySwitchMessageFontSp.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    loadingState.secondaryText?.let { secondaryText ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        AppText(
-                            text = secondaryText,
-                            color = centerLoadingVisualState.secondaryTextColor,
-                            fontSize = (overlayVisualPolicy.qualitySwitchMessageFontSp - 1).sp,
-                            fontWeight = FontWeight.Medium
+        val glassCenterBufferingSlot = resolveCenterBufferingSlotState(
+            loadingIndicatorsActive = loadingIndicatorsActive,
+            showCenterPlaybackControl = showCenterPlaybackControl,
+            startupLoadingActive = state.startupLoadingActive,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
+            showRebufferingIndicator = showRebufferingIndicator,
+            centerLoadingUiState = centerLoadingUiState,
+            isQualitySwitching = isQualitySwitching,
+        )
+        var lastGlassCenterBufferingSlot by remember {
+            mutableStateOf<com.android.purebilibili.feature.video.ui.overlay.CenterBufferingSlotState?>(null)
+        }
+        if (glassCenterBufferingSlot != null) {
+            lastGlassCenterBufferingSlot = glassCenterBufferingSlot
+        }
+        Box(modifier = glassCenterIndicatorHostModifier, contentAlignment = Alignment.Center) {
+            // --- 5.4 / 5.5 单槽互斥居中缓冲加载指示器 ---
+            AnimatedVisibility(
+                visible = glassCenterBufferingSlot != null,
+                // 首帧前整段不参与合成，出现时硬切避免已有画面后的再缓冲闪烁；
+                // 所有居中缓冲态共用单槽，彻底避免淡入淡出期间叠出两个缓冲组件。
+                enter = EnterTransition.None,
+                exit = fadeOut(OverlayControlFadeSpec),
+            ) {
+                if (!loadingIndicatorsActive || showCenterPlaybackControl || state.startupLoadingActive || !hasRenderedFirstFrame) {
+                    return@AnimatedVisibility
+                }
+                when (val activeSlot = glassCenterBufferingSlot ?: lastGlassCenterBufferingSlot ?: return@AnimatedVisibility) {
+                    com.android.purebilibili.feature.video.ui.overlay.CenterBufferingSlotState.Rebuffering -> {
+                        BiliTvBufferingIndicator(
+                            tint = centerLoadingVisualState.indicatorColor,
+                            bufferedProvider = { progressProvider().buffered },
                         )
                     }
-                }
-            }
-        }
-
-        // --- 5.5  清晰度切换中 Loading 指示器 ---
-        AnimatedVisibility(
-            visible = isQualitySwitching && centerLoadingUiState == null && !showCenterPlaybackControl,
-            modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(OverlayControlFadeSpec),
-            exit = fadeOut(OverlayControlFadeSpec)
-        ) {
-            Box(modifier = Modifier.padding(overlayVisualPolicy.qualitySwitchOuterPaddingDp.dp)) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(
-                        horizontal = overlayVisualPolicy.qualitySwitchContentHorizontalPaddingDp.dp,
-                        vertical = overlayVisualPolicy.qualitySwitchContentVerticalPaddingDp.dp
-                    )
-                ) {
-                    BiliTvAnimatedBufferingIndicator(tint = centerLoadingVisualState.indicatorColor)
-                    Spacer(modifier = Modifier.height(overlayVisualPolicy.qualitySwitchContentSpacingDp.dp))
-                    AppText(
-                        text = "正在切换清晰度...",
-                        color = centerLoadingVisualState.primaryTextColor,
-                        fontSize = overlayVisualPolicy.qualitySwitchMessageFontSp.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    is com.android.purebilibili.feature.video.ui.overlay.CenterBufferingSlotState.DetailedLoading -> {
+                        Box(modifier = Modifier.padding(overlayVisualPolicy.qualitySwitchOuterPaddingDp.dp)) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(
+                                    horizontal = overlayVisualPolicy.qualitySwitchContentHorizontalPaddingDp.dp,
+                                    vertical = overlayVisualPolicy.qualitySwitchContentVerticalPaddingDp.dp
+                                )
+                            ) {
+                                BiliTvAnimatedBufferingIndicator(tint = centerLoadingVisualState.indicatorColor)
+                                Spacer(modifier = Modifier.height(overlayVisualPolicy.qualitySwitchContentSpacingDp.dp))
+                                AppText(
+                                    text = activeSlot.primaryText,
+                                    color = centerLoadingVisualState.primaryTextColor,
+                                    fontSize = overlayVisualPolicy.qualitySwitchMessageFontSp.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                activeSlot.secondaryText?.let { secondaryText ->
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    AppText(
+                                        text = secondaryText,
+                                        color = centerLoadingVisualState.secondaryTextColor,
+                                        fontSize = (overlayVisualPolicy.qualitySwitchMessageFontSp - 1).sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2223,6 +2252,9 @@ private fun VideoPlayerOverlayContent(
                 showAdvancedSection = true,
                 fontWeight = danmakuFontWeight,
                 speed = danmakuSpeed,
+                timeOffsetMs = state.danmakuTimeOffsetMs,
+                onTimeOffsetMsChange = actions.onDanmakuTimeOffsetMsChange,
+                onExportDanmaku = actions.onExportDanmaku,
                 displayArea = danmakuDisplayArea,
                 strokeWidth = danmakuStrokeWidth,
                 lineHeight = danmakuLineHeight,
@@ -2247,9 +2279,6 @@ private fun VideoPlayerOverlayContent(
                 smartOcclusion = danmakuSmartOcclusion,
                 fullscreenWidthMode = danmakuFullscreenPanelWidthMode,
                 portraitDisplayAreaMode = portraitDanmakuDisplayAreaMode,
-                showSyncSection = showDanmakuSyncSection,
-                cloudSyncEnabled = danmakuCloudSyncEnabled,
-                syncUiState = danmakuSyncUiState,
                 onSliderPreview = actions.onDanmakuSliderPreview,
                 onOpacityChange = onDanmakuOpacityChange,
                 onFontScaleChange = onDanmakuFontScaleChange,
@@ -2277,8 +2306,6 @@ private fun VideoPlayerOverlayContent(
                 onSmartOcclusionChange = onDanmakuSmartOcclusionChange,
                 onFullscreenWidthModeChange = onDanmakuFullscreenPanelWidthModeChange,
                 onPortraitDisplayAreaModeChange = onPortraitDanmakuDisplayAreaModeChange,
-                onCloudSyncEnabledChange = onDanmakuCloudSyncEnabledChange,
-                onSyncNowClick = onDanmakuSyncNowClick,
                 onShowDanmakuPool = onShowDanmakuPool?.let { action ->
                     {
                         showDanmakuSettings = false
@@ -2341,6 +2368,10 @@ private fun VideoPlayerOverlayContent(
                 isFullscreen = isFullscreen,
                 sleepTimerMinutes = sleepTimerMinutes,
                 onSleepTimerChange = onSleepTimerChange,
+                abLoopState = state.abLoopState,
+                onSetAbLoopPointA = actions.onSetAbLoopPointA,
+                onSetAbLoopPointB = actions.onSetAbLoopPointB,
+                onClearAbLoop = actions.onClearAbLoop,
                 onReload = onReloadVideo,
                 onDanmakuSettingsClick = {
                     showVideoSettings = false
@@ -2374,8 +2405,10 @@ private fun VideoPlayerOverlayContent(
                 },
                 isFlippedHorizontal = isFlippedHorizontal,
                 isFlippedVertical = isFlippedVertical,
+                videoScale = state.videoScale,
                 onFlipHorizontal = onFlipHorizontal,
                 onFlipVertical = onFlipVertical,
+                onVideoScaleChange = actions.onVideoScaleChange,
                 isAudioOnly = isAudioOnly,
                 onAudioOnlyToggle = onAudioOnlyToggle,
                 //  CDN 线路切换
@@ -2518,6 +2551,12 @@ private fun VideoPlayerOverlayContent(
             onDismiss = onDismissEndDrawer,
             relatedVideos = relatedVideos,
             ugcSeason = ugcSeason,
+            aiSummary = state.aiSummary,
+            aiSummaryPrompt = state.aiSummaryPrompt,
+            onTimestampClick = { seconds ->
+                val targetMs = (seconds * 1000L).coerceAtLeast(0L)
+                onSeekTo?.invoke(targetMs) ?: player.seekTo(targetMs)
+            },
             currentBvid = bvid,
             currentCid = cid,
             initialSelectedTab = endDrawerInitialTab,
@@ -2533,6 +2572,37 @@ private fun VideoPlayerOverlayContent(
             hazeState = drawerHazeState,
             modifier = Modifier.align(Alignment.CenterEnd)
         )
+
+        if (showPortraitAiSummarySheet) {
+            com.android.purebilibili.core.ui.AppModalBottomSheet(
+                onDismissRequest = { showPortraitAiSummarySheet = false },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .navigationBarsPadding(),
+                ) {
+                    AppText(
+                        text = "AI 总结",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppContentColors.primaryText(),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    com.android.purebilibili.feature.video.ui.section.LandscapeAiSummaryDrawerContent(
+                        aiSummary = state.aiSummary,
+                        aiSummaryPrompt = state.aiSummaryPrompt,
+                        onTimestampClick = { seconds ->
+                            val targetMs = (seconds * 1000L).coerceAtLeast(0L)
+                            onSeekTo?.invoke(targetMs) ?: player.seekTo(targetMs)
+                            showPortraitAiSummarySheet = false
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
 
         // --- 12. 📺 投屏对话框 ---
         val currentCastSignature = remember(currentAid, cid, currentQuality, currentVideoUrl, currentAudioUrl) {
@@ -2989,6 +3059,9 @@ fun LandscapeEndDrawer(
     // Data
     relatedVideos: List<com.android.purebilibili.data.model.response.RelatedVideo>,
     ugcSeason: com.android.purebilibili.data.model.response.UgcSeason?,
+    aiSummary: com.android.purebilibili.data.model.response.AiSummaryData? = null,
+    aiSummaryPrompt: com.android.purebilibili.feature.video.viewmodel.AiSummaryPromptState? = null,
+    onTimestampClick: ((Long) -> Unit)? = null,
     currentBvid: String,
     currentCid: Long,
     initialSelectedTab: Int = 0,
@@ -3005,51 +3078,50 @@ fun LandscapeEndDrawer(
     modifier: Modifier = Modifier,
     closeProgress: androidx.compose.runtime.MutableFloatState = remember { mutableFloatStateOf(1f) },
 ) {
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val widthSizeClass = remember(configuration.screenWidthDp) {
-        com.android.purebilibili.core.util.resolveWindowWidthSizeClass(
-            configuration.screenWidthDp.dp
-        )
-    }
-    val foldPosture = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current.posture
-    val deviceUiProfile = remember(widthSizeClass, foldPosture) {
-        resolveDeviceUiProfile(
-            widthSizeClass = widthSizeClass,
-            foldPosture = foldPosture,
-        )
-    }
-    val cardAnimationEnabled by SettingsManager
-        .getCardAnimationEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = true
-        )
-    val overlayMotionTier = resolveEffectiveMotionTier(
-        baseTier = deviceUiProfile.motionTier,
-        animationEnabled = cardAnimationEnabled
-    )
-    val layoutPolicy = remember(configuration.screenWidthDp) {
-        resolveLandscapeEndDrawerLayoutPolicy(
-            widthDp = configuration.screenWidthDp
-        )
-    }
-    val useDarkDrawerOverlay = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val drawerOverlayColor = if (useDarkDrawerOverlay) {
-        Color(0xCC11141A)
-    } else {
-        Color(0xBFF6F8FC)
-    }
-    val dividerColor = if (useDarkDrawerOverlay) {
-        Color.White.copy(alpha = 0.12f)
-    } else {
-        Color.Black.copy(alpha = 0.10f)
-    }
-    var requestDrawerDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(OverlayControlFadeSpec),
         exit = fadeOut(OverlayControlFadeSpec),
         modifier = modifier
     ) {
+        val context = LocalContext.current
+        val configuration = LocalConfiguration.current
+        val widthSizeClass = remember(configuration.screenWidthDp) {
+            com.android.purebilibili.core.util.resolveWindowWidthSizeClass(
+                configuration.screenWidthDp.dp
+            )
+        }
+        val foldPosture = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current.posture
+        val deviceUiProfile = remember(widthSizeClass, foldPosture) {
+            resolveDeviceUiProfile(
+                widthSizeClass = widthSizeClass,
+                foldPosture = foldPosture,
+            )
+        }
+        val cardAnimationEnabled by remember(context) {
+            SettingsManager.getCardAnimationEnabled(context)
+        }.collectAsStateWithLifecycle(initialValue = true)
+        val overlayMotionTier = resolveEffectiveMotionTier(
+            baseTier = deviceUiProfile.motionTier,
+            animationEnabled = cardAnimationEnabled
+        )
+        val layoutPolicy = remember(configuration.screenWidthDp) {
+            resolveLandscapeEndDrawerLayoutPolicy(
+                widthDp = configuration.screenWidthDp
+            )
+        }
+        val useDarkDrawerOverlay = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val drawerOverlayColor = if (useDarkDrawerOverlay) {
+            Color(0xCC11141A)
+        } else {
+            Color(0xBFF6F8FC)
+        }
+        val dividerColor = if (useDarkDrawerOverlay) {
+            Color.White.copy(alpha = 0.12f)
+        } else {
+            Color.Black.copy(alpha = 0.10f)
+        }
+        var requestDrawerDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
         Row(modifier = Modifier.fillMaxSize()) {
             // 点击空白处关闭
             Box(
@@ -3165,22 +3237,29 @@ fun LandscapeEndDrawer(
 
                     // 2. Tab Row
                     val hasSeason = ugcSeason != null && ugcSeason.sections.isNotEmpty()
-                    var selectedTab by remember { mutableIntStateOf(0) } // 0: 推荐, 1: 合集
-                    LaunchedEffect(visible, initialSelectedTab, hasSeason) {
+                    val showAiSummaryTab = currentBvid.isNotBlank()
+                    var selectedTab by remember { mutableIntStateOf(0) } // 0: 推荐, 1: 合集, 2: AI 总结
+                    LaunchedEffect(visible, initialSelectedTab, hasSeason, showAiSummaryTab) {
                         if (visible) {
-                            selectedTab = if (hasSeason) initialSelectedTab.coerceIn(0, 1) else 0
+                            selectedTab = when {
+                                initialSelectedTab == 2 && showAiSummaryTab -> 2
+                                initialSelectedTab == 1 && hasSeason -> 1
+                                else -> 0
+                            }
                         }
                     }
 
-                    if (hasSeason) {
+                    val tabOptions = buildList {
+                        add(AppSegmentOption(0, "推荐视频"))
+                        if (hasSeason) add(AppSegmentOption(1, "合集列表"))
+                        if (showAiSummaryTab) add(AppSegmentOption(2, "AI 总结"))
+                    }
+                    if (tabOptions.size > 1) {
                         AppThemeAdaptiveTabRow(
                             // Glass indicator fills the measured slot; native geometry keeps its defaults.
                             liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
                             role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
-                            options = listOf(
-                                AppSegmentOption(0, "推荐视频"),
-                                AppSegmentOption(1, "合集列表"),
-                            ),
+                            options = tabOptions,
                             selectedValue = selectedTab,
                             onSelectionChange = { selectedTab = it },
                             modifier = Modifier
@@ -3203,7 +3282,14 @@ fun LandscapeEndDrawer(
 
                     // 3. 列表内容
                     Box(modifier = Modifier.weight(1f).landscapeControlCenterGroup(index = 2)) {
-                        if (selectedTab == 0) {
+                        if (selectedTab == 2) {
+                            com.android.purebilibili.feature.video.ui.section.LandscapeAiSummaryDrawerContent(
+                                aiSummary = aiSummary,
+                                aiSummaryPrompt = aiSummaryPrompt,
+                                onTimestampClick = onTimestampClick,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (selectedTab == 0) {
                             // 推荐视频列表（滚动位置跨抽屉开关保留）
                             val relatedListState = rememberSaveable(
                                 saver = LazyListState.Saver
@@ -3353,10 +3439,9 @@ private fun TripleLikeInteractionButton(
     val likeFilledIcon = rememberAppLikeFilledIcon()
 
     var isLongPressing by remember { mutableStateOf(false) }
-    var longPressProgress by remember { mutableFloatStateOf(0f) }
     val progressDuration = 1500
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = if (isLongPressing) 1f else 0f,
         animationSpec = if (isLongPressing) {
             androidx.compose.animation.core.tween(durationMillis = progressDuration, easing = LinearEasing)
@@ -3372,10 +3457,7 @@ private fun TripleLikeInteractionButton(
             }
         }
     )
-
-    LaunchedEffect(animatedProgress) {
-        longPressProgress = animatedProgress
-    }
+    val longPressProgress = animatedProgressState.value
 
     LaunchedEffect(isLongPressing) {
         if (isLongPressing) {

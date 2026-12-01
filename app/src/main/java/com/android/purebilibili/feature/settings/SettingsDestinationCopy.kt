@@ -15,8 +15,8 @@ data class SettingsDestinationCopy(
 internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDestinationCopy = when (target) {
     // 场景级分组（分类页聚合入口）:标题与根分类名保持一致,子页另用更具体的名称
     SettingsSearchTarget.INTERFACE_THEME -> SettingsDestinationCopy(
-        title = "外观与动画",
-        summary = "主题、文字大小、图标、动画与振动",
+        title = SettingsRootCategory.APPEARANCE_THEME.title,
+        summary = SettingsRootCategory.APPEARANCE_THEME.subtitle,
     )
     SettingsSearchTarget.NAVIGATION -> SettingsDestinationCopy(
         title = "导航布局",
@@ -45,7 +45,7 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
 
     // 目的地页面与行入口
     SettingsSearchTarget.APPEARANCE -> SettingsDestinationCopy(
-        title = "外观设置",
+        title = SettingsRootCategory.APPEARANCE_THEME.title,
         summary = "选择界面风格、颜色、字体、显示大小和启动画面",
     )
     SettingsSearchTarget.PLAYBACK -> SettingsDestinationCopy(
@@ -57,8 +57,8 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
         summary = "选择底栏和顶部入口，并调整图标、文字和顺序",
     )
     SettingsSearchTarget.ANIMATION -> SettingsDestinationCopy(
-        title = "动画与触感",
-        summary = "页面动画、振动反馈和玻璃效果",
+        title = SettingsRootCategory.ANIMATION_HAPTICS.title,
+        summary = SettingsRootCategory.ANIMATION_HAPTICS.subtitle,
     )
     SettingsSearchTarget.FULLSCREEN_GESTURE -> SettingsDestinationCopy(
         title = "全屏与手势",
@@ -88,6 +88,10 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
         title = "消息通知",
         summary = "后台消息、关注更新与开播提醒",
     )
+    SettingsSearchTarget.CUSTOM_PUSH -> SettingsDestinationCopy(
+        title = "自建推送",
+        summary = "通过 UnifiedPush 或 FCM 接收自建服务器的端到端加密通知",
+    )
     SettingsSearchTarget.BLOCKED_LIST -> SettingsDestinationCopy(
         title = "黑名单管理",
         summary = "管理已屏蔽的 UP 主",
@@ -98,7 +102,7 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
     )
     SettingsSearchTarget.WEBDAV_BACKUP -> SettingsDestinationCopy(
         title = "WebDAV 云备份",
-        summary = "备份与恢复设置和插件",
+        summary = "本地 ZIP、面对面扫码传输与 WebDAV 云端备份",
     )
     SettingsSearchTarget.DOWNLOAD_PATH -> SettingsDestinationCopy(
         title = "下载位置",
@@ -113,8 +117,8 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
         summary = "清理应用缓存并设置自动清理周期与容量上限",
     )
     SettingsSearchTarget.PLUGINS -> SettingsDestinationCopy(
-        title = "插件中心",
-        summary = "安装、启用和管理扩展功能",
+        title = "插件中心 (Beta)",
+        summary = "Beta 测试 · 安装、启用和管理装扮与 .bpx 扩展功能",
     )
     SettingsSearchTarget.EXPORT_LOGS -> SettingsDestinationCopy(
         title = "导出日志",
@@ -144,6 +148,14 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
         title = "使用技巧",
         summary = "了解不容易发现的快捷操作和进阶功能",
     )
+    SettingsSearchTarget.KEYBOARD_SHORTCUTS -> SettingsDestinationCopy(
+        title = "键盘快捷键",
+        summary = "外接键盘时快速打开搜索、切换底栏项",
+    )
+    SettingsSearchTarget.GAMEPAD_CONTROL -> SettingsDestinationCopy(
+        title = "手柄控制",
+        summary = "Xbox / PlayStation / Switch 手柄适配、提示栏与自定义键位",
+    )
     SettingsSearchTarget.OPEN_LINKS -> SettingsDestinationCopy(
         title = "默认打开链接",
         summary = "用 BiliPai 打开 B 站链接",
@@ -166,6 +178,6 @@ internal fun settingsDestinationCopy(target: SettingsSearchTarget): SettingsDest
     )
     SettingsSearchTarget.NEARBY_HANDOFF -> SettingsDestinationCopy(
         title = com.android.purebilibili.feature.nearby.NEARBY_TITLE,
-        summary = "局域网配对、加密接力与已信任设备",
+        summary = "手机与平板局域网加密配对、双向接力续播",
     )
 }

@@ -11,11 +11,13 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.BatteryManager
 import com.android.purebilibili.core.ui.components.appGlassMenuSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appCombinedClickable
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -24,19 +26,28 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
+import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.core.ui.components.rememberFollowActionWithConfirmation
+import com.android.purebilibili.feature.video.ui.feedback.followActionAnchor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,9 +56,11 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.currentStateAsState
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppIcons
 import androidx.compose.ui.unit.constrainHeight
@@ -59,10 +72,11 @@ import com.android.purebilibili.feature.video.ui.components.PiliPlusDanmakuSetti
 import com.android.purebilibili.feature.video.ui.components.PiliPlusDanmakuSendIcon
 import com.android.purebilibili.feature.video.ui.feedback.likeBurstAnchor
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.material.icons.outlined.Home
+
+private const val TopShortcutButtonSizeDp = 34
 
 /**
  * Shared Android PiliPlus HeaderControl for inline/fullscreen and portrait/landscape.
@@ -106,6 +120,7 @@ fun TopControlBar(
     moreMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
     danmakuMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
     onAudioClick: (() -> Unit)? = null,
+    isAudioOnly: Boolean = false,
     onSendDanmakuClick: (() -> Unit)? = null,
     danmakuEnabled: Boolean = true,
     onDanmakuToggle: (() -> Unit)? = null,
@@ -122,8 +137,22 @@ fun TopControlBar(
     onSponsorSegmentsClick: (() -> Unit)? = null,
     onCommentClick: (() -> Unit)? = null,
     onRelatedVideosClick: (() -> Unit)? = null,
+    onAiSummaryClick: (() -> Unit)? = null,
+    coinCount: Long? = null,
+    shareCount: Long? = null,
     commentsVisible: Boolean = false,
     relatedVideosVisible: Boolean = false,
+    aiSummaryVisible: Boolean = false,
+    simplifiedPortrait: Boolean = false,
+    authorKey: String = "",
+    authorName: String = "",
+    authorFace: String = "",
+    isFollowing: Boolean = false,
+    followStatusKnown: Boolean = false,
+    onFollowClick: () -> Unit = {},
+    extraActions: (@Composable () -> Unit)? = null,
+    topShortcut: (@Composable () -> Unit)? = null,
+    onTopShortcutCapacityChanged: ((Boolean) -> Unit)? = null,
 ) {
     val policy = resolveTopControlBarLayoutPolicy(
         isPortrait = isPortrait,
@@ -134,15 +163,20 @@ fun TopControlBar(
         showFullscreenActionItems = showInteractiveActions,
     )
     val visibleCounts = rememberVisibleFullscreenCounts()
+    val visibleTopBarItems = rememberVisibleFullscreenTopBarItems()
     val showCounts = isFullscreen
     fun visibleCount(kind: com.android.purebilibili.core.store.FullscreenActionCount, value: Long?): Long? =
         value.takeIf { showCounts && kind in visibleCounts }
+    fun showTopItem(item: com.android.purebilibili.core.store.FullscreenTopBarItem): Boolean =
+        !isFullscreen || isPortrait || item in visibleTopBarItems
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val hostStarted = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-    val clockVisible = policy.showStatus && showCurrentTime
-    val batteryVisible = policy.showStatus && showBatteryLevel
+    val clockVisible = !simplifiedPortrait && policy.showStatus && showCurrentTime &&
+        showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.STATUS)
+    val batteryVisible = !simplifiedPortrait && policy.showStatus && showBatteryLevel &&
+        showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.STATUS)
     val currentTime by produceState(initialValue = formatCurrentTime(), clockVisible, hostStarted) {
         if (!shouldPollTopControlBarClock(clockVisible, hostStarted)) return@produceState
         while (true) {
@@ -161,9 +195,13 @@ fun TopControlBar(
         }
     }
     val glass = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
-    val buttonSpacing = if (glass) 4.dp else 0.dp
+    // 仅收紧竖屏内嵌玻璃按钮的组内间距，原生与全屏保留既有几何。
+    val buttonSpacing = if (glass) {
+        if (!isFullscreen && isPortrait) 2.dp else 4.dp
+    } else 0.dp
     val motionEnabled = LocalComponentMotionEnabled.current
-    val hasTitle = policy.showTitle && title.isNotEmpty()
+    val showPortraitAuthor = simplifiedPortrait && isFullscreen && authorName.isNotBlank()
+    val hasTitle = policy.showTitle && (title.isNotEmpty() || showPortraitAuthor)
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
     val likeClick: (() -> Unit)? = onLikeClick?.let { action ->
         { haptic(HapticType.LIGHT); action() }
@@ -178,15 +216,24 @@ fun TopControlBar(
             modifier = modifier.fillMaxWidth()
                 .windowInsetsPadding(playerControlHorizontalInsets(isFullscreen, isPortrait))
                 .playerControlTopSafeArea(isFullscreen, isPortrait, statusBarVisible)
-                .padding(vertical = policy.verticalPaddingDp.dp),
+                // 竖屏全屏顶栏贴近挖孔，避免控件下压遮挡视频画面。
+                .padding(vertical = (when {
+                    isFullscreen && isPortrait -> 4
+                    !isFullscreen && isPortrait -> 8
+                    else -> policy.verticalPaddingDp
+                }).dp),
         ) {
             PiliHeaderSlots(
                 hasTitle = hasTitle,
-                allowSeparateTitleRow = isFullscreen && !isPortrait,
+                allowSeparateTitleRow = isFullscreen,
+                alignEdgesToTop = showPortraitAuthor,
+                shortcut = topShortcut,
+                shortcutWidth = TopShortcutButtonSizeDp.dp + buttonSpacing,
+                onShortcutCapacityChanged = onTopShortcutCapacityChanged,
                 left = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(buttonSpacing)) {
                         HeaderIcon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack, iconSize = if (glass) 15 else 20)
-                        if (policy.showHome && onHomeClick != null) {
+                        if (onHomeClick != null && showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.HOME)) {
                             HeaderIcon(Icons.Outlined.Home, "返回首页", onHomeClick)
                         }
                     }
@@ -216,27 +263,63 @@ fun TopControlBar(
                             }
                             if (clockVisible) HeaderStatusText(currentTime)
                         }
-                        if (policy.showAudio && onAudioClick != null) {
-                            HeaderIcon(Icons.Outlined.Headphones, "听音频", onAudioClick)
+                        val showAudioButton = onAudioClick != null && (
+                            simplifiedPortrait ||
+                                (policy.showAudio &&
+                                    showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.AUDIO))
+                        )
+                        if (showAudioButton) {
+                            HeaderIcon(
+                                icon = Icons.Outlined.Headphones,
+                                description = if (isAudioOnly) "退出听视频" else "听视频",
+                                onClick = onAudioClick!!,
+                                active = isAudioOnly,
+                            )
                         }
-                        if (policy.showCast && showCastButton && onCastClick != null) {
+                        if (!simplifiedPortrait && policy.showCast && showCastButton && onCastClick != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.CAST)
+                        ) {
                             HeaderIcon(Icons.Outlined.Cast, "投屏", onCastClick)
                         }
-                        if (!isFileSource && showSponsorSubmitButton && onSponsorSubmitClick != null) {
+                        val nearbyHandoff = if (com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED) {
+                            com.android.purebilibili.feature.nearby.LocalNearbyHandoff.current
+                        } else null
+                        if (nearbyHandoff != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.NEARBY_HANDOFF)
+                        ) {
+                            HeaderButton(
+                                description = com.android.purebilibili.feature.nearby.NEARBY_TITLE,
+                                onClick = nearbyHandoff.openDevices,
+                            ) {
+                                com.android.purebilibili.feature.nearby.NearbyTopBarIconContent(
+                                    tint = Color.White,
+                                    iconSize = 20.dp,
+                                )
+                            }
+                        }
+                        if (!simplifiedPortrait && !isFileSource && showSponsorSubmitButton && onSponsorSubmitClick != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.SPONSOR)
+                        ) {
                             HeaderButton(sponsorSubmitDescription, onSponsorSubmitClick) {
                                 PiliPlusDanmakuGlyph("\uE814", sponsorSubmitDescription, Color.White, 20.dp)
                             }
                         }
-                        if (showSponsorSegmentsButton && onSponsorSegmentsClick != null) {
+                        if (!simplifiedPortrait && showSponsorSegmentsButton && onSponsorSegmentsClick != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.SPONSOR)
+                        ) {
                             HeaderButton("片段信息", onSponsorSegmentsClick) { HeaderAdvertisementIcon() }
                         }
-                        if (policy.showDanmakuActions) {
-                            if (onSendDanmakuClick != null) {
+                        if (!simplifiedPortrait && policy.showDanmakuActions) {
+                            if (onSendDanmakuClick != null &&
+                                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.SEND_DANMAKU)
+                            ) {
                                 HeaderButton("发弹幕", onSendDanmakuClick) {
                                     PiliPlusDanmakuSendIcon(tint = Color.White, size = 20.dp)
                                 }
                             }
-                            if (onDanmakuToggle != null) {
+                            if (onDanmakuToggle != null &&
+                                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.DANMAKU_TOGGLE)
+                            ) {
                                 val description = if (danmakuEnabled) "关闭弹幕" else "开启弹幕"
                                 HeaderButton(description, onDanmakuToggle) {
                                     PiliPlusDanmakuGlyph(
@@ -248,43 +331,84 @@ fun TopControlBar(
                                 }
                             }
                         }
-                        if (onDanmakuSettingsClick != null) {
+                        if (!simplifiedPortrait && onDanmakuSettingsClick != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.DANMAKU_SETTINGS)
+                        ) {
                             HeaderButton("弹幕设置", onDanmakuSettingsClick, modifier = danmakuMenuSource?.let { Modifier.appGlassMenuSource(it, onOpen = onDanmakuSettingsClick) } ?: Modifier) {
                                 PiliPlusDanmakuSettingsIcon(tint = Color.White, size = 20.dp)
                             }
                         }
-                        if (showPipButton && onPipClick != null) {
+                        if (!simplifiedPortrait && showPipButton && onPipClick != null &&
+                            showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.PIP)
+                        ) {
                             HeaderIcon(Icons.Outlined.PictureInPicture, "画中画", onPipClick)
                         }
+                        if (!simplifiedPortrait) extraActions?.invoke()
                         if (onMoreClick != null) {
-                            HeaderIcon(Icons.Outlined.MoreVert, "更多设置", onMoreClick, modifier = moreMenuSource?.let { Modifier.appGlassMenuSource(it, onOpen = onMoreClick) } ?: Modifier)
+                            HeaderIcon(
+                                Icons.Outlined.MoreVert,
+                                if (simplifiedPortrait) "更多" else "更多设置",
+                                onMoreClick,
+                                modifier = moreMenuSource?.let {
+                                    Modifier.appGlassMenuSource(
+                                        it,
+                                        onOpen = onMoreClick,
+                                        trackAnchorWhenDisabled = true,
+                                    )
+                                } ?: Modifier,
+                            )
                         }
                     }
                 },
                 title = {
-                    // 玻璃标题独立提供圆角材质，原生标题保持原有排版与末端间距。
+                    // 精简竖屏排列作者信息与单行标题；其余布局保留各自的标题材质与间距。
                     PlayerControlGlassDock(
-                        enabled = glass,
-                        modifier = Modifier.padding(end = if (isPortrait) 0.dp else 10.dp),
+                        enabled = glass && !simplifiedPortrait,
+                        modifier = Modifier
+                            .padding(horizontal = if (simplifiedPortrait) 12.dp else 0.dp)
+                            .padding(end = if (isPortrait) 0.dp else 10.dp),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
                     ) {
                         Column(
-                            modifier = if (glass) Modifier
+                            modifier = if (glass && !simplifiedPortrait) Modifier
                                 .heightIn(min = policy.buttonHeightDp.dp)
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
                             else Modifier,
                             verticalArrangement = Arrangement.Center,
                         ) {
+                            if (showPortraitAuthor) {
+                                PortraitPlayerAuthorRow(
+                                    authorKey = authorKey,
+                                    authorName = authorName,
+                                    authorFace = authorFace,
+                                    isFollowing = isFollowing,
+                                    followStatusKnown = followStatusKnown,
+                                    onFollowClick = onFollowClick,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp),
+                                )
+                            }
+                            val titleMarqueeGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
                             AppText(
-                                text = title, color = Color.White, fontSize = policy.titleFontSp.sp, lineHeight = 19.sp,
+                                text = title, color = Color.White,
+                                fontSize = if (showPortraitAuthor) 13.sp else policy.titleFontSp.sp,
+                                lineHeight = if (showPortraitAuthor) 17.sp else 19.sp,
                                 maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                                modifier = if (motionEnabled) Modifier.basicMarquee(
-                                    iterations = Int.MAX_VALUE, spacing = androidx.compose.foundation.MarqueeSpacing(30.dp),
-                                    velocity = 30.dp,
-                                ) else Modifier,
+                                modifier = titleMarqueeGate.modifier.then(
+                                    if (motionEnabled && !simplifiedPortrait && titleMarqueeGate.active) {
+                                        Modifier.basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            spacing = androidx.compose.foundation.MarqueeSpacing(30.dp),
+                                            velocity = 30.dp,
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                                 tapToCopyEnabled = false,
                             )
-                            if (onlineCount.isNotBlank()) {
+                            if (!simplifiedPortrait && onlineCount.isNotBlank()) {
                                 AppText(
                                     text = onlineCount, color = Color.White,
                                     fontSize = policy.onlineCountFontSp.sp, lineHeight = 13.sp, maxLines = 1,
@@ -296,8 +420,24 @@ fun TopControlBar(
                     }
                 },
             )
+            val showCommentBtn = onCommentClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.COMMENT)
+            val showRelatedBtn = onRelatedVideosClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.RELATED)
+            val showAiSummaryBtn = onAiSummaryClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.AI_SUMMARY)
+            val showLikeBtn = policy.showEngagement && onLikeClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.LIKE)
+            val showDislikeBtn = policy.showEngagement && policy.showDislike && allowDislikeAction && onDislikeClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.DISLIKE)
+            val showCoinBtn = policy.showEngagement && onCoinClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.COIN)
+            val showFavoriteBtn = policy.showEngagement && onFavoriteClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.FAVORITE)
+            val showShareBtn = policy.showEngagement && onShareClick != null &&
+                showTopItem(com.android.purebilibili.core.store.FullscreenTopBarItem.SHARE)
             // 侧栏入口属于浏览功能，不随点赞、投币等互动快捷键一起隐藏。
-            if (policy.showEngagement || onCommentClick != null || onRelatedVideosClick != null) {
+            if (!simplifiedPortrait && (showCommentBtn || showRelatedBtn || showAiSummaryBtn || showLikeBtn || showDislikeBtn || showCoinBtn || showFavoriteBtn || showShareBtn)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -305,50 +445,72 @@ fun TopControlBar(
                         .then(if (glass) Modifier.padding(top = 6.dp) else Modifier)
                         .horizontalScroll(rememberScrollState())
                         // 角标伸出按钮的部分也必须位于滚动视口内；两种材质共用此边界。
-                        .padding(top = PlayerActionCountTopOverflow, end = PlayerActionCountEndOverflow),
+                        // 弹性按压会向四周撑开玻璃外壳，滚动视口需同时预留起点与底部空间。
+                        .padding(
+                            start = PlayerActionCountStartOverflow,
+                            top = PlayerActionCountTopOverflow,
+                            end = PlayerActionCountEndOverflow,
+                            bottom = PlayerActionCountBottomOverflow,
+                        ),
                     horizontalArrangement = if (glass) Arrangement.spacedBy(buttonSpacing, Alignment.End) else Arrangement.End,
                 ) {
-                    if (onCommentClick != null) {
-                        HeaderIcon(Icons.Outlined.Forum, "评论", onCommentClick,
+                    if (showCommentBtn) {
+                        HeaderIcon(Icons.Outlined.Forum, "评论", requireNotNull(onCommentClick),
                             active = commentsVisible, iconSize = 18,
                             count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.COMMENT, commentCount))
                     }
-                    if (onRelatedVideosClick != null) {
-                        HeaderIcon(Icons.Outlined.VideoLibrary, "相关推荐", onRelatedVideosClick,
+                    if (showRelatedBtn) {
+                        HeaderIcon(Icons.Outlined.VideoLibrary, "相关推荐", requireNotNull(onRelatedVideosClick),
                             active = relatedVideosVisible, iconSize = 18)
                     }
-                    if (policy.showEngagement) {
-                        if (onLikeClick != null) {
-                            Box(Modifier.likeBurstAnchor()) {
-                                HeaderIcon(
-                                    if (likeStatusKnown && isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                                    if (likeStatusKnown) "点赞" else "点赞状态尚未确认",
-                                    requireNotNull(likeClick), active = likeStatusKnown && isLiked, iconSize = 18,
-                                    gestureModifier = likeGesture, progress = triplePress.progress,
-                                    count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.LIKE, likeCount),
-                                )
-                            }
-                        }
-                        if (policy.showDislike && allowDislikeAction && onDislikeClick != null) {
-                            HeaderIcon(
-                                if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
-                                "点踩", onDislikeClick, active = isDisliked, iconSize = 18,
+                    if (showAiSummaryBtn) {
+                        HeaderButton("AI 总结", requireNotNull(onAiSummaryClick), active = aiSummaryVisible) {
+                            com.android.purebilibili.core.ui.ClientAiSummaryIcon(
+                                modifier = Modifier.size(18.dp),
+                                description = null,
                             )
                         }
-                        if (onCoinClick != null) HeaderIcon(
-                            AppIcons.BiliCoin, "投币", { haptic(HapticType.LIGHT); onCoinClick() }, active = isCoined,
-                            progress = triplePress.progress, iconSize = 18,
+                    }
+                    if (showLikeBtn) {
+                        Box(Modifier.likeBurstAnchor()) {
+                            HeaderIcon(
+                                if (likeStatusKnown && isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                if (likeStatusKnown) "点赞" else "点赞状态尚未确认",
+                                requireNotNull(likeClick), active = likeStatusKnown && isLiked, iconSize = 18,
+                                gestureModifier = likeGesture, progress = triplePress.progress,
+                                count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.LIKE, likeCount),
+                            )
+                        }
+                    }
+                    if (showDislikeBtn) {
+                        HeaderIcon(
+                            if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                            "点踩", requireNotNull(onDislikeClick), active = isDisliked, iconSize = 18,
                         )
-                        if (onFavoriteClick != null) {
-                            HeaderIcon(
-                                if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                "收藏", { haptic(HapticType.LIGHT); onFavoriteClick() }, active = isFavorited, iconSize = 18,
-                                onLongClick = onFavoriteLongClick, progress = triplePress.progress,
-                                modifier = Modifier.favoriteFolderMenuSource(),
-                                count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.FAVORITE, favoriteCount),
-                            )
-                        }
-                        if (onShareClick != null) HeaderIcon(Icons.Outlined.Share, "分享", onShareClick, iconSize = 18, modifier = shareMenuSource?.let { Modifier.appGlassMenuSource(it, onOpen = onShareClick) } ?: Modifier)
+                    }
+                    if (showCoinBtn) {
+                        HeaderIcon(
+                            AppIcons.BiliCoin, "投币", { haptic(HapticType.LIGHT); requireNotNull(onCoinClick)() }, active = isCoined,
+                            progress = triplePress.progress, iconSize = 18,
+                            count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.COIN, coinCount),
+                        )
+                    }
+                    if (showFavoriteBtn) {
+                        HeaderIcon(
+                            if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            "收藏", { haptic(HapticType.LIGHT); requireNotNull(onFavoriteClick)() }, active = isFavorited, iconSize = 18,
+                            onLongClick = onFavoriteLongClick, progress = triplePress.progress,
+                            modifier = Modifier.favoriteFolderMenuSource(),
+                            count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.FAVORITE, favoriteCount),
+                        )
+                    }
+                    if (showShareBtn) {
+                        val shareAction = requireNotNull(onShareClick)
+                        HeaderIcon(
+                            Icons.Outlined.Share, "分享", shareAction, iconSize = 18,
+                            modifier = shareMenuSource?.let { Modifier.appGlassMenuSource(it, onOpen = shareAction) } ?: Modifier,
+                            count = visibleCount(com.android.purebilibili.core.store.FullscreenActionCount.SHARE, shareCount),
+                        )
                     }
                 }
             }
@@ -356,8 +518,243 @@ fun TopControlBar(
     }
 }
 
+/** 竖屏全屏显示当前 UP 主；未知关注状态与未关注分开呈现，取关复用确认流程。 */
+@Composable
+internal fun PortraitPlayerAuthorRow(
+    authorKey: String,
+    authorName: String,
+    authorFace: String,
+    isFollowing: Boolean,
+    followStatusKnown: Boolean,
+    onFollowClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onAuthorClick: (() -> Unit)? = null,
+) {
+    val followAction = rememberFollowActionWithConfirmation(
+        targetKey = authorKey,
+        userName = authorName,
+        isFollowing = followStatusKnown && isFollowing,
+        onFollowClick = onFollowClick,
+    )
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false).then(
+                if (onAuthorClick != null) Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClickLabel = "查看 $authorName 的资料", onClick = onAuthorClick)
+                else Modifier,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (authorFace.isNotBlank()) {
+                AsyncImage(
+                    model = FormatUtils.fixImageUrl(authorFace),
+                    contentDescription = "$authorName 的头像",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape),
+                )
+            } else {
+                AppIcon(
+                    imageVector = Icons.Outlined.AccountCircle,
+                    contentDescription = "$authorName 的头像",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            AppText(
+                text = authorName,
+                color = Color.White,
+                fontSize = 14.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+                tapToCopyEnabled = false,
+            )
+        }
+        PlayerControlTextAction(
+            text = when {
+                !followStatusKnown -> "待确认"
+                isFollowing -> "已关注"
+                else -> "+ 关注"
+            },
+            description = when {
+                !followStatusKnown -> "重新确认关注状态"
+                isFollowing -> "已关注，点击取消关注"
+                else -> "关注 $authorName"
+            },
+            onClick = followAction,
+            selected = followStatusKnown && isFollowing,
+            height = 32.dp,
+            modifier = Modifier.followActionAnchor(),
+        )
+    }
+}
+
+/** 竖屏全屏仅保留常用互动；固定槽位让未知、零值和长计数不改变布局。 */
+@Composable
+internal fun PortraitEngagementRail(
+    isLiked: Boolean,
+    likeStatusKnown: Boolean,
+    isCoined: Boolean,
+    isFavorited: Boolean,
+    likeCount: Long?,
+    commentCount: Long?,
+    favoriteCount: Long?,
+    coinCount: Long?,
+    shareCount: Long?,
+    onLike: () -> Unit,
+    onTriple: () -> Unit,
+    onCoin: () -> Unit,
+    onComment: (() -> Unit)?,
+    onFavorite: () -> Unit,
+    onQuickFavorite: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier,
+    shareMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
+    whiteFilledIcons: Boolean = false,
+) {
+    val triplePress = rememberPiliHeaderTriplePressState()
+    val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
+    val likeClick = { haptic(HapticType.LIGHT); onLike() }
+    val gesture = if (likeStatusKnown) {
+        piliHeaderLikeGesture(triplePress, isLiked && isCoined && isFavorited, likeClick, onTriple)
+    } else null
+    // 竖屏互动栏始终直接展示图标与下方计数，不跟随横屏数量或玻璃设置。
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .width(64.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.likeBurstAnchor()) {
+                PortraitRailAction(
+                    icon = if (whiteFilledIcons || (likeStatusKnown && isLiked)) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                    label = "点赞", onClick = onLike,
+                    active = likeStatusKnown && isLiked,
+                    whiteFilledIcon = whiteFilledIcons,
+                    gestureModifier = gesture, progress = triplePress.progress,
+                    count = likeCount,
+                    reserveCountSpace = true,
+                )
+            }
+            if (onComment != null) {
+                PortraitRailAction(
+                    icon = if (whiteFilledIcons) Icons.Filled.ChatBubble else Icons.Outlined.Forum,
+                    label = "评论", onClick = onComment,
+                    count = commentCount,
+                    reserveCountSpace = true,
+                )
+            }
+            PortraitRailAction(
+                icon = if (whiteFilledIcons) ImageVector.vectorResource(R.drawable.ic_portrait_coin_filled_24) else AppIcons.BiliCoin,
+                label = "投币", onClick = onCoin,
+                active = isCoined, progress = triplePress.progress,
+                whiteFilledIcon = whiteFilledIcons,
+                count = coinCount, reserveCountSpace = true,
+            )
+            PortraitRailAction(
+                icon = if (whiteFilledIcons || isFavorited) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                label = "收藏", onClick = onFavorite, active = isFavorited,
+                whiteFilledIcon = whiteFilledIcons,
+                onLongClick = onQuickFavorite, modifier = Modifier.favoriteFolderMenuSource(),
+                progress = triplePress.progress,
+                count = favoriteCount,
+                reserveCountSpace = true,
+            )
+            PortraitRailAction(
+                icon = if (whiteFilledIcons) ImageVector.vectorResource(R.drawable.ms_share_fill_24) else Icons.Outlined.Share,
+                label = "分享", onClick = onShare,
+                count = shareCount, reserveCountSpace = true,
+                modifier = shareMenuSource?.let { Modifier.appGlassMenuSource(it, onOpen = onShare) } ?: Modifier,
+            )
+        }
+    }
+}
+
+/** 仅显示图标与已知计数；无计数的操作收紧高度，名称保留在无障碍语义中。 */
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun PortraitRailAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    whiteFilledIcon: Boolean = false,
+    count: Long? = null,
+    reserveCountSpace: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    gestureModifier: Modifier? = null,
+    progress: Float = 0f,
+) {
+    val accent = AppContentColors.accent()
+    val feedbackClick = appActionWithFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS, onClick)
+    Column(
+        modifier = modifier
+            .width(64.dp)
+            .heightIn(min = if (reserveCountSpace) 68.dp else 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                selected = active
+                if (gestureModifier != null) {
+                    role = Role.Button
+                    onClick(action = { feedbackClick(); true })
+                }
+            }
+            .then(gestureModifier ?: Modifier.appCombinedClickable(
+                longPressScene = com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS,
+                role = Role.Button, onClick = feedbackClick, onLongClick = onLongClick,
+            ))
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(44.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress > 0f) {
+                Canvas(Modifier.size(32.dp)) {
+                    drawArc(accent, -90f, -360f * progress, useCenter = false, style = Stroke(2.dp.toPx()))
+                }
+            }
+            AppIcon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) accent else Color.White,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        if (count != null) {
+            AppText(
+                text = formatPlayerActionCount(count),
+                color = Color.White,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                tapToCopyEnabled = false,
+                modifier = Modifier.widthIn(max = 60.dp),
+            )
+        } else if (reserveCountSpace) {
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
 /**
- * 左右操作先按自然尺寸测量；横屏全屏的标题空间不足时独占下一行。
+ * 左右操作先按自然尺寸测量；全屏标题空间不足时独占下一行。
  * 由实际播放器宽度判断，因此左右侧栏、窄窗口和大字体共用同一条布局路径。
  * 材质只由各控件负责，不改变玻璃、MD3、Miuix 的字号、按钮尺寸或默认间距。
  */
@@ -365,29 +762,48 @@ fun TopControlBar(
 private fun PiliHeaderSlots(
     hasTitle: Boolean,
     allowSeparateTitleRow: Boolean,
+    alignEdgesToTop: Boolean,
     left: @Composable () -> Unit,
     right: @Composable () -> Unit,
     title: @Composable () -> Unit,
+    shortcut: (@Composable () -> Unit)?,
+    shortcutWidth: Dp,
+    onShortcutCapacityChanged: ((Boolean) -> Unit)?,
 ) {
     Layout(
         content = {
             Box { left() }
             Box { right() }
             if (hasTitle) Box { title() }
+            if (onShortcutCapacityChanged != null) {
+                Box(
+                    modifier = Modifier.onSizeChanged { onShortcutCapacityChanged(it.width > 0) },
+                    contentAlignment = Alignment.CenterStart,
+                ) { shortcut?.invoke() }
+            }
         },
         modifier = Modifier.fillMaxWidth(),
     ) { measurables, constraints ->
         val natural = Constraints(maxHeight = constraints.maxHeight)
         val leftPlaceable = measurables[0].measure(natural)
         val rightPlaceable = measurables[1].measure(natural)
-        val edgeWidth = leftPlaceable.width + rightPlaceable.width
-        val width = constraints.maxWidth
-        val scale = if (edgeWidth > width) width.toFloat() / edgeWidth else 1f
         // 至少为八个标题字及材质内边距留出空间，避免标题退化成竖长窄条。
         val minimumTitleWidth = 128.sp.roundToPx() + 34.dp.roundToPx()
+        val width = constraints.maxWidth
+        val baseEdgeWidth = leftPlaceable.width + rightPlaceable.width
+        val shortcutPlaceable = if (onShortcutCapacityChanged != null) {
+            val slotWidth = shortcutWidth.roundToPx()
+            // 按未缩放的实际控件宽度预留位置，快捷键不挤压现有按钮或标题。
+            val availableWidth = width - baseEdgeWidth - (if (hasTitle) minimumTitleWidth else 0)
+            val measuredWidth = if (availableWidth >= slotWidth) slotWidth else 0
+            measurables[if (hasTitle) 3 else 2].measure(natural.copy(minWidth = measuredWidth, maxWidth = measuredWidth))
+                .takeIf { shortcut != null && measuredWidth > 0 }
+        } else null
+        val edgeWidth = baseEdgeWidth + (shortcutPlaceable?.width ?: 0)
+        val scale = if (edgeWidth > width) width.toFloat() / edgeWidth else 1f
         val separateTitleRow = hasTitle && allowSeparateTitleRow &&
             width - edgeWidth < minimumTitleWidth
-        val edgeHeight = maxOf(leftPlaceable.height, rightPlaceable.height)
+        val edgeHeight = maxOf(leftPlaceable.height, rightPlaceable.height, shortcutPlaceable?.height ?: 0)
         val titleRowGap = if (separateTitleRow) 4.dp.roundToPx() else 0
         val titlePlaceable = if (hasTitle) measurables[2].measure(
             Constraints(
@@ -410,8 +826,12 @@ private fun PiliHeaderSlots(
                     scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f)
                 }
             } else {
-                leftPlaceable.placeRelative(0, (rowHeight - leftPlaceable.height) / 2)
-                rightPlaceable.placeRelative(width - rightPlaceable.width, (rowHeight - rightPlaceable.height) / 2)
+                leftPlaceable.placeRelative(0, if (alignEdgesToTop) 0 else (rowHeight - leftPlaceable.height) / 2)
+                rightPlaceable.placeRelative(width - rightPlaceable.width, if (alignEdgesToTop) 0 else (rowHeight - rightPlaceable.height) / 2)
+                shortcutPlaceable?.placeRelative(
+                    width - rightPlaceable.width - shortcutPlaceable.width,
+                    if (alignEdgesToTop) 0 else (rowHeight - shortcutPlaceable.height) / 2,
+                )
             }
             titlePlaceable?.placeRelative(
                 if (separateTitleRow) 0 else leftPlaceable.width,
@@ -458,10 +878,11 @@ private fun HeaderIcon(
     progress: Float = 0f,
     count: Long? = null,
     modifier: Modifier = Modifier,
+    buttonSizeDp: Int? = null,
 ) {
     val progressColor = AppContentColors.accent()
     CountedPlayerAction(count = count, iconSize = iconSize.dp, modifier = modifier) {
-        HeaderButton(description, onClick, active, onLongClick, gestureModifier) {
+        HeaderButton(description, onClick, active, onLongClick, gestureModifier, buttonSizeDp = buttonSizeDp) {
             if (progress > 0f) Canvas(Modifier.size(28.dp)) {
                 drawArc(progressColor, -90f, -360f * progress, useCenter = false, style = Stroke(2.dp.toPx()))
             }
@@ -474,6 +895,18 @@ private fun HeaderIcon(
     }
 }
 
+@Composable
+internal fun PlayerTopShortcutButton(icon: ImageVector, title: String, onClick: () -> Unit) {
+    HeaderIcon(icon, title, onClick, buttonSizeDp = TopShortcutButtonSizeDp)
+}
+
+@Composable
+internal fun PlayerQuickSeekForwardButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    HeaderButton(description = "快进90秒", onClick = onClick, modifier = modifier) {
+        AppText(text = "+90s", color = Color.White, fontSize = 11.sp, maxLines = 1, tapToCopyEnabled = false)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeaderButton(
@@ -483,13 +916,16 @@ private fun HeaderButton(
     onLongClick: (() -> Unit)? = null,
     gestureModifier: Modifier? = null,
     modifier: Modifier = Modifier,
+    buttonSizeDp: Int? = null,
     content: @Composable () -> Unit,
 ) {
     val feedbackClick = appActionWithFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS, onClick)
     PlayerControlGlassDock(enabled = true, modifier = modifier, shape = CircleShape) {
         Box(
             modifier = Modifier
-                .then(if (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled) {
+                .then(if (buttonSizeDp != null) {
+                    Modifier.size(buttonSizeDp.dp)
+                } else if (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled) {
                     Modifier.size(PlayerGlassIconButtonSize)
                 } else {
                     Modifier.size(34.dp)
@@ -502,7 +938,8 @@ private fun HeaderButton(
                         onClick(action = { feedbackClick(); true })
                     }
                 }
-                .then(gestureModifier ?: Modifier.combinedClickable(
+                .then(gestureModifier ?: Modifier.appCombinedClickable(
+                    longPressScene = com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS,
                     role = Role.Button, onClick = feedbackClick, onLongClick = onLongClick,
                 )),
             contentAlignment = Alignment.Center,
@@ -510,7 +947,10 @@ private fun HeaderButton(
     }
 }
 
-private fun formatCurrentTime(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+private val TOP_BAR_TIME_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+private fun formatCurrentTime(): String = java.time.LocalTime.now().format(TOP_BAR_TIME_FORMATTER)
 
 private fun resolveBatteryLevelPercent(context: Context): Int? = runCatching {
     val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))

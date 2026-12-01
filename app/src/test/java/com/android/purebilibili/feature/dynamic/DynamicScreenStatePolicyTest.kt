@@ -23,19 +23,20 @@ class DynamicScreenStatePolicyTest {
 
 
     @Test
-    fun `all video and article categories expose author filters in horizontal mode`() {
-        for (tab in listOf(0, 1, 3)) {
-            assertTrue(shouldShowDynamicUpPanel(selectedTab = tab))
-            assertTrue(shouldShowDynamicHorizontalUserList(isHorizontalMode = true, selectedTab = tab))
-            assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = false, selectedTab = tab))
-        }
+    fun `selecting an author from pgc opens all dynamics with that author`() {
+        val targetTab = resolveDynamicAuthorSelectionTab(2)
+        val selectedUid = resolveDynamicSelectedUserIdAfterClick(null, 42L)
+        assertEquals(0, targetTab)
+        assertEquals(42L, selectedUid)
+        assertTrue(shouldUseSelectedUserDynamicFeed(targetTab, selectedUid))
+        assertFalse(shouldUseSelectedUserDynamicFeed(2, selectedUid))
     }
 
     @Test
-    fun `pgc never exposes an author panel`() {
-        assertFalse(shouldShowDynamicUpPanel(selectedTab = 2))
-        assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = true, selectedTab = 2))
-        assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = false, selectedTab = 2))
+    fun `author selection preserves all video and article categories`() {
+        for (tab in listOf(0, 1, 3)) {
+            assertEquals(tab, resolveDynamicAuthorSelectionTab(tab))
+        }
     }
 
     @Test
@@ -196,6 +197,31 @@ class DynamicScreenStatePolicyTest {
                 allowAutomaticLoadMore = true,
                 isLoading = false,
                 hasMore = true,
+            )
+        )
+    }
+
+    @Test
+    fun `author category searches the next page before any result is visible`() {
+        assertTrue(
+            shouldLoadMoreDynamicFeed(
+                furthestVisibleItemIndex = 1,
+                totalItemsCount = 7,
+                allowAutomaticLoadMore = true,
+                isLoading = false,
+                hasMore = true,
+                isSelectedUserFeedEmpty = true,
+            )
+        )
+        assertFalse(
+            shouldLoadMoreDynamicFeed(
+                furthestVisibleItemIndex = 1,
+                totalItemsCount = 7,
+                allowAutomaticLoadMore = true,
+                isLoading = false,
+                hasMore = true,
+                error = "请求超时",
+                isSelectedUserFeedEmpty = true,
             )
         )
     }
@@ -876,7 +902,15 @@ class DynamicScreenStatePolicyTest {
             SidebarUser(uid = 999L, name = "装机猿PC问答3", face = "face_fake", lastActiveTs = 9999L)
         )
         val liveUsers = listOf(
-            SidebarUser(uid = 102L, name = "关注UP 2", face = "face2", isLive = true, lastActiveTs = 6000L)
+            SidebarUser(
+                uid = 102L,
+                name = "关注UP 2",
+                face = "face2",
+                isLive = true,
+                lastActiveTs = 6000L,
+                liveRoomId = 9527L,
+                liveRoomTitle = "直播标题",
+            )
         )
 
         val merged = resolveMergedFollowedUsers(
@@ -895,6 +929,8 @@ class DynamicScreenStatePolicyTest {
         val user102 = merged.first { it.uid == 102L }
         assertTrue(user102.isLive)
         assertEquals(6000L, user102.lastActiveTs)
+        assertEquals(9527L, user102.liveRoomId)
+        assertEquals("直播标题", user102.liveRoomTitle)
     }
 
     @Test

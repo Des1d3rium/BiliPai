@@ -1,7 +1,9 @@
 // 文件路径: feature/plugin/BiliPaiFeedFilterPlugin.kt
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.filter.recordFilteredVideo
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
+import com.android.purebilibili.core.store.ContentFilterReason
 
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -15,7 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import com.android.purebilibili.core.ui.components.AppSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +42,7 @@ import com.android.purebilibili.core.ui.components.AppSingleChoicePreference
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.data.model.response.VideoItem
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -57,8 +60,8 @@ import com.android.purebilibili.core.ui.ContainerLevel
 class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
     override val id = BuiltinPluginIds.FEED_FILTER
-    override val name = "推荐流过滤"
-    override val description = "移植自 BiliPai 的推荐流过滤: 时长/播放量/点赞率/标题关键词/屏蔽用户/白名单"
+    override val name = "内容过滤"
+    override val description = "管理视频、评论、弹幕、动态共享屏蔽词，以及视频时长、播放量、点赞率与过滤范围"
     override val version = "1.0.0"
     override val author = "qyo123oyq"
     override val icon: ImageVector = Icons.Outlined.FilterList
@@ -72,39 +75,49 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
     override suspend fun onEnable() {
         loadConfig(PluginManager.getContext())
         rebuildRegexes()
+        com.android.purebilibili.core.store.ContentFilterRules.setKeywordFilteringEnabled(true)
         Log.d(TAG, "推荐流过滤已启用")
     }
 
     override suspend fun onDisable() {
+        com.android.purebilibili.core.store.ContentFilterRules.setKeywordFilteringEnabled(false)
         Log.d(TAG, "推荐流过滤已禁用")
     }
 
     // ==================== 过滤规则(还原 BiliPai RecommendFilter) ====================
 
     override fun shouldShowItem(item: VideoItem, feedKind: FeedKind): Boolean {
-        return shouldShowFeedItem(
-            config = config,
-            item = item,
-            feedKind = feedKind,
-            rcmdRegExp = rcmdRegExp,
-            zoneRegExp = zoneRegExp
-        )
+        val reason = feedItemFilterReason(config, item, feedKind, rcmdRegExp, zoneRegExp) ?: return true
+        recordFilteredVideo(item, reason)
+        return false
     }
 
     // ==================== 配置持久化 ====================
 
     private suspend fun loadConfig(context: android.content.Context) {
-        try {
-            val json = PluginStore.getConfigJson(context, id)
-            if (json != null) {
-                config = Json.decodeFromString(BiliPaiFeedFilterConfig.serializer(), json)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "加载配置失败, 使用默认值: ${e.message}")
+        PluginStore.getConfigJson(context, id)?.let {
+            config = Json.decodeFromString(BiliPaiFeedFilterConfig.serializer(), it)
+        }
+        com.android.purebilibili.core.store.ContentFilterRules.migrateVideoPattern(context, config.banWordForRecommend)
+        val users = com.android.purebilibili.data.repository.BlockedUpRepository.getInstance(context)
+        val existing = users.getAllBlockedUps().first().mapTo(hashSetOf()) { it.mid }
+        config.recommendBlockedMids.forEach { (mid, name) ->
+            if (mid > 0L && mid !in existing) users.blockUp(mid, name, "")
+        }
+        if (config.banWordForRecommend.isNotEmpty() || config.recommendBlockedMids.isNotEmpty()) {
+            config = config.copy(banWordForRecommend = "", recommendBlockedMids = emptyMap())
+            PluginStore.setConfigJson(context, id, Json.encodeToString(BiliPaiFeedFilterConfig.serializer(), config))
         }
     }
 
     private fun rebuildRegexes() {
+        com.android.purebilibili.core.store.ContentFilterRules.setVideoPolicy(
+            com.android.purebilibili.core.store.ContentVideoKeywordPolicy(
+                whitelist = config.whitelistMids.keys.toSet(), exemptFollowed = config.exemptFilterForFollowed,
+                applyToPopular = config.applyToHotVideos, applyToRank = config.applyToRankVideos,
+                applyToSearch = config.applyToSearch,
+            )
+        )
         rcmdRegExp = parseBanWordToRegex(config.banWordForRecommend)?.let { Regex(it, RegexOption.IGNORE_CASE) }
         zoneRegExp = parseBanWordToRegex(config.banWordForZone)?.let { Regex(it, RegexOption.IGNORE_CASE) }
     }
@@ -120,17 +133,10 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
     // ==================== 设置 UI ====================
 
     @Composable
-    override fun SettingsContent() {
-        FeedFilterSettingsContent(Modifier.padding(16.dp))
-    }
-
-    @Composable
-    override fun SettingsContent(modifier: Modifier) {
-        FeedFilterSettingsContent(modifier)
-    }
-
-    @Composable
-    private fun FeedFilterSettingsContent(modifier: Modifier = Modifier) {
+    internal fun FeedFilterSettingsContent(
+        onOpenHistory: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val scope = rememberCoroutineScope()
         var loaded by remember { mutableStateOf(false) }
@@ -153,6 +159,12 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         }
 
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilterSection("跨页面屏蔽") {
+                SharedContentFilterPreferences()
+                RepeatedReplyFilterPreference()
+                ContentFilterHistoryPreference(onClick = onOpenHistory)
+                AppText("手动拉黑的用户在首页、搜索、相关推荐、动态与评论中共用，不受本插件开关和视频白名单影响。")
+            }
             FilterSection("过滤规则") {
                 NumericCustomSelect(
                     title = "视频时长过滤",
@@ -200,6 +212,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                     onSelect = { persist(cfg.copy(minLikeRatioForRecommend = it)) }
                 )
                 AppSwitchPreference(
+                    icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_EXEMPT_FOLLOWED),
                     title = "已关注 UP 主豁免",
                     subtitle = "推荐流中已关注的 UP 主不受过滤影响",
                     checked = cfg.exemptFilterForFollowed,
@@ -209,12 +222,6 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
             FilterSection("关键词过滤") {
                 KeywordField(
-                    title = "标题关键词",
-                    subtitle = "每行一个关键词, 支持正则",
-                    value = cfg.banWordForRecommend,
-                    onValue = { persist(cfg.copy(banWordForRecommend = it)) }
-                )
-                KeywordField(
                     title = "分区关键词",
                     subtitle = "按视频分区名(tname)过滤, 每行一个, 支持正则",
                     value = cfg.banWordForZone,
@@ -223,14 +230,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             }
 
             FilterSection("屏蔽用户 / 白名单") {
-                KeywordField(
-                    title = "屏蔽用户",
-                    subtitle = "每行一个 UID, 推荐流中隐藏其视频",
-                    value = config.recommendBlockedMids.toEditorText(),
-                    onValue = {
-                        persist(cfg.copy(recommendBlockedMids = parseUidMap(it)))
-                    }
-                )
+                SharedBlockedUsersPreference()
                 KeywordField(
                     title = "白名单用户",
                     subtitle = "每行一个 UID, 白名单用户完全豁免过滤",
@@ -243,16 +243,19 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
             FilterSection("应用于其他信息流") {
                 AppSwitchPreference(
+                    icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_HOT_VIDEOS),
                     title = "过滤器也应用于热门视频",
                     checked = cfg.applyToHotVideos,
                     onCheckedChange = { persist(cfg.copy(applyToHotVideos = it)) }
                 )
                 AppSwitchPreference(
+                    icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_RANKING),
                     title = "过滤器也应用于排行榜",
                     checked = cfg.applyToRankVideos,
                     onCheckedChange = { persist(cfg.copy(applyToRankVideos = it)) }
                 )
                 AppSwitchPreference(
+                    icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.SEARCH_DISCOVER_SECTION),
                     title = "过滤器也应用于搜索结果",
                     checked = cfg.applyToSearch,
                     onCheckedChange = { persist(cfg.copy(applyToSearch = it)) }
@@ -269,7 +272,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                 style = MaterialTheme.typography.titleMedium,
                 color = AppContentColors.primaryText()
             )
-            Surface(
+            AppSurface(
                 modifier = Modifier.fillMaxWidth().clip(AppShapes.container(ContainerLevel.Card)),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
             ) {
@@ -440,7 +443,15 @@ internal fun shouldShowFeedItem(
     feedKind: FeedKind,
     rcmdRegExp: Regex?,
     zoneRegExp: Regex?
-): Boolean {
+): Boolean = feedItemFilterReason(config, item, feedKind, rcmdRegExp, zoneRegExp) == null
+
+private fun feedItemFilterReason(
+    config: BiliPaiFeedFilterConfig,
+    item: VideoItem,
+    feedKind: FeedKind,
+    rcmdRegExp: Regex?,
+    zoneRegExp: Regex?,
+): ContentFilterReason? {
     // 按来源开关: BiliPai 的「过滤器也应用于热门/排行/搜索」
     val allowedByKind = when (feedKind) {
         FeedKind.HOME_POPULAR -> config.applyToHotVideos
@@ -448,41 +459,43 @@ internal fun shouldShowFeedItem(
         FeedKind.SEARCH -> config.applyToSearch
         else -> true
     }
-    if (!allowedByKind) return true
+    if (!allowedByKind) return null
 
     val mid = item.owner.mid
     // 白名单: 最高优先级豁免
-    if (mid > 0L && config.whitelistMids.containsKey(mid)) return true
+    if (mid > 0L && config.whitelistMids.containsKey(mid)) return null
 
     // 已关注豁免(仅推荐流, 与 BiliPai filter() 一致; 其余来源用 filterAll 无豁免)
     if (feedKind == FeedKind.HOME_RECOMMEND && item.isFollowed && config.exemptFilterForFollowed) {
-        return true
+        return null
     }
 
     // 时长过滤: duration > 0 && < minDuration
     val hasVideoStatistics = item.contentType !in setOf("bangumi", "picture")
-    if (hasVideoStatistics && item.duration > 0 && item.duration < config.minDurationForRcmd) return false
+    if (hasVideoStatistics && item.duration > 0 && item.duration < config.minDurationForRcmd) {
+        return ContentFilterReason.DURATION
+    }
 
     // 播放量 / 点赞率(整数乘法, 避免浮点)
     val view = item.stat.view.toLong()
     val like = item.stat.like.toLong()
-    if (hasVideoStatistics && view >= 0 && (view < config.minPlayForRcmd ||
-            (like > -1 && like * 100L < config.minLikeRatioForRecommend * view))) {
-        return false
+    if (hasVideoStatistics && view >= 0) {
+        if (view < config.minPlayForRcmd) return ContentFilterReason.PLAY_COUNT
+        if (like > -1 && like * 100L < config.minLikeRatioForRecommend * view) return ContentFilterReason.LIKE_RATIO
     }
 
     // 标题关键词
-    if (rcmdRegExp != null && rcmdRegExp.containsMatchIn(item.title)) return false
+    if (rcmdRegExp != null && rcmdRegExp.containsMatchIn(item.title)) return ContentFilterReason.TITLE_PATTERN
 
     // 本地屏蔽用户
     if (mid > 0L && config.recommendBlockedMids.isNotEmpty() && config.recommendBlockedMids.containsKey(mid)) {
-        return false
+        return ContentFilterReason.BLOCKED_USER
     }
 
     // 分区关键词(tname)
     if (item.tname.isNotEmpty() && zoneRegExp != null && zoneRegExp.containsMatchIn(item.tname)) {
-        return false
+        return ContentFilterReason.CATEGORY
     }
 
-    return true
+    return null
 }

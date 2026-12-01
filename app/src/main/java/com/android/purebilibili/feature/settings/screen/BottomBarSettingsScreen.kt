@@ -48,9 +48,6 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.data.model.response.SearchType
 import com.android.purebilibili.feature.search.defaultSearchFilterTabOrder
 import com.android.purebilibili.feature.search.resolveSearchFilterTabs
-import com.android.purebilibili.core.theme.BottomBarColors  //  统一底栏颜色配置
-import com.android.purebilibili.core.theme.BottomBarColorPalette  //  调色板
-import com.android.purebilibili.core.theme.BottomBarColorNames  //  颜色名称
 import com.android.purebilibili.core.theme.LocalSettingsLiquidGlassEnabled
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
@@ -90,7 +87,12 @@ data class TopTabConfig(
 internal fun resolveBottomBarTabIcon(
     id: String,
     iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL,
-): ImageVector = resolveSettingsNavigationPreviewIcon(id, iconFamily, selected = false)
+): ImageVector = resolveSettingsNavigationPreviewIcon(
+    tabId = id,
+    iconFamily = iconFamily,
+    selected = false,
+    bottomBar = true,
+)
 
 @Composable
 internal fun resolveTopTabIcon(
@@ -107,11 +109,13 @@ internal fun resolveAllBottomBarTabs(
 ): List<BottomBarTabConfig> = listOf(
     BottomBarTabConfig("HOME", "推荐", resolveBottomBarTabIcon("HOME", iconFamily), isDefault = true),
     BottomBarTabConfig("DYNAMIC", "动态", resolveBottomBarTabIcon("DYNAMIC", iconFamily), isDefault = true),
-    BottomBarTabConfig("STORY", "短视频", resolveBottomBarTabIcon("STORY", iconFamily), isDefault = false),
+    BottomBarTabConfig("STORY", "刷视频", resolveBottomBarTabIcon("STORY", iconFamily), isDefault = false),
     BottomBarTabConfig("HISTORY", "历史", resolveBottomBarTabIcon("HISTORY", iconFamily), isDefault = true),
     BottomBarTabConfig("LISTEN_VIDEO", "听视频", resolveBottomBarTabIcon("LISTEN_VIDEO", iconFamily), isDefault = true),
     BottomBarTabConfig("PROFILE", "我的", resolveBottomBarTabIcon("PROFILE", iconFamily), isDefault = true),
     BottomBarTabConfig("FAVORITE", "收藏", resolveBottomBarTabIcon("FAVORITE", iconFamily), isDefault = false),
+    BottomBarTabConfig("FAVORITE_SUBSCRIBED", "合集订阅", resolveBottomBarTabIcon("FAVORITE_SUBSCRIBED", iconFamily), isDefault = false),
+    BottomBarTabConfig("SUBSCRIPTIONS", "订阅", resolveBottomBarTabIcon("SUBSCRIPTIONS", iconFamily), isDefault = false),
     BottomBarTabConfig("LIVE", "直播", resolveBottomBarTabIcon("LIVE", iconFamily), isDefault = false),
     BottomBarTabConfig("WATCHLATER", "稍后看", resolveBottomBarTabIcon("WATCHLATER", iconFamily), isDefault = false),
     BottomBarTabConfig("SETTINGS", "设置", resolveBottomBarTabIcon("SETTINGS", iconFamily), isDefault = false),
@@ -146,7 +150,7 @@ fun BottomBarSettingsScreen(
     onBack: () -> Unit,
     viewModel: SettingsViewModel = viewModel(),
 ) {
-    val androidLiquidGlassEnabled = rememberSettingsHomeConfiguration().androidNativeLiquidGlassEnabled
+    val androidLiquidGlassEnabled = rememberSettingsHomeConfiguration().bottomDockGlassEnabled
     val screenTitle = stringResource(R.string.bottom_bar_management_title)
     val backLabel = stringResource(R.string.common_back)
     val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -180,6 +184,9 @@ fun BottomBarSettingsContent(
         com.android.purebilibili.core.ui.LocalBottomBarContentPadding.current,
     )
     val scope = rememberCoroutineScope()
+    val videoCompanionEnabled by remember(context) {
+        SettingsManager.getVideoCompanionEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val listState = rememberLazyListState()
     val focusRequest by SettingsSearchFocusController.request.collectAsStateWithLifecycle()
     val deviceUiProfile = remember(windowSizeClass.widthSizeClass) {
@@ -190,7 +197,7 @@ fun BottomBarSettingsContent(
     SettingsSectionFocusEffect(
         listState = listState,
         target = SettingsSearchTarget.BOTTOM_BAR,
-        sectionKeys = listOf("navigation_intro") + listOf("navigation_behavior", "navigation_display", "navigation_top_tabs", "navigation_partition", "navigation_search_tabs", "navigation_tablet", "navigation_current", "navigation_available").flatMap { listOf(it + "_title", it) } + listOf("navigation_restore", "navigation_hint"),
+        sectionKeys = listOf("navigation_intro") + listOf("navigation_behavior", "navigation_display", "navigation_top_tabs", "navigation_partition", "navigation_search_tabs", "navigation_search_display", "navigation_tablet", "navigation_current", "navigation_available").flatMap { listOf(it + "_title", it) } + listOf("navigation_restore", "navigation_hint"),
         legacyKeys = mapOf(
             SettingsSearchFocusIds.BOTTOM_BAR_START to "navigation_intro",
             SettingsSearchFocusIds.BOTTOM_BAR_BEHAVIOR to "navigation_behavior_title",
@@ -204,7 +211,9 @@ fun BottomBarSettingsContent(
     )
     val homeConfiguration = rememberSettingsHomeConfiguration()
     val navigationConfiguration = rememberSettingsNavigationConfiguration()
-    val allBottomBarTabs = resolveAllBottomBarTabs(iconFamily)
+    // 与首页 MiuixBottomBar 保持一致：Miuix 主题下底栏预览与项目列表统一使用 Miuix 官方图标。
+    val bottomBarIconFamily = if (isMiuix) AppSemanticIconFamily.MIUIX else iconFamily
+    val allBottomBarTabs = resolveAllBottomBarTabs(bottomBarIconFamily)
     val allTopTabs = resolveAllTopTabs(iconFamily)
 
 
@@ -227,6 +236,7 @@ fun BottomBarSettingsContent(
     val isBottomBarFloating = homeConfiguration.isBottomBarFloating
     val navigationIconCrossScaleEnabled = homeConfiguration.navigationIconCrossScaleEnabled
     val bottomBarSearchEnabled = homeConfiguration.isBottomBarSearchEnabled
+    val bottomBarSearchInsideDock = homeConfiguration.bottomBarSearchInsideDock
     val keepHomeTopSearch = homeConfiguration.keepHomeTopSearchWithBottomSearch
     val bottomBarScrollCompactEnabled = homeConfiguration.bottomBarScrollCompactEnabled
     val linkedDockMergeOnScrollEnabled = homeConfiguration.linkedDockMergeOnScrollEnabled
@@ -271,8 +281,6 @@ fun BottomBarSettingsContent(
         }
     }
 
-    //  [新增] 读取项目颜色配置
-    val itemColors = navigationConfiguration.bottomBarItemColors
     val itemLabels = navigationConfiguration.bottomBarItemLabels
 
     val visibilityMode = navigationConfiguration.savedBottomBarVisibilityMode
@@ -320,13 +328,6 @@ fun BottomBarSettingsContent(
         mutable.add(to, item)
         localSearchFilterTabOrder = mutable
         saveSearchFilterTabOrder()
-    }
-
-    //  [新增] 保存颜色配置
-    fun saveItemColor(itemId: String, colorIndex: Int) {
-        scope.launch {
-            SettingsManager.setBottomBarItemColor(context, itemId, colorIndex)
-        }
     }
 
     EntranceGroup {
@@ -412,7 +413,35 @@ fun BottomBarSettingsContent(
                                 iconTint = AppContentColors.secondaryText(),
                             )
                         }
+                        AppPreferenceDivider()
+                        SettingsItemAnchor("navigation.linked_dock_merge_on_scroll_enabled") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.LINKED_DOCK_MERGE),
+                                title = settingItemTitle("navigation.linked_dock_merge_on_scroll_enabled"),
+                                subtitle = "向下浏览时合并首页搜索按钮；详情底栏始终显示时收成评论入口，向上返回时展开",
+                                checked = linkedDockMergeOnScrollEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        SettingsManager.setLinkedDockMergeOnScrollEnabled(context, enabled)
+                                    }
+                                },
+                                iconTint = AppContentColors.secondaryText(),
+                            )
+                        }
                         if (bottomBarSearchEnabled) {
+                            AppPreferenceDivider()
+                            SettingsItemAnchor("navigation.bottom_bar_search_inside_dock") {
+                                AppSwitchPreference(
+                                    icon = rememberSettingsSemanticIcon(SettingsIconRole.BOTTOM_BAR_SEARCH_INSIDE_DOCK),
+                                    title = settingItemTitle("navigation.bottom_bar_search_inside_dock"),
+                                    subtitle = "将搜索作为固定底栏标签显示，点击或滑动切换至搜索页并保留底栏",
+                                    checked = bottomBarSearchInsideDock,
+                                    onCheckedChange = { enabled ->
+                                        scope.launch { SettingsManager.setBottomBarSearchInsideDock(context, enabled) }
+                                    },
+                                    iconTint = AppContentColors.secondaryText(),
+                                )
+                            }
                             AppPreferenceDivider()
                             SettingsItemAnchor("navigation.keep_home_top_search") {
                                 AppSwitchPreference(
@@ -427,26 +456,11 @@ fun BottomBarSettingsContent(
                                 )
                             }
                             AppPreferenceDivider()
-                            SettingsItemAnchor("navigation.linked_dock_merge_on_scroll_enabled") {
-                                AppSwitchPreference(
-                                    icon = rememberSettingsSemanticIcon(SettingsIconRole.LINKED_DOCK_MERGE),
-                                    title = settingItemTitle("navigation.linked_dock_merge_on_scroll_enabled"),
-                                    subtitle = "向下浏览时，搜索按钮与底栏合并",
-                                    checked = linkedDockMergeOnScrollEnabled,
-                                    onCheckedChange = { enabled ->
-                                        scope.launch {
-                                            SettingsManager.setLinkedDockMergeOnScrollEnabled(context, enabled)
-                                        }
-                                    },
-                                    iconTint = AppContentColors.secondaryText(),
-                                )
-                            }
-                            AppPreferenceDivider()
                             SettingsItemAnchor("navigation.list_scoped_search_enabled") {
                                 AppSwitchPreference(
                                     icon = rememberSettingsSemanticIcon(SettingsIconRole.LIST_SCOPED_SEARCH),
                                     title = settingItemTitle("navigation.list_scoped_search_enabled"),
-                                    subtitle = "收藏、历史和稍后再看改用底栏搜索当前页",
+                                    subtitle = "浏览底栏中的收藏、历史或稍后再看时，底栏提交的关键词用于筛选当前列表",
                                     checked = listScopedSearchEnabled,
                                     onCheckedChange = { enabled ->
                                         scope.launch {
@@ -473,7 +487,7 @@ fun BottomBarSettingsContent(
                     AppPreferenceGroup {
                         SettingsItemAnchor("navigation.visibility_mode") {
                             SettingsSingleChoicePreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_visibility_24),
+                                icon = rememberSettingsVector(R.drawable.ph_eye_24, R.drawable.ms_visibility_24),
                                 iconTint = AppContentColors.secondaryText(),
                                 title = settingItemTitle("navigation.visibility_mode"),
                                 subtitle = visibilityMode.description,
@@ -488,7 +502,7 @@ fun BottomBarSettingsContent(
                         }
                         AppPreferenceDivider()
                         SettingsSingleChoicePreference(
-                            icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_label_24),
+                            icon = rememberSettingsVector(R.drawable.ph_tag_simple_24, R.drawable.ms_label_24),
                             iconTint = AppContentColors.secondaryText(),
                             title = "标签样式",
                             options = listOf(
@@ -518,7 +532,7 @@ fun BottomBarSettingsContent(
                     AppPreferenceGroup {
                         SettingsItemAnchor("navigation.hide_top_tabs") {
                             AppSwitchPreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_visibility_off_24),
+                                icon = rememberSettingsVector(R.drawable.ph_eye_slash_24, R.drawable.ms_visibility_off_24),
                                 iconTint = AppContentColors.secondaryText(),
                                 title = settingItemTitle("navigation.hide_top_tabs"),
                                 subtitle = "首页不显示推荐、热门等分类标签",
@@ -531,7 +545,7 @@ fun BottomBarSettingsContent(
                         if (!hideTopTabs) {
                             AppPreferenceDivider()
                             SettingsSingleChoicePreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_list_alt_24),
+                                icon = rememberSettingsVector(R.drawable.ph_list_bullets_24, R.drawable.ms_list_alt_24),
                                 iconTint = AppContentColors.secondaryText(),
                                 title = "顶部标签样式",
                                 options = listOf(
@@ -549,9 +563,9 @@ fun BottomBarSettingsContent(
                         AppPreferenceDivider()
                         SettingsSingleChoicePreference(
                             icon = if (homeTopRightAction == HomeTopRightAction.INBOX) {
-                                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_mail_24)
+                                rememberSettingsVector(R.drawable.ph_envelope_simple_24, R.drawable.ms_mail_24)
                             } else {
-                                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_settings_24)
+                                rememberSettingsVector(R.drawable.ph_gear_24, R.drawable.ms_settings_24)
                             },
                             iconTint = AppContentColors.secondaryText(),
                             title = "首页右上角入口",
@@ -563,10 +577,36 @@ fun BottomBarSettingsContent(
                                 scope.launch { SettingsManager.setHomeTopRightAction(context, action) }
                             },
                         )
+                        AppPreferenceDivider()
+                        SettingsItemAnchor("navigation.home_avatar_drawer") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.HOME_AVATAR_DRAWER),
+                                iconTint = AppContentColors.secondaryText(),
+                                title = settingItemTitle("navigation.home_avatar_drawer"),
+                                subtitle = "在底栏导航下，开启后点击首页头像打开侧边抽屉，关闭后进入个人主页",
+                                checked = homeConfiguration.homeAvatarDrawerEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { SettingsManager.setHomeAvatarDrawerEnabled(context, enabled) }
+                                },
+                            )
+                        }
+                        AppPreferenceDivider()
+                        SettingsItemAnchor("navigation.home_top_tab_swipe_drawer") {
+                            AppSwitchPreference(
+                                icon = rememberSettingsSemanticIcon(SettingsIconRole.HOME_TOP_TAB_SWIPE_DRAWER),
+                                iconTint = AppContentColors.secondaryText(),
+                                title = settingItemTitle("navigation.home_top_tab_swipe_drawer"),
+                                subtitle = "在首页第一个顶部标签页向右滑动时自然展开个人侧边栏",
+                                checked = homeConfiguration.homeTopTabSwipeDrawerEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { SettingsManager.setHomeTopTabSwipeDrawerEnabled(context, enabled) }
+                                },
+                            )
+                        }
                         if (!hideTopTabs) {
                             AppPreferenceDivider()
                             SettingsSingleChoicePreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_reorder_24),
+                                icon = rememberSettingsVector(R.drawable.ph_list_24, R.drawable.ms_reorder_24),
                                 iconTint = AppContentColors.secondaryText(),
                                 title = "首页顶部布局",
                                 options = HomeTopLayoutOrder.entries.map { order ->
@@ -582,10 +622,11 @@ fun BottomBarSettingsContent(
                             )
                         }
                         AppPreferenceDivider()
-                        SettingsSingleChoicePreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_troubleshoot_24),
+                        SettingsItemAnchor("appearance.is_header_collapse_enabled") {
+                            SettingsSingleChoicePreference(
+                                icon = rememberSettingsVector(R.drawable.ph_detective_24, R.drawable.ms_troubleshoot_24),
                                 iconTint = AppContentColors.secondaryText(),
-                                title = "首页顶栏显示",
+                                title = settingItemTitle("appearance.is_header_collapse_enabled"),
                                 subtitle = homeHeaderCollapseMode.description,
                                 optionLeading = { value -> SettingsOptionPreviewThumb(SettingsOptionPreview.HeaderCollapse(
                                     searchVisible = !value.collapseSearch, tabsVisible = !value.collapseTabs,
@@ -602,6 +643,7 @@ fun BottomBarSettingsContent(
                                     scope.launch { SettingsManager.setHomeHeaderCollapseMode(context, mode) }
                                 },
                             )
+                        }
                         if (!hideTopTabs) {
                             AppHorizontalDivider()
                             Column(
@@ -663,7 +705,7 @@ fun BottomBarSettingsContent(
                                         enabled = !tab.fixedVisible && index > 0
                                     ) {
                                         AppIcon(
-                                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_up_24),
+                                            rememberSettingsVector(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24),
                                             contentDescription = "上移",
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -673,7 +715,7 @@ fun BottomBarSettingsContent(
                                         enabled = !tab.fixedVisible && index < visibleTopOrder.lastIndex
                                     ) {
                                         AppIcon(
-                                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_down_24),
+                                            rememberSettingsVector(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24),
                                             contentDescription = "下移",
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -805,7 +847,7 @@ fun BottomBarSettingsContent(
                                         enabled = index > 0
                                     ) {
                                         AppIcon(
-                                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_up_24),
+                                            rememberSettingsVector(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24),
                                             contentDescription = "上移",
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -815,7 +857,7 @@ fun BottomBarSettingsContent(
                                         enabled = index < localSearchFilterTabOrder.lastIndex
                                     ) {
                                         AppIcon(
-                                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_down_24),
+                                            rememberSettingsVector(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24),
                                             contentDescription = "下移",
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -824,6 +866,19 @@ fun BottomBarSettingsContent(
                             }
                         }
                     }
+                }
+            }
+
+            // 搜索页展示
+            item(key = "navigation_search_display_title") {
+                Box(modifier = Modifier.entrance()) {
+                    AppPreferenceSectionTitle("搜索页展示")
+                }
+            }
+
+            item(key = "navigation_search_display") {
+                Box(modifier = Modifier.entrance()) {
+                    SearchLandingPreferencesSection()
                 }
             }
 
@@ -837,9 +892,23 @@ fun BottomBarSettingsContent(
             item(key = "navigation_tablet") {
                 Box(modifier = Modifier.entrance()) {
                     AppPreferenceGroup {
+                        SettingsItemAnchor("navigation.video_companion_enabled") {
+                            AppSwitchPreference(
+                                icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(
+                                    com.android.purebilibili.feature.settings.SettingsIconRole.VIDEO_COMPANION,
+                                ),
+                                title = settingItemTitle("navigation.video_companion_enabled", context),
+                                subtitle = stringResource(R.string.video_companion_summary),
+                                checked = videoCompanionEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { SettingsManager.setVideoCompanionEnabled(context, enabled) }
+                                },
+                                iconTint = AppContentColors.secondaryText(),
+                            )
+                        }
                         SettingsItemAnchor("navigation.tablet_use_sidebar") {
                             AppSwitchPreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_view_sidebar_24),
+                                icon = rememberSettingsVector(R.drawable.ph_sidebar_simple_24, R.drawable.ms_view_sidebar_24),
                                 title = settingItemTitle("navigation.tablet_use_sidebar"),
                                 subtitle = if (isLargeScreenCapable) {
                                     "平板、大屏或展开后的折叠屏建议开启；仅在当前窗口足够宽时显示侧栏"
@@ -857,7 +926,7 @@ fun BottomBarSettingsContent(
                         }
                         SettingsItemAnchor("navigation.sidebar_account_switcher_enabled") {
                             AppSwitchPreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_swap_horiz_24),
+                                icon = rememberSettingsVector(R.drawable.ph_arrows_left_right_24, R.drawable.ms_swap_horiz_24),
                                 title = settingItemTitle("navigation.sidebar_account_switcher_enabled"),
                                 subtitle = "在平板首页侧边栏底部显示切换账号按钮",
                                 checked = sidebarAccountSwitcherEnabled,
@@ -887,6 +956,8 @@ fun BottomBarSettingsContent(
                             .mapNotNull { id -> allBottomBarTabs.find { it.id == id } }
                             .map { tab -> tab.copy(label = itemLabels[tab.id] ?: tab.label) },
                         labelMode = bottomBarLabelMode,
+                        searchEnabled = bottomBarSearchEnabled,
+                        searchInsideDock = bottomBarSearchInsideDock,
                         onMove = { from, to -> onOrderChanged(from, to) },
                         onDragEnd = { saveConfig() }
                     )
@@ -911,7 +982,6 @@ fun BottomBarSettingsContent(
                                 tab = tab,
                                 customLabel = itemLabels[tab.id].orEmpty(),
                                 isVisible = tab.id in localVisibleTabs,
-                                colorIndex = itemColors[tab.id] ?: BottomBarColors.getDefaultColorIndex(tab.id),
                                 canToggle = if (tab.id in localVisibleTabs) {
                                     // 已显示的项目：至少保留 2 个可见
                                     localVisibleTabs.size > 2
@@ -930,9 +1000,6 @@ fun BottomBarSettingsContent(
                                         localOrder = localOrder + tab.id
                                     }
                                     saveConfig()
-                                },
-                                onColorChange = { newColorIndex ->
-                                    saveItemColor(tab.id, newColorIndex)
                                 },
                                 onLabelChange = { label ->
                                     scope.launch {
@@ -991,7 +1058,7 @@ fun BottomBarSettingsContent(
                                 contentColor = AppContentColors.accent()
                             )
                         ) {
-                            AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_refresh_24), contentDescription = null, modifier = Modifier.size(18.dp))
+                            AppIcon(rememberSettingsVector(R.drawable.ph_arrows_clockwise_24, R.drawable.ms_refresh_24), contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             AppText("重置为默认")
                         }
@@ -1010,19 +1077,30 @@ fun BottomBarSettingsContent(
 private fun BottomBarPreview(
     tabs: List<BottomBarTabConfig>,
     labelMode: Int,
+    searchEnabled: Boolean = false,
+    searchInsideDock: Boolean = false,
     onMove: (Int, Int) -> Unit,
     onDragEnd: () -> Unit
 ) {
     // 触感反馈
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.ADJUSTMENT)
+    val searchPreviewIcon = rememberSettingsVector(R.drawable.ph_magnifying_glass_24, R.drawable.ms_search_24)
+    val showInlineSearch = searchEnabled && searchInsideDock
+    val showDetachedSearch = searchEnabled && !searchInsideDock
+    val totalSlots = (tabs.size + if (showInlineSearch) 1 else 0).coerceAtLeast(1)
 
     // 拖拽状态
     var draggingItemIndex by remember { mutableStateOf<Int?>(null) }
     var draggingItemCenter by remember { mutableFloatStateOf(0f) }
 
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
     AppSurface(
         modifier = Modifier
-            .fillMaxWidth()
+            .weight(1f)
             .clip(AppShapes.container(ContainerLevel.Dialog)),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         tonalElevation = 2.dp
@@ -1033,7 +1111,8 @@ private fun BottomBarPreview(
                 .padding(vertical = 12.dp, horizontal = 8.dp)
         ) {
             val totalWidth = maxWidth
-            val itemWidth = totalWidth / tabs.size.coerceAtLeast(1)
+            val itemWidth = totalWidth / totalSlots
+            val draggableWidth = itemWidth * tabs.size.coerceAtLeast(1)
             val density = LocalDensity.current
 
             // 全局手势检测区域
@@ -1044,21 +1123,25 @@ private fun BottomBarPreview(
                     .pointerInput(tabs.size, itemWidth) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
+                                if (tabs.isEmpty() || offset.x > draggableWidth.toPx()) return@detectDragGesturesAfterLongPress
                                 val index = (offset.x / itemWidth.toPx()).toInt().coerceIn(0, tabs.lastIndex)
                                 draggingItemIndex = index
-                                draggingItemCenter = offset.x.coerceIn(0f, totalWidth.toPx())
+                                draggingItemCenter = offset.x.coerceIn(0f, draggableWidth.toPx())
                                 haptic.invoke(HapticType.MEDIUM)
                             },
                             onDragEnd = {
-                                draggingItemIndex = null
-                                onDragEnd()
+                                if (draggingItemIndex != null) {
+                                    draggingItemIndex = null
+                                    onDragEnd()
+                                }
                             },
                             onDragCancel = {
                                 draggingItemIndex = null
                             },
                             onDrag = { change, dragAmount ->
+                                if (draggingItemIndex == null) return@detectDragGesturesAfterLongPress
                                 change.consume()
-                                draggingItemCenter = (draggingItemCenter + dragAmount.x).coerceIn(0f, totalWidth.toPx())
+                                draggingItemCenter = (draggingItemCenter + dragAmount.x).coerceIn(0f, draggableWidth.toPx())
 
                                 // 计算新索引
                                 val newIndex = (draggingItemCenter / itemWidth.toPx()).toInt()
@@ -1130,7 +1213,54 @@ private fun BottomBarPreview(
                     }
                 }
             }
+
+            if (showInlineSearch) {
+                val showIcon = labelMode != 2
+                val showText = labelMode != 1
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(itemWidth)
+                        .offset { IntOffset(x = (itemWidth * tabs.size).roundToPx(), y = 0) }
+                ) {
+                    if (showIcon) {
+                        AppIcon(
+                            imageVector = searchPreviewIcon,
+                            contentDescription = if (showText) null else "搜索",
+                            tint = AppContentColors.secondaryText(),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    if (showIcon && showText) Spacer(modifier = Modifier.height(2.dp))
+                    if (showText) {
+                        AppText(
+                            text = "搜索",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppContentColors.secondaryText()
+                        )
+                    }
+                }
+            }
         }
+    }
+    if (showDetachedSearch) {
+        AppSurface(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            tonalElevation = 2.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AppIcon(
+                    imageVector = searchPreviewIcon,
+                    contentDescription = "搜索",
+                    tint = AppContentColors.secondaryText(),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
     }
 }
 
@@ -1142,30 +1272,11 @@ private fun BottomBarTabItem(
     tab: BottomBarTabConfig,
     customLabel: String,
     isVisible: Boolean,
-    colorIndex: Int,
     canToggle: Boolean,
     onToggle: (Boolean) -> Unit,
-    onColorChange: (Int) -> Unit,
     onLabelChange: (String) -> Unit,
 ) {
-    //  MD3(MATERIAL3)主题下可用项目图标跟随主题色,不再使用多彩色板;
-    //  颜色选择弹窗仅对保留多彩色的预设开放。
-    val uiStyle = LocalAppUiStyle.current
-    val isMaterial3 = uiStyle == AppUiStyle.MATERIAL3
-    val itemColor = if (isMaterial3) {
-        AppContentColors.accent()
-    } else {
-        BottomBarColors.getColorByIndex(colorIndex)
-    }
-    val itemContainerColor = if (isMaterial3) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        itemColor
-    }
-    val iconContentColor = rememberAdaptivePreferenceIconContentColor(itemContainerColor)
-
-    //  颜色选择弹窗状态
-    var showColorPicker by remember { mutableStateOf(false) }
+    //  名称编辑弹窗状态
     var showLabelEditor by remember { mutableStateOf(false) }
     var labelDraft by remember(customLabel) { mutableStateOf(customLabel) }
     val displayLabel = customLabel.ifBlank { tab.label }
@@ -1176,34 +1287,15 @@ private fun BottomBarTabItem(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 图标 -  点击可更换颜色(仅多彩色预设开放)
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .appDesktopFocusableItemVisuals(enabled = !isMaterial3)
-                .clickable(
-                    enabled = !isMaterial3,
-                    role = Role.Button,
-                ) { showColorPicker = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(AppShapes.container(ContainerLevel.Field))
-                    .background(itemContainerColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                AppIcon(
-                    imageVector = tab.icon,
-                    contentDescription = null,
-                    tint = iconContentColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
+        // 图标 - 与其他设置条目一致,跟随主题样式
+        AppIcon(
+            imageVector = tab.icon,
+            contentDescription = null,
+            tint = AppContentColors.secondaryText(),
+            modifier = Modifier.size(24.dp)
+        )
 
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(16.dp))
 
         // 名称
         Column(
@@ -1222,7 +1314,7 @@ private fun BottomBarTabItem(
             )
             AppText(
                 text = if (customLabel.isBlank()) {
-                    "点击名称自定义文字；点击图标更换颜色"
+                    "点击名称自定义文字"
                 } else {
                     "默认：${tab.label}；点击名称修改"
                 },
@@ -1275,63 +1367,6 @@ private fun BottomBarTabItem(
                     AppText("恢复默认")
                 }
             },
-        )
-    }
-
-    //  颜色选择弹窗
-    if (showColorPicker) {
-        com.android.purebilibili.core.ui.AppAlertDialog(
-            onDismissRequest = { showColorPicker = false },
-            title = { AppText("选择${tab.label}颜色") },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BottomBarColorPalette.forEachIndexed { index, color ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AppShapes.container(ContainerLevel.Field))
-                                .clickable {
-                                    onColorChange(index)
-                                    showColorPicker = false
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(AppShapes.container(ContainerLevel.Chip))
-                                    .background(color)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            AppText(
-                                text = BottomBarColorNames[index],
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AppContentColors.primaryText()
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            if (index == colorIndex) {
-                                AppIcon(
-                                    com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_check_24),
-                                    contentDescription = null,
-                                    tint = AppContentColors.accent(),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                com.android.purebilibili.core.ui.AppDialogAction(
-                    onClick = { showColorPicker = false }
-                ) {
-                    AppText("取消", color = AppContentColors.link())
-                }
-            }
         )
     }
 }

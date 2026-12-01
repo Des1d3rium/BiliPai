@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+@androidx.compose.runtime.Immutable
 data class TopicDetailUiState(
     val isLoading: Boolean = false,
     val isSwitchingSort: Boolean = false,
@@ -187,6 +188,7 @@ class TopicDetailViewModel : ViewModel() {
                     if (draft.publishAtSeconds == null) refreshSelectedFeed()
                     com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityCheck.afterPublication(
                         context.applicationContext, createdId, identity,
+                        text = draft.text,
                         privatePublication = draft.private,
                         scheduledPublication = draft.publishAtSeconds != null,
                     )

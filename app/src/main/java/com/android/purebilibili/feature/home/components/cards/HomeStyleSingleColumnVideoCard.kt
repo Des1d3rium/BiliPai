@@ -1,5 +1,9 @@
 package com.android.purebilibili.feature.home.components.cards
 
+import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
+import com.android.purebilibili.core.ui.transition.videoCardSourceAnchor
+import com.android.purebilibili.core.ui.adaptive.adaptiveExternalTextDragSource
+import com.android.purebilibili.core.ui.adaptive.buildVideoDragShareText
 import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.components.wallpaperAwareMediaCardBackground
 import com.android.purebilibili.core.ui.AppContentColors
@@ -12,7 +16,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appActionClickable
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,11 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -74,14 +77,15 @@ import com.android.purebilibili.core.ui.transition.rememberNativeVideoCardSnapsh
 import com.android.purebilibili.core.ui.transition.resolveVideoCardSharedTransitionMotionSpec
 import com.android.purebilibili.core.ui.adaptive.adaptiveCardHoverEffect
 import com.android.purebilibili.core.ui.transition.shouldUseVideoCardShellSharedBounds
-import com.android.purebilibili.core.ui.transition.videoCardShellSharedBoundsOrEmpty
-import com.android.purebilibili.core.ui.transition.withMeasuredCoverDecodeSize
+import com.android.purebilibili.core.util.homeCoverDecodePolicy
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.data.model.response.VideoItem
+import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
+import com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale
 import com.android.purebilibili.feature.home.resolveHomeCoverRequestSpec
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
@@ -96,11 +100,13 @@ internal fun HomeStyleSingleColumnVideoCard(
     coverAspectRatio: Float,
     transitionEnabled: Boolean,
     sharedTransitionEnabled: Boolean = transitionEnabled,
+    sourceCaptureEnabled: Boolean = sharedTransitionEnabled,
     isFollowing: Boolean = false,
     showUpBadge: Boolean = true,
     durationStyle: com.android.purebilibili.core.store.HomeDurationStyle =
         com.android.purebilibili.core.store.HomeDurationStyle.OVERLAY_TEXT_ONLY,
     showPublishTime: Boolean = false,
+    useLowQualityCover: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onMoreClick: (() -> Unit)? = null,
@@ -111,6 +117,7 @@ internal fun HomeStyleSingleColumnVideoCard(
     compactPartition: Boolean = false,
 ) {
     val context = LocalContext.current
+    val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
     var cardVisibleInWindow by remember(video.bvid, video.aid) { mutableStateOf(false) }
     val publishTimeText = rememberVideoCardPublishTimeText(video, showPublishTime, cardVisibleInWindow)
     val isLongPressEnabled = com.android.purebilibili.core.ui.LocalVideoCardLongPressEnabled.current
@@ -149,11 +156,12 @@ internal fun HomeStyleSingleColumnVideoCard(
             adaptiveInfo = transitionAdaptiveInfo,
         )
     }
-    val cardBounds = remember { object { var value: Rect? = null } }
-    val coverBounds = remember { object { var value: Rect? = null } }
+    // 只保存坐标引用，滚动时不计算全局矩形；点击时读取当前布局，适用于所有材质。
+    val cardCoordinates = remember { object { var value: LayoutCoordinates? = null } }
+    val coverCoordinates = remember { object { var value: LayoutCoordinates? = null } }
     val infoCoordinates = remember { object { var value: LayoutCoordinates? = null } }
     val nativeCardSnapshot = rememberNativeVideoCardSnapshotController(
-        video.bvid, enabled = sharedTransitionEnabled,
+        video.bvid, enabled = sourceCaptureEnabled,
     )
     // 透明横卡的圆角属于封面，不能再叠加整行外框裁剪；有底板的紧凑卡保留原形状。
     val cardShape = if (compactPartition) AppShapes.container(ContainerLevel.Card)
@@ -166,70 +174,32 @@ internal fun HomeStyleSingleColumnVideoCard(
         sourceRoute = sourceRoute,
         transitionEnabled = sharedReady,
     )
-    val coverRequestSpec = remember(densityValue) {
+    val coverContentScale = resolveHomeFeedCoverContentScale(coverAspectRatio)
+    val coverRequestSpec = remember(densityValue, coverAspectRatio, useLowQualityCover) {
         resolveHomeCoverRequestSpec(
             cardWidthDp = HORIZONTAL_VIDEO_CARD_COVER_WIDTH_DP.toFloat(),
             density = densityValue,
-            useLowQualityCover = false,
+            useLowQualityCover = useLowQualityCover,
+            coverAspectRatio = coverAspectRatio,
         )
     }
     val stationaryCoverUrl = remember(video.pic, coverRequestSpec) {
         coverRequestSpec.resolveUrl(video.pic)
     }
-    val coverRequest = remember(stationaryCoverUrl, coverRequestSpec) {
+    val stationaryCoverCacheKey = remember(stationaryCoverUrl, coverRequestSpec) {
+        "${stationaryCoverUrl}_${coverRequestSpec.cacheKeySuffix}"
+    }
+    val coverRequest = remember(context, stationaryCoverUrl, stationaryCoverCacheKey, coverRequestSpec) {
         ImageRequest.Builder(context)
             .data(stationaryCoverUrl)
             .size(coverRequestSpec.widthPx, coverRequestSpec.heightPx)
+            .homeCoverDecodePolicy()
             .crossfade(false)
-            .memoryCacheKey(stationaryCoverUrl)
-            .diskCacheKey(stationaryCoverUrl)
+            .memoryCacheKey(stationaryCoverCacheKey)
+            .diskCacheKey(stationaryCoverCacheKey)
             .build()
     }
-    val triggerClick by rememberUpdatedState(appActionWithFeedback {
-        if (CardPositionManager.isVideoNavigationDebounceActive()) {
-            // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
-            return@appActionWithFeedback
-        }
-        cardBounds.value?.let { bounds ->
-            val sourceCoverBounds = coverBounds.value
-            CardPositionManager.recordVideoCardPosition(
-                bvid = video.bvid,
-                sourceRoute = sourceRoute,
-                bounds = bounds,
-                screenWidth = screenWidthPx,
-                screenHeight = screenHeightPx,
-                density = density.density,
-                sourceCornerDp = cardCornerDp.value.roundToInt(),
-                coverBounds = sourceCoverBounds,
-                sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
-                infoBounds = infoCoordinates.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot(),
-                sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
-                    title = video.title,
-                    ownerName = video.owner.name,
-                    ownerFaceUrl = video.owner.face,
-                    recommendationReason = video.recommendationReason,
-                    viewText = FormatUtils.formatStat(video.stat.view.toLong()),
-                    danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
-                    durationText = FormatUtils.formatDuration(video.duration),
-                    followed = isFollowing || video.isFollowed,
-                    // Single-column paints play/danmaku in the info column (not on cover only).
-                    infoPresentation = com.android.purebilibili.core.ui.transition
-                        .resolveVideoCardSourceInfoPresentation(
-                            publishTimeText = publishTimeText,
-                            showStatsInInfo = true,
-                            showOverflowMenu = onMoreClick != null || trailingContent != null,
-                        ),
-                    coverPresentation = VideoCardSourceCoverPresentation(
-                        cornerRadiusDp = coverCornerDp.value,
-                        showDurationOnCover = durationStyle !=
-                            com.android.purebilibili.core.store.HomeDurationStyle.HIDDEN,
-                    ),
-                    coverUrl = stationaryCoverUrl,
-                    coverCacheKey = stationaryCoverUrl,
-                ).withMeasuredCoverDecodeSize(sourceCoverBounds),
-            )
-            nativeCardSnapshot.capture()
-        }
+    val continueNavigation: () -> Unit = {
         if (sharedTransitionEnabled && !transitionEnabled) {
             forceSharedTransitionForClick = true
             clickScope.launch {
@@ -240,7 +210,60 @@ internal fun HomeStyleSingleColumnVideoCard(
         } else {
             latestOnClick.value()
         }
-        Unit
+    }
+    val triggerClick by rememberUpdatedState(appActionWithFeedback {
+        if (CardPositionManager.isVideoNavigationDebounceActive()) {
+            // 防抖窗口内的点击注定被导航层拒绝；不得覆写在飞转场的全局记录与冻结像素。
+            return@appActionWithFeedback
+        }
+        val coordinates = cardCoordinates.value?.takeIf { it.isAttached }
+            ?: run {
+                continueNavigation()
+                return@appActionWithFeedback
+            }
+        val bounds = coordinates.videoCardSourceBoundsInRoot()
+        val sourceCoverBounds = coverCoordinates.value
+            ?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot()
+        CardPositionManager.recordVideoCardPosition(
+            bvid = video.bvid,
+            sourceRoute = sourceRoute,
+            bounds = bounds,
+            screenWidth = screenWidthPx,
+            screenHeight = screenHeightPx,
+            density = density.density,
+            sourceCornerDp = cardCornerDp.value.roundToInt(),
+            coverBounds = sourceCoverBounds,
+            sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
+            infoBounds = infoCoordinates.value?.takeIf { it.isAttached }?.videoCardSourceBoundsInRoot(),
+            sourceChromeSnapshot = VideoCardSourceChromeSnapshot(
+                title = video.title,
+                ownerName = video.owner.name,
+                ownerFaceUrl = video.owner.face,
+                recommendationReason = video.recommendationReason,
+                viewText = FormatUtils.formatStat(video.stat.view.toLong()),
+                danmakuText = FormatUtils.formatStat(video.stat.danmaku.toLong()),
+                durationText = FormatUtils.formatDuration(video.duration),
+                followed = isFollowing || video.isFollowed,
+                // Single-column paints play/danmaku in the info column (not on cover only).
+                infoPresentation = com.android.purebilibili.core.ui.transition
+                    .resolveVideoCardSourceInfoPresentation(
+                        publishTimeText = publishTimeText,
+                        showStatsInInfo = true,
+                        showOverflowMenu = onMoreClick != null || trailingContent != null,
+                    ),
+                coverPresentation = VideoCardSourceCoverPresentation(
+                    cornerRadiusDp = coverCornerDp.value,
+                    fitImage = coverContentScale == ContentScale.Fit,
+                    showDurationOnCover = durationStyle !=
+                        com.android.purebilibili.core.store.HomeDurationStyle.HIDDEN,
+                ),
+                coverUrl = stationaryCoverUrl,
+                coverCacheKey = stationaryCoverCacheKey,
+                coverDecodeWidthPx = coverRequestSpec.widthPx,
+                coverDecodeHeightPx = coverRequestSpec.heightPx,
+            ),
+        )
+        nativeCardSnapshot.captureThen(continueNavigation)
     })
     val moreHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.MENUS)
     HorizontalVideoCardFrame(
@@ -254,18 +277,14 @@ internal fun HomeStyleSingleColumnVideoCard(
                 cardVisibleInWindow = it
             }
             .adaptiveCardHoverEffect(shape = cardShape)
-            .onGloballyPositioned { coordinates ->
-                cardBounds.value = coordinates.videoCardSourceBoundsInRoot()
+            .onPlaced { coordinates ->
+                cardCoordinates.value = coordinates
             }
-            .videoCardShellSharedBoundsOrEmpty(
-                enabled = useCardShellSharedBounds,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
-                bvid = video.bvid,
-                sourceRoute = sourceRoute,
-                motionSpec = motionSpec,
-                clipShape = cardShape,
-                crossfadeSourceContent = true,
+            .videoCardSourceAnchor(
+                video.bvid,
+                cardShape,
+                landingStyle = NavigationReturnLandingStyle.VIDEO_CARD,
+                sourceLayout = VideoCardSourceLayout.SIDE_BY_SIDE,
             )
             .then(nativeCardSnapshot.modifier)
             .clip(cardShape)
@@ -277,14 +296,20 @@ internal fun HomeStyleSingleColumnVideoCard(
                     cardShape,
                 )
             )
-            .combinedClickable(
+            .appCombinedClickable(
                 onClick = triggerClick,
                 onLongClick = if (isLongPressEnabled) onLongClick else null,
             ),
-        coverModifier = Modifier.onGloballyPositioned { coordinates ->
-            coverBounds.value = coordinates.videoCardSourceBoundsInRoot()
+        coverModifier = Modifier
+            .adaptiveExternalTextDragSource(
+                label = video.bvid.ifBlank { "BiliPai" },
+                textProvider = { buildVideoDragShareText(video.bvid, video.title) },
+                previewTitleProvider = { video.title.ifBlank { video.bvid } },
+            )
+            .onPlaced { coordinates ->
+            coverCoordinates.value = coordinates
         },
-        infoModifier = Modifier.onGloballyPositioned { coordinates ->
+        infoModifier = Modifier.onPlaced { coordinates ->
             infoCoordinates.value = coordinates
         },
         coverOverlayModifier = nativeCardSnapshot.coverOverlayModifier,
@@ -295,13 +320,13 @@ internal fun HomeStyleSingleColumnVideoCard(
                     ?: com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed.current,
                 model = coverRequest,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = coverContentScale,
                 modifier = Modifier.fillMaxSize(),
             )
         },
         coverOverlayContent = {
             VideoStatusBadges(
-                labels = video.statusLabels,
+                labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
             )
             if (durationStyle == com.android.purebilibili.core.store.HomeDurationStyle.HIDDEN) {

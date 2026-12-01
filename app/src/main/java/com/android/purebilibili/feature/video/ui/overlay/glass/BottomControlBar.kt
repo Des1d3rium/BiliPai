@@ -4,6 +4,7 @@ package com.android.purebilibili.feature.video.ui.overlay.glass
 import androidx.compose.foundation.clickable
 import com.android.purebilibili.core.ui.components.appActionClickable
 
+import com.android.purebilibili.feature.video.screen.LocalTabletTheaterModeController
 import com.android.purebilibili.feature.video.ui.overlay.*
 
 import com.android.purebilibili.core.ui.AppContentColors
@@ -17,8 +18,8 @@ import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -74,7 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.android.purebilibili.core.ui.AppPredictiveDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppSlider
@@ -481,6 +482,8 @@ fun BottomControlBar(
     onViewPointsToggle: (() -> Unit)? = null,
     sponsorMarkers: List<SponsorProgressMarker> = emptyList(),
     pbpRidgeSamples: List<PbpRidgeSample> = emptyList(),
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     currentChapter: String? = null,
     onChapterClick: () -> Unit = {},
 
@@ -529,11 +532,11 @@ fun BottomControlBar(
     val nearbyHandoff = com.android.purebilibili.feature.nearby.LocalNearbyHandoff.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val hideCenterPlayback = rememberHideGlassCenterPlayback()
+    val hideCenterPlayback = rememberHideCenterPlayback()
     val toggleCenterPlayback: () -> Unit = {
         scope.launch {
             com.android.purebilibili.core.store.player.PlayerSettingsStore
-                .setHideGlassCenterPlayback(context, !hideCenterPlayback)
+                .setHideCenterPlayback(context, !hideCenterPlayback)
         }
     }
     val configuration = LocalConfiguration.current
@@ -609,10 +612,6 @@ fun BottomControlBar(
         resolveVideoProgressBarLayoutPolicy(
             widthDp = uiLayoutWidthDp
         )
-    }
-    val fullscreenToggleTouchTargetDp = remember(layoutPolicy.fullscreenIconSizeDp, isFullscreen) {
-        if (isFullscreen) PlayerChromeLayout.CircularButtonSizeDp
-        else resolveFullscreenToggleTouchTargetDp(iconSizeDp = layoutPolicy.fullscreenIconSizeDp)
     }
     val showEpisodeButton = remember(isFullscreen, hasEpisodeEntry, uiLayoutWidthDp) {
         shouldShowEpisodeButtonInControlBar(
@@ -807,6 +806,8 @@ fun BottomControlBar(
                 viewPoints = visibleViewPoints,
                 sponsorMarkers = sponsorMarkers,
                 pbpRidgeSamples = visibleRidgeSamples,
+                abLoopPointAMs = abLoopPointAMs,
+                abLoopPointBMs = abLoopPointBMs,
                 currentChapterProvider = { if (chaptersVisible) currentChapterProvider() else null },
                 onChapterClick = onChapterClick,
                 modifier = progressModifier
@@ -861,6 +862,7 @@ fun BottomControlBar(
             progressBarContent()
             PlayerControlViewPointSegments(
                 progressProvider = progressProvider,
+                    positionProvider = displayedPositionProvider,
                 viewPoints = visibleViewPoints,
                 onSeek = onSeek,
                 spacing = layoutPolicy.progressSpacingDp.dp,
@@ -1963,22 +1965,43 @@ fun BottomControlBar(
                     }
                 }
             }
-            Spacer(modifier = Modifier.width(if (isFullscreen) 8.dp else layoutPolicy.rightActionSpacingDp.dp))
-            // Fullscreen
-            PlayerControlGlassDock(enabled = true, shape = androidx.compose.foundation.shape.CircleShape) {
-                Box(
-                    modifier = Modifier
-                        .size(fullscreenToggleTouchTargetDp.dp)
-                        .testTag("player_fullscreen_toggle")
-                        .consumeTap(onToggleFullscreen),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppIcon(
-                        imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                        contentDescription = if (isFullscreen) "退出横屏" else "横屏",
-                        tint = Color.White,
-                        modifier = Modifier.size(layoutPolicy.fullscreenIconSizeDp.dp)
-                    )
+            val theaterController = LocalTabletTheaterModeController.current
+            if (!isFullscreen && theaterController != null) {
+                Spacer(modifier = Modifier.width(layoutPolicy.rightActionSpacingDp.dp))
+                PlayerControlGlassDock(enabled = true, shape = androidx.compose.foundation.shape.CircleShape) {
+                    Box(
+                        modifier = Modifier
+                            .size(resolveFullscreenToggleTouchTargetDp(layoutPolicy.fullscreenIconSizeDp).dp)
+                            .testTag("player_theater_toggle")
+                            .consumeTap(theaterController.toggle),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIcon(
+                            imageVector = if (theaterController.isActive) Icons.Outlined.ViewSidebar else Icons.Outlined.AspectRatio,
+                            contentDescription = if (theaterController.isActive) "退出影院模式" else "影院模式",
+                            tint = Color.White,
+                            modifier = Modifier.size((layoutPolicy.fullscreenIconSizeDp - 2).coerceAtLeast(18).dp)
+                        )
+                    }
+                }
+            }
+            if (!isFullscreen || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+                Spacer(modifier = Modifier.width(layoutPolicy.rightActionSpacingDp.dp))
+                PlayerControlGlassDock(enabled = true, shape = androidx.compose.foundation.shape.CircleShape) {
+                    Box(
+                        modifier = Modifier
+                            .size(resolveFullscreenToggleTouchTargetDp(layoutPolicy.fullscreenIconSizeDp).dp)
+                            .testTag("player_fullscreen_toggle")
+                            .consumeTap(onToggleFullscreen),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIcon(
+                            imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                            contentDescription = if (isFullscreen) "退出全屏" else "横屏",
+                            tint = Color.White,
+                            modifier = Modifier.size(layoutPolicy.fullscreenIconSizeDp.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2610,6 +2633,8 @@ fun VideoProgressBar(
     viewPoints: List<com.android.purebilibili.data.model.response.ViewPoint> = emptyList(),
     sponsorMarkers: List<SponsorProgressMarker> = emptyList(),
     pbpRidgeSamples: List<PbpRidgeSample> = emptyList(),
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     currentChapter: String? = null,
     onChapterClick: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -2618,6 +2643,18 @@ fun VideoProgressBar(
 ) {
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     var dragTargetPositionMs by remember { mutableLongStateOf(displayPositionMs.coerceAtLeast(0L)) }
+    var isFineScrubbingActive by remember { mutableStateOf(false) }
+    var activeSnapLabel by remember { mutableStateOf<String?>(null) }
+    val scrubbingConfig = LocalVideoProgressScrubbingConfig.current
+    val currentScrubbingConfig by rememberUpdatedState(scrubbingConfig)
+    val snapPoints = remember(duration, viewPoints, pbpRidgeSamples) {
+        extractProgressSnapPoints(
+            durationMs = duration,
+            viewPoints = viewPoints,
+            pbpRidgeSamples = pbpRidgeSamples,
+        )
+    }
+    val currentSnapPoints by rememberUpdatedState(snapPoints)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnSeekStart by rememberUpdatedState(onSeekStart)
     val currentOnSeekDragStart by rememberUpdatedState(onSeekDragStart)
@@ -2629,6 +2666,8 @@ fun VideoProgressBar(
     LaunchedEffect(displayPositionMs, isSeekScrubbing) {
         if (!isSeekScrubbing) {
             dragTargetPositionMs = displayPositionMs.coerceAtLeast(0L)
+            isFineScrubbingActive = false
+            activeSnapLabel = null
         }
     }
 
@@ -2685,13 +2724,17 @@ fun VideoProgressBar(
             LocalConfiguration.current.screenWidthDp, LocalConfiguration.current.screenHeightDp,
         ).takeIf { it > 0 }
     } else null
-    val previewAreaHeightDp = if (isSeekScrubbing) {
+    val basePreviewAreaHeightDp = if (isSeekScrubbing) {
         resolveVideoProgressPreviewAreaHeightDp(
             layoutPolicy = layoutPolicy,
             hasChapter = currentChapter != null,
             previewImageHeightDp = previewImageHeightDp
         ).dp
     } else 0.dp
+    val previewAreaHeightDp = if (isSeekScrubbing && isFineScrubbingActive) {
+        val minFilmstripHeight = if (videoshotData?.isValid == true) 96.dp else 72.dp
+        maxOf(basePreviewAreaHeightDp, minFilmstripHeight)
+    } else basePreviewAreaHeightDp
     val thumbSizeDp = if (isSeekScrubbing) {
         layoutPolicy.thumbDraggingSizeDp.dp
     } else {
@@ -2716,7 +2759,7 @@ fun VideoProgressBar(
                     .fillMaxWidth()
                     .height(previewAreaHeightDp)
                     .padding(bottom = layoutPolicy.previewBottomPaddingDp.dp),
-                contentAlignment = Alignment.BottomStart
+                contentAlignment = if (isFineScrubbingActive) Alignment.BottomCenter else Alignment.BottomStart
             ) {
                 ProgressSeekPreview(
                     videoshotData = videoshotData,
@@ -2727,7 +2770,11 @@ fun VideoProgressBar(
                         positionMs = activePositionProvider(),
                         durationMs = duration
                     ),
-                    containerWidthPx = containerWidthPx
+                    containerWidthPx = containerWidthPx,
+                    fineScrubbingActive = isFineScrubbingActive,
+                    statusLabel = activeSnapLabel ?: if (!isFineScrubbingActive && scrubbingConfig.fineScrubbingEnabled) {
+                        "上滑进入精准时间轴"
+                    } else null,
                 )
 
             }
@@ -2763,7 +2810,18 @@ fun VideoProgressBar(
                                 var dragInProgress = false
                                 try {
                                     var dragStartPositionMs = displayPositionMs.coerceAtLeast(0L)
+                                    var originPositionMs = currentPosition.coerceAtLeast(0L)
                                     var latestDragPositionMs = dragStartPositionMs
+                                    var dragStartY = 0f
+                                    var fineActive = false
+                                    var fineAnchorPosMs = dragStartPositionMs
+                                    var fineAnchorTouchX = 0f
+                                    var hasLeftOrigin = false
+                                    var cancelledAtOrigin = false
+                                    var lastSnapKind = ProgressScrubSnapKind.NONE
+                                    var lastSnapPositionMs = -1L
+                                    val enterFinePx = FINE_SCRUB_ENTER_UPWARD_DP.dp.toPx()
+                                    val exitFinePx = FINE_SCRUB_EXIT_UPWARD_DP.dp.toPx()
                                     detectDragGestures(
                                         onDragStart = { offset ->
                                             val targetPositionMs = resolveSeekPositionFromTouch(
@@ -2772,9 +2830,20 @@ fun VideoProgressBar(
                                                 durationMs = duration
                                             )
                                             dragInProgress = true
+                                            originPositionMs = (displayPositionProvider?.invoke() ?: currentPosition).coerceAtLeast(0L)
                                             dragStartPositionMs = targetPositionMs
                                             latestDragPositionMs = targetPositionMs
                                             dragTargetPositionMs = targetPositionMs
+                                            dragStartY = offset.y
+                                            fineActive = false
+                                            fineAnchorPosMs = targetPositionMs
+                                            fineAnchorTouchX = offset.x
+                                            hasLeftOrigin = hasLeftOriginThreshold(targetPositionMs, originPositionMs, duration)
+                                            cancelledAtOrigin = false
+                                            lastSnapKind = ProgressScrubSnapKind.NONE
+                                            lastSnapPositionMs = -1L
+                                            isFineScrubbingActive = false
+                                            activeSnapLabel = null
                                             currentOnSeekStart()
                                             currentOnSeekDragStart(targetPositionMs)
                                             if (seekHapticPolicy.start(targetPositionMs, duration, SystemClock.uptimeMillis())) {
@@ -2783,29 +2852,86 @@ fun VideoProgressBar(
                                         },
                                         onDrag = { change, _ ->
                                             change.consume()
-                                            val targetPositionMs = resolveSeekPositionFromTouch(
-                                                touchX = change.position.x,
-                                                containerWidthPx = size.width.toFloat(),
-                                                durationMs = duration
+                                            val cfg = currentScrubbingConfig
+                                            val upwardDragPx = dragStartY - change.position.y
+                                            val nextFineActive = resolveFineScrubbingActive(
+                                                currentlyActive = fineActive,
+                                                enabled = cfg.fineScrubbingEnabled,
+                                                upwardDragPx = upwardDragPx,
+                                                enterThresholdPx = enterFinePx,
+                                                exitThresholdPx = exitFinePx,
                                             )
+                                            if (nextFineActive != fineActive) {
+                                                fineActive = nextFineActive
+                                                isFineScrubbingActive = nextFineActive
+                                                if (nextFineActive) {
+                                                    fineAnchorPosMs = latestDragPositionMs
+                                                    fineAnchorTouchX = change.position.x
+                                                    seekHaptic(HapticType.LIGHT)
+                                                }
+                                            }
+                                            val rawTargetPositionMs = if (fineActive) {
+                                                resolveFineScrubPositionMs(
+                                                    anchorPositionMs = fineAnchorPosMs,
+                                                    anchorTouchX = fineAnchorTouchX,
+                                                    currentTouchX = change.position.x,
+                                                    containerWidthPx = size.width.toFloat(),
+                                                    durationMs = duration,
+                                                )
+                                            } else {
+                                                resolveSeekPositionFromTouch(
+                                                    touchX = change.position.x,
+                                                    containerWidthPx = size.width.toFloat(),
+                                                    durationMs = duration
+                                                )
+                                            }
+                                            if (!hasLeftOrigin && hasLeftOriginThreshold(rawTargetPositionMs, originPositionMs, duration)) {
+                                                hasLeftOrigin = true
+                                            }
+                                            val resolution = resolveProgressScrubTarget(
+                                                rawTargetPositionMs = rawTargetPositionMs,
+                                                originPositionMs = originPositionMs,
+                                                durationMs = duration,
+                                                hasLeftOrigin = hasLeftOrigin,
+                                                fineScrubbingActive = fineActive,
+                                                snapAndOriginCancelEnabled = cfg.snapAndOriginCancelEnabled,
+                                                snapPoints = currentSnapPoints,
+                                            )
+                                            val targetPositionMs = resolution.positionMs
+                                            cancelledAtOrigin = resolution.cancelledAtOrigin
+                                            activeSnapLabel = resolution.snapLabel
+                                            val enteredNewSnap = resolution.snapKind != ProgressScrubSnapKind.NONE &&
+                                                (resolution.snapKind != lastSnapKind || resolution.positionMs != lastSnapPositionMs)
+                                            lastSnapKind = resolution.snapKind
+                                            lastSnapPositionMs = resolution.positionMs
                                             latestDragPositionMs = targetPositionMs
                                             dragTargetPositionMs = targetPositionMs
                                             currentOnSeekDragUpdate(targetPositionMs)
-                                            if (seekHapticPolicy.update(targetPositionMs, SystemClock.uptimeMillis())) {
+                                            if (enteredNewSnap) {
+                                                seekHaptic(HapticType.LIGHT)
+                                            } else if (seekHapticPolicy.update(targetPositionMs, SystemClock.uptimeMillis())) {
                                                 seekHaptic(HapticType.GESTURE_STEP)
                                             }
                                         },
                                         onDragEnd = {
-                                            val commitPositionMs = resolveSeekDragCommitPositionMs(
-                                                dragStartPositionMs = dragStartPositionMs,
-                                                latestDragPositionMs = latestDragPositionMs
-                                            )
                                             dragInProgress = false
-                                            currentOnSeek(commitPositionMs)
+                                            isFineScrubbingActive = false
+                                            activeSnapLabel = null
+                                            if (cancelledAtOrigin) {
+                                                currentOnSeekDragCancel()
+                                            } else {
+                                                val commitPositionMs = resolveSeekDragCommitPositionMs(
+                                                    dragStartPositionMs = dragStartPositionMs,
+                                                    latestDragPositionMs = latestDragPositionMs
+                                                )
+                                                currentOnSeek(commitPositionMs)
+                                            }
                                             seekHapticPolicy.finish()
                                         },
                                         onDragCancel = {
                                             dragInProgress = false
+                                            isFineScrubbingActive = false
+                                            activeSnapLabel = null
                                             currentOnSeekDragCancel()
                                             seekHapticPolicy.finish()
                                         }
@@ -2913,6 +3039,9 @@ fun VideoProgressBar(
                                     resolveProgressFraction(point.fromMs, duration)
                                         .takeIf { it in 0.01f..0.99f }?.let { size.width * it }
                                 } else emptyList()
+                                val (abStartFraction, abEndFraction) = com.android.purebilibili.feature.video.playback.policy
+                                    .resolveAbLoopProgressFractions(abLoopPointAMs, abLoopPointBMs, duration)
+                                val abMarkerColor = Color(0xFF4FC3F7)
                                 onDrawBehind {
                                     if (ridgePoints.size >= 2 && size.width > 0f) {
                                         drawPath(ridgePath, ridgeBrush)
@@ -2944,6 +3073,25 @@ fun VideoProgressBar(
                                     glassTrackHighlight?.draw(this, trackHeightPx)
                                     sponsorLines.forEach { (start, end, color) ->
                                         drawLine(color, start, end, trackHeightPx, StrokeCap.Round)
+                                    }
+                                    if (abStartFraction != null && abEndFraction != null && abEndFraction > abStartFraction) {
+                                        drawLine(
+                                            color = abMarkerColor.copy(alpha = 0.85f),
+                                            start = Offset(size.width * abStartFraction, centerY),
+                                            end = Offset(size.width * abEndFraction, centerY),
+                                            strokeWidth = trackHeightPx * 1.35f,
+                                            cap = StrokeCap.Round,
+                                        )
+                                    }
+                                    listOfNotNull(abStartFraction, abEndFraction).forEach { fraction ->
+                                        val x = size.width * fraction
+                                        drawLine(
+                                            color = abMarkerColor,
+                                            start = Offset(x, trackTop - 4f),
+                                            end = Offset(x, trackTop + trackHeightPx + 4f),
+                                            strokeWidth = 2.5f,
+                                            cap = StrokeCap.Round,
+                                        )
                                     }
                                     chapterXs.forEach { x ->
                                         drawLine(Color.White.copy(alpha = 0.85f), Offset(x, trackTop - 2f),
@@ -3000,9 +3148,21 @@ private fun ProgressSeekPreview(
     currentPosition: Long,
     duration: Long,
     thumbCenterXPx: Float,
-    containerWidthPx: Float
+    containerWidthPx: Float,
+    fineScrubbingActive: Boolean = false,
+    statusLabel: String? = null,
 ) {
     val target = positionProvider()
+    if (fineScrubbingActive) {
+        com.android.purebilibili.feature.video.ui.components.SeekPreviewFilmstrip(
+            videoshotData = videoshotData,
+            targetPositionMs = target,
+            currentPositionMs = currentPosition,
+            durationMs = duration,
+            statusLabel = statusLabel,
+        )
+        return
+    }
     // 与竖屏 PortraitProgressBar 一致：预览跟随拖动 thumb；宽度未测量时回退居中。
     val placement = if (containerWidthPx > 0f) {
         SeekPreviewBubblePlacement.Anchored
@@ -3012,10 +3172,12 @@ private fun ProgressSeekPreview(
     if (videoshotData != null && videoshotData.isValid) {
         SeekPreviewBubble(videoshotData = videoshotData, targetPositionMs = target,
             currentPositionMs = currentPosition, durationMs = duration, offsetX = thumbCenterXPx,
-            containerWidth = containerWidthPx, placement = placement)
+            containerWidth = containerWidthPx, placement = placement,
+            statusLabel = statusLabel)
     } else {
         SeekPreviewBubbleSimple(targetPositionMs = target, currentPositionMs = currentPosition,
-            offsetX = thumbCenterXPx, containerWidth = containerWidthPx, placement = placement)
+            offsetX = thumbCenterXPx, containerWidth = containerWidthPx, placement = placement,
+            statusLabel = statusLabel)
     }
 }
 

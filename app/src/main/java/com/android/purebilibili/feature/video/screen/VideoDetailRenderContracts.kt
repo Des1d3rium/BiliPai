@@ -1,13 +1,14 @@
 package com.android.purebilibili.feature.video.screen
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import com.android.purebilibili.data.model.response.FavFolder
 import com.android.purebilibili.data.model.response.ReplyItem
 import com.android.purebilibili.feature.video.note.VideoNoteEditorDocument
 import com.android.purebilibili.feature.video.viewmodel.SubReplySortMode
 import com.android.purebilibili.feature.video.viewmodel.CommentSortMode
 
-@Immutable
+@Stable
 internal data class VideoDetailPlaybackActions(
     val resolveNextWatch: () -> com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion? = { null },
     val playNextWatch: (com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion) -> Boolean = { false },
@@ -23,6 +24,7 @@ internal data class VideoDetailPlaybackActions(
     val dismissPartResumeNotice: () -> Unit = {},
     val openDownloadDialog: () -> Unit,
     val showDanmakuSendDialog: () -> Unit,
+    val sendSameDanmaku: (String, (Result<Unit>) -> Unit) -> Unit,
     val skipSponsorSegment: () -> Unit,
     val dismissSponsorSkipButton: () -> Unit,
     val voteSponsorSegment: (Int) -> Unit,
@@ -48,6 +50,7 @@ internal data class VideoDetailPlaybackActions(
     val createFavoriteFolder: (String, String, Boolean) -> Unit,
     val retryAiSummary: () -> Unit,
     val createVideoNoteDraftFromAiSummary: () -> Unit,
+    val openVideoNoteWithPostcard: (quote: String, moodNote: String, positionMs: Long) -> Unit = { _, _, _ -> },
     val openVideoNoteEditor: () -> Unit,
     val closeVideoNoteEditor: () -> Unit,
     val updateVideoNoteEditorDocument: (VideoNoteEditorDocument) -> Unit,

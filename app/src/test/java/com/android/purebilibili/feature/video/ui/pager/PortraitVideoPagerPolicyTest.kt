@@ -224,6 +224,17 @@ class PortraitVideoPagerPolicyTest {
     }
 
     @Test
+    fun commentAndAuthorSheetsHideUnderlyingControls() {
+        assertFalse(
+            resolvePortraitOverlayControlsVisible(
+                portraitOverlayVisible = true,
+                showDetailSheet = false,
+                otherSheetVisible = true,
+            )
+        )
+    }
+
+    @Test
     fun portraitOverlayTap_togglesFromCurrentVisibility() {
         assertFalse(resolvePortraitOverlayVisibilityAfterTap(currentlyVisible = true))
         assertTrue(resolvePortraitOverlayVisibilityAfterTap(currentlyVisible = false))
@@ -332,6 +343,24 @@ class PortraitVideoPagerPolicyTest {
             resolvePortraitDanmakuSurfaceMode(
                 upperRegionAvailable = false,
                 displayAreaMode = PortraitDanmakuDisplayAreaMode.SCREEN_TOP,
+            )
+        )
+    }
+
+    @Test
+    fun portraitDanmakuSurface_usesFullScreenRegardlessOfUpperRegionAvailability() {
+        assertEquals(
+            PortraitDanmakuSurfaceMode.FullScreen,
+            resolvePortraitDanmakuSurfaceMode(
+                upperRegionAvailable = true,
+                displayAreaMode = PortraitDanmakuDisplayAreaMode.FULL_SCREEN,
+            )
+        )
+        assertEquals(
+            PortraitDanmakuSurfaceMode.FullScreen,
+            resolvePortraitDanmakuSurfaceMode(
+                upperRegionAvailable = false,
+                displayAreaMode = PortraitDanmakuDisplayAreaMode.FULL_SCREEN,
             )
         )
     }

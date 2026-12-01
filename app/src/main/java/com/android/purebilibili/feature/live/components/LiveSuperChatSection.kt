@@ -1,12 +1,13 @@
 package com.android.purebilibili.feature.live.components
 
-import com.android.purebilibili.feature.live.liveSecondaryClick
+import com.android.purebilibili.core.ui.adaptive.onSecondaryClick
 import com.android.purebilibili.feature.live.encodeLiveDanmakuInfo
 import com.android.purebilibili.feature.live.resolveLiveMessageMedal
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import com.android.purebilibili.core.ui.common.AppSelectedTextAction
+import com.android.purebilibili.core.ui.common.AppSelectionContainer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +16,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -46,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +66,9 @@ import com.android.purebilibili.feature.live.rememberLiveChromePalette
 import com.android.purebilibili.feature.live.resolveLiveSuperChatColor
 import com.android.purebilibili.feature.live.remainingLiveSuperChatSeconds
 import kotlinx.coroutines.delay
+
+internal val LocalLiveSuperChatSelectionActions =
+    staticCompositionLocalOf<(String) -> List<AppSelectedTextAction>> { { emptyList() } }
 
 @Composable
 fun LiveSuperChatSection(
@@ -117,13 +123,37 @@ internal fun LiveSuperChatCard(
     persistent: Boolean = false,
     onMenuVisibilityChange: (Boolean) -> Unit = {},
     onCountdownPauseChange: (Boolean) -> Unit = {},
+    interactive: Boolean = true,
 ) {
     val palette = rememberLiveChromePalette()
     val scope = rememberCoroutineScope()
-    val cardLayer = rememberGraphicsLayer()
+    val graphicsContext = LocalGraphicsContext.current
+    var cardLayer by remember(item.superChatId, graphicsContext) { mutableStateOf<GraphicsLayer?>(null) }
     var saving by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var menuExpanded by remember(item.superChatId) { mutableStateOf(false) }
+    val needsCaptureLayer = menuExpanded || saving
+    androidx.compose.runtime.DisposableEffect(needsCaptureLayer, item.superChatId, graphicsContext) {
+        if (needsCaptureLayer) {
+            val layer = graphicsContext.createGraphicsLayer()
+            cardLayer = layer
+            onDispose {
+                if (cardLayer === layer) cardLayer = null
+                if (!layer.isReleased) {
+                    if (layer.size.width > 1 || layer.size.height > 1) {
+                        layer.record(
+                            density = androidx.compose.ui.unit.Density(1f),
+                            layoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+                            size = androidx.compose.ui.unit.IntSize(1, 1),
+                        ) {}
+                    }
+                    graphicsContext.releaseGraphicsLayer(layer)
+                }
+            }
+        } else {
+            onDispose {}
+        }
+    }
     var previewFiles by remember(item.superChatId) { mutableStateOf<List<java.io.File>>(emptyList()) }
     if (previewFiles.isNotEmpty()) {
         com.android.purebilibili.feature.share.ShareImagePreviewSheet(
@@ -172,8 +202,13 @@ internal fun LiveSuperChatCard(
           color = bottom,
           border = BorderStroke(1.dp, bottom),
           modifier = Modifier.fillMaxWidth().drawWithContent {
-              cardLayer.record { this@drawWithContent.drawContent() }
-              drawLayer(cardLayer)
+              val activeLayer = cardLayer
+              if (activeLayer != null && !activeLayer.isReleased) {
+                  activeLayer.record { this@drawWithContent.drawContent() }
+                  drawLayer(activeLayer)
+              } else {
+                  drawContent()
+              }
           },
       ) {
           Column {
@@ -184,8 +219,10 @@ internal fun LiveSuperChatCard(
               )
               Row(
                   modifier = Modifier.fillMaxWidth()
-                      .liveSecondaryClick { menuExpanded = true }
-                      .clickable(onClickLabel = "醒目留言操作") { menuExpanded = true }
+                      .then(if (interactive) {
+                          Modifier.onSecondaryClick { menuExpanded = true }
+                              .clickable(onClickLabel = "醒目留言操作") { menuExpanded = true }
+                      } else Modifier)
                       .padding(8.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -206,16 +243,19 @@ internal fun LiveSuperChatCard(
                           AppText(item.superChatPrice, color = bottom)
                           if (persistent && item.superChatStartTime > 0L) AppText(
                               android.text.format.DateFormat.format("MM-dd HH:mm", item.superChatStartTime * 1_000L).toString(),
-                              color = bottom, fontSize = 13.5.sp,
+                              color = bottom, style = MaterialTheme.typography.bodySmall,
                           )
                       }
                   }
-                  if (!persistent) AppText(remainingSec.toString(), color = Color.Gray, fontSize = 14.sp)
+                  if (!persistent) AppText(remainingSec.toString(), color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
               }
               }
-              SelectionContainer {
+              val message: @Composable () -> Unit = {
                   AppText(item.text, color = messageColor, modifier = Modifier.fillMaxWidth().padding(8.dp))
               }
+              if (interactive) {
+                  AppSelectionContainer(additionalActions = LocalLiveSuperChatSelectionActions.current, content = message)
+              } else message()
           }
       }
       AppDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -246,7 +286,8 @@ internal fun LiveSuperChatCard(
                   saving = true
                   scope.launch {
                       try {
-                          val bitmap = cardLayer.toImageBitmap().asAndroidBitmap()
+                          val activeLayer = cardLayer ?: throw IllegalStateException("Capture layer unavailable")
+                          val bitmap = activeLayer.toImageBitmap().asAndroidBitmap()
                           val saved = com.android.purebilibili.feature.screenshot.saveAppScreenshotBitmapToGallery(
                               context, bitmap, "SC_${item.superChatId}_${System.currentTimeMillis()}.png",
                           )
@@ -266,7 +307,8 @@ internal fun LiveSuperChatCard(
                   saving = true
                   scope.launch {
                       try {
-                          val bitmap = cardLayer.toImageBitmap().asAndroidBitmap()
+                          val activeLayer = cardLayer ?: throw IllegalStateException("Capture layer unavailable")
+                          val bitmap = activeLayer.toImageBitmap().asAndroidBitmap()
                           previewFiles = listOf(com.android.purebilibili.feature.share.cacheCapturedShareImage(context, bitmap))
                           menuExpanded = false
                       } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { Toast.makeText(context, "生成图片失败，请重试", Toast.LENGTH_SHORT).show() } finally { saving = false }

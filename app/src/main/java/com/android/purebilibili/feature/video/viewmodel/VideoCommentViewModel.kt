@@ -1,7 +1,10 @@
 package com.android.purebilibili.feature.video.viewmodel
 
+import com.android.purebilibili.core.filter.contentFiltered
+
 import android.content.Context
 import android.net.Uri
+import com.android.purebilibili.feature.comment.CommentDetailFraudResult
 import android.provider.OpenableColumns
 import androidx.paging.LoadState
 import androidx.paging.PagingConfig
@@ -18,6 +21,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.data.model.CommentFraudStatus
+import com.android.purebilibili.data.model.response.ReplyControl
 import com.android.purebilibili.data.model.response.ReplyData
 import com.android.purebilibili.data.model.response.CommentMainListContinuation
 import com.android.purebilibili.data.model.response.ReplyItem
@@ -28,12 +32,15 @@ import com.android.purebilibili.data.repository.CommentGrpcRepository
 import com.android.purebilibili.data.repository.CommentRepository
 import com.android.purebilibili.data.repository.CommentReadException
 import com.android.purebilibili.data.repository.CommentFraudRepository
-import com.android.purebilibili.data.repository.shouldStartCommentFraudDetection
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -121,7 +128,6 @@ data class CommentUiState(
     val upMid: Long = 0,  // UP 主 mid，用于标识评论身份
     // [新增] 评论交互状态
     val isSending: Boolean = false,
-    val sendError: String? = null,
     val replyTarget: ReplyItem? = null,  // 回复目标评论（为空则是一级评论）
     val composerDrafts: CommentComposerDraftState = CommentComposerDraftState(),
     val likedComments: ImmutableSet<Long> = persistentSetOf(),  // 已点赞的评论 rpid 集合
@@ -167,7 +173,13 @@ data class SubReplyUiState(
     val targetReplyId: Long = 0,
     // [新增] 消散动画状态
     val dissolvingIds: ImmutableSet<Long> = persistentSetOf()
-)
+) {
+    val threadRootId: Long
+        get() = rootReply?.rpid?.takeIf { it > 0L }
+            ?: items.firstOrNull { it.root > 0L }?.root
+            ?: baseItems.firstOrNull { it.root > 0L }?.root
+            ?: 0L
+}
 
 // 楼中楼计数与末页判定规则已下沉 core-data；原包入口保留为同签名委托。
 internal fun resolveSubReplyRemoteTotalCount(
@@ -227,7 +239,7 @@ class VideoCommentViewModel : ViewModel() {
     // 竖屏全屏面板可卸载重建，位置跟随评论 ViewModel 存活，不与详情/横屏共用滚动对象。
     internal val fullscreenCommentScrollMemory = CommentScrollMemory()
     private val _commentState = MutableStateFlow(CommentUiState())
-    val commentState = _commentState.asStateFlow()
+    val commentState = _commentState.filteredComments(viewModelScope)
 
     private val pendingReactions = mutableSetOf<Pair<Long, Long>>()
     private val pendingDeletes = mutableSetOf<Pair<Long, Long>>()
@@ -252,11 +264,14 @@ class VideoCommentViewModel : ViewModel() {
     private var subReplySession = 0L
     private var activeSubReplyRootId = 0L
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState = _subReplyState.asStateFlow()
+    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope)
 
     // [新增] 评论反诈检测事件流（one-shot event）
-    private val _fraudEvent = MutableSharedFlow<CommentFraudStatus>(extraBufferCapacity = 1)
+    private val _fraudEvent = MutableSharedFlow<CommentDetailFraudResult>(extraBufferCapacity = 1)
     val fraudEvent = _fraudEvent.asSharedFlow()
+
+    private val _sendErrorEvents = Channel<String>(Channel.BUFFERED)
+    val sendErrorEvents: Flow<String> = _sendErrorEvents.receiveAsFlow()
 
     private var currentAid: Long = 0
     private var currentSubject: CommentSubjectKey = CommentSubjectKey(0L)
@@ -268,8 +283,12 @@ class VideoCommentViewModel : ViewModel() {
     private val _fullSearchState = MutableStateFlow(FullCommentSearchUiState())
     val fullSearchState = _fullSearchState.asStateFlow()
     private val _fullSearchReplies = MutableStateFlow<List<ReplyItem>>(emptyList())
-    val fullSearchReplies = _fullSearchReplies.asStateFlow()
+    private val fullSearchRepliesProjection = ReplyListProjection()
+    val fullSearchReplies = _fullSearchReplies.contentFiltered(viewModelScope) { replies, rules ->
+        fullSearchRepliesProjection.project(replies, rules, _commentState.value.upMid)
+    }
     private var fullSearchJob: Job? = null
+    private val fullSearchWork = CommentSearchWorkGate()
 
     private var commentAccount = TokenManager.accountIdentity.value
 
@@ -361,18 +380,24 @@ class VideoCommentViewModel : ViewModel() {
         commentType: Int = VIDEO_COMMENT_TYPE
     ) {
         android.util.Log.d("CommentVM", " init called with aid=$aid, upMid=$upMid, currentAid=$currentAid, type=$commentType")
-        if (currentAid == aid && _commentState.value.upMid == upMid && currentSubject.type == commentType) {
+        if (currentAid == aid && (upMid == 0L || _commentState.value.upMid == upMid) && currentSubject.type == commentType) {
             // [修复] 即使视频相同，也刷新 currentMid（防止登录状态变化后不更新）
             refreshCurrentMid()
             allReplies = sentReplies.merge(allReplies)
-            _commentState.update { it.copy(replies = allReplies.toImmutableList()) }
-            if (expectedReplyCount != null && !_commentState.value.replyCountIsAuthoritative &&
-                (_commentState.value.replyCountSubject == null || expectedReplyCount > _commentState.value.replyCount)
-            ) {
-                _commentState.value = _commentState.value.copy(
-                    replyCount = expectedReplyCount.coerceAtLeast(0),
-                    replyCountSubject = currentSubject,
-                )
+            val mergedReplies = allReplies.toImmutableList()
+            val subjectSnapshot = currentSubject
+            _commentState.update { current ->
+                val updated = current.copy(replies = mergedReplies)
+                if (expectedReplyCount != null && !updated.replyCountIsAuthoritative &&
+                    (updated.replyCountSubject == null || expectedReplyCount > updated.replyCount)
+                ) {
+                    updated.copy(
+                        replyCount = expectedReplyCount.coerceAtLeast(0),
+                        replyCountSubject = subjectSnapshot,
+                    )
+                } else {
+                    updated
+                }
             }
             return
         }
@@ -397,7 +422,6 @@ class VideoCommentViewModel : ViewModel() {
             replyCountSubject = currentSubject.takeIf { expectedReplyCount != null },
             replyTarget = if (currentStateSubjectChanged) null else _commentState.value.replyTarget,
             isSending = !currentStateSubjectChanged && _commentState.value.isSending,
-            sendError = if (currentStateSubjectChanged) null else _commentState.value.sendError,
             composerDrafts = if (currentStateSubjectChanged) {
                 _commentState.value.composerDrafts.reset()
             } else {
@@ -414,15 +438,18 @@ class VideoCommentViewModel : ViewModel() {
         sentReplies = SentCommentReplyStores.forSubject(aid, commentType)
         _subReplyState.value = SubReplyUiState()
         loadComments()
+        if (fullSearchWork.hasConsumers) loadAllCommentsForSearch()
     }
     
     // [新增] 刷新当前登录用户 mid
     fun refreshCurrentMid() {
         val myMid = com.android.purebilibili.core.store.TokenManager.midCache ?: 0L
-        val current = _commentState.value
-        if (current.currentMid != myMid) {
-            android.util.Log.d("CommentVM", " refreshCurrentMid: ${current.currentMid} -> $myMid")
-            _commentState.value = current.copy(currentMid = myMid)
+        _commentState.update { current ->
+            if (current.currentMid != myMid) {
+                current.copy(currentMid = myMid)
+            } else {
+                current
+            }
         }
     }
     
@@ -446,7 +473,6 @@ class VideoCommentViewModel : ViewModel() {
             replyCountSubject = currentState.replyCountSubject,
             replyCountIsAuthoritative = currentState.replyCountIsAuthoritative,
             isSending = currentState.isSending,
-            sendError = currentState.sendError,
             replyTarget = currentState.replyTarget,
             composerDrafts = currentState.composerDrafts,
             commentReadBlocked = currentState.commentReadBlocked,
@@ -476,11 +502,13 @@ class VideoCommentViewModel : ViewModel() {
         val requestId = ++commentLoadRequestId
         mainPagingSession = null
         commentLoadJob?.cancel()
-        _commentState.value = currentState.copy(
-            isRepliesLoading = true,
-            isRepliesRefreshing = refresh,
-            repliesError = null,
-        )
+        _commentState.update {
+            it.copy(
+                isRepliesLoading = true,
+                isRepliesRefreshing = refresh,
+                repliesError = null,
+            )
+        }
 
         val pageToLoad = if (refresh) 1 else currentState.nextPage
         val cacheKey = videoCommentCacheKey(
@@ -495,20 +523,27 @@ class VideoCommentViewModel : ViewModel() {
         val cached = if (pageToLoad == 1 && !refresh) commentCache.get(cacheKey) else null
         if (cached != null && shouldApplyCommentSubjectResult(requestSubject, currentSubject)) {
             allReplies = sentReplies.merge(cached.replies)
-            _commentState.value = _commentState.value.copy(
-                replies = allReplies.toImmutableList(),
-                likedComments = reactionIds(emptySet(), allReplies.flatMap { listOf(it) + it.replies.orEmpty() }, 1),
-                hatedComments = reactionIds(emptySet(), allReplies.flatMap { listOf(it) + it.replies.orEmpty() }, 2),
-                pageControl = cached.pageControl,
-                replyCount = maxOf(cached.replyCount, currentState.replyCount),
-                replyCountSubject = requestSubject,
-                isRepliesEnd = cached.isEnd,
-                nextPage = cached.nextPage,
-                grpcNextOffset = cached.grpcNextOffset,
-                mainListContinuation = cached.mainListContinuation,
-                pinnedReplyIds = cached.pinnedReplyIds.toImmutableSet(),
-                upMid = if (cached.upMid > 0L) cached.upMid else currentState.upMid,
-            )
+            val cachedRepliesList = allReplies.toImmutableList()
+            val flattenedCached = allReplies.flatMap { listOf(it) + it.replies.orEmpty() }
+            val cachedLiked = reactionIds(emptySet(), flattenedCached, 1)
+            val cachedHated = reactionIds(emptySet(), flattenedCached, 2)
+            val cachedPinned = cached.pinnedReplyIds.toImmutableSet()
+            _commentState.update { latest ->
+                latest.copy(
+                    replies = cachedRepliesList,
+                    likedComments = cachedLiked,
+                    hatedComments = cachedHated,
+                    pageControl = cached.pageControl,
+                    replyCount = maxOf(cached.replyCount, latest.replyCount),
+                    replyCountSubject = requestSubject,
+                    isRepliesEnd = cached.isEnd,
+                    nextPage = cached.nextPage,
+                    grpcNextOffset = cached.grpcNextOffset,
+                    mainListContinuation = cached.mainListContinuation,
+                    pinnedReplyIds = cachedPinned,
+                    upMid = if (cached.upMid > 0L) cached.upMid else latest.upMid,
+                )
+            }
         }
         var initialPageApplied = false
         lateinit var session: CommentPagingSession
@@ -516,11 +551,12 @@ class VideoCommentViewModel : ViewModel() {
             initial = CommentPageRequest(pageToLoad, if (pageToLoad == 1) null else currentState.mainListContinuation),
             mainList = true,
             load = { request ->
-                CommentRepository.getMobileCommentsForSubject(
+                CommentRepository.getMobileCommentsForSubject(applyDisplayFilter = false,
                     oid = requestSubject.oid, type = requestSubject.type, page = request.page,
                     ps = VIDEO_COMMENT_PAGE_SIZE, mode = currentState.sortMode.apiMode,
                     continuation = request.continuation, fallbackOnMissingLocation = requestSubject.type == 1,
                     expectedCount = currentState.replyCount.takeIf { currentState.replyCountSubject == requestSubject } ?: 0,
+                    continueAfterGoodsFilter = true,
                 ).getOrThrow()
             },
             onPage = success@ { request, data ->
@@ -568,30 +604,44 @@ class VideoCommentViewModel : ViewModel() {
                     " loadComments result: page=$pageToLoad, new=${newReplies.size}, hot=${hotReplies.size}, top=${topReplies.size}, total=${allReplies.size}, allCount=$totalCount, isEnd=$isEnd"
                 )
                 
-                _commentState.value = current.copy(
-                    replies = combinedReplies.toImmutableList(),
-                    voteCard = if (pageToLoad == 1) data.voteCard else current.voteCard,
-                    pageControl = if (pageToLoad == 1) data.control else current.pageControl,
-                    likedComments = reactionIds(current.likedComments, combinedReplies.flatMap { listOf(it) + it.replies.orEmpty() }, 1),
-                    hatedComments = reactionIds(current.hatedComments, combinedReplies.flatMap { listOf(it) + it.replies.orEmpty() }, 2),
-                    replyCount = totalCount,
-                    replyCountSubject = requestSubject,
-                    replyCountIsAuthoritative = true,
-                    isRepliesLoading = false,
-                    isRepliesRefreshing = false,
-                    repliesError = null,
-                    isRepliesEnd = isEnd,
-                    nextPage = pageToLoad + 1,
-                    rootInputHint = data.control?.rootInputText?.takeIf { it.isNotBlank() }
-                        ?: if (current.commentReadBlocked) CommentUiState().rootInputHint else current.rootInputHint,
-                    childInputHint = data.control?.childInputText?.takeIf { it.isNotBlank() } ?: current.childInputHint,
-                    canInputComment = data.control?.inputDisable?.not() ?: (current.commentReadBlocked || current.canInputComment),
-                    commentReadBlocked = false,
-                    showUpFlag = data.config?.showUpFlag ?: current.showUpFlag,
-                    pinnedReplyIds = pinnedReplyIds.toImmutableSet(),
-                    grpcNextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() },
-                    mainListContinuation = data.mainListContinuation,
-                )
+                val immutableCombinedReplies = combinedReplies.toImmutableList()
+                val flattenedCombined = combinedReplies.flatMap { listOf(it) + it.replies.orEmpty() }
+                val firstPagePinnedIds = if (pageToLoad == 1) topReplies.mapTo(mutableSetOf()) { it.rpid }.toImmutableSet() else null
+                _commentState.update { latest ->
+                    val resolvedTotalCount = resolveCommentPageResolution(
+                        data = data,
+                        pageToLoad = pageToLoad,
+                        previousRepliesSize = previousRepliesSize,
+                        combinedRepliesSize = combinedReplies.size,
+                        newRepliesSize = newReplies.size,
+                        fallbackCount = latest.replyCount
+                    ).totalCount
+                    latest.copy(
+                        replies = immutableCombinedReplies,
+                        upMid = latest.upMid.takeIf { it > 0L } ?: data.upper?.mid?.takeIf { it > 0L } ?: 0L,
+                        voteCard = if (pageToLoad == 1) data.voteCard else latest.voteCard,
+                        pageControl = if (pageToLoad == 1) data.control else latest.pageControl,
+                        likedComments = reactionIds(latest.likedComments, flattenedCombined, 1),
+                        hatedComments = reactionIds(latest.hatedComments, flattenedCombined, 2),
+                        replyCount = resolvedTotalCount,
+                        replyCountSubject = requestSubject,
+                        replyCountIsAuthoritative = true,
+                        isRepliesLoading = false,
+                        isRepliesRefreshing = false,
+                        repliesError = null,
+                        isRepliesEnd = isEnd,
+                        nextPage = pageToLoad + 1,
+                        rootInputHint = data.control?.rootInputText?.takeIf { it.isNotBlank() }
+                            ?: if (latest.commentReadBlocked) CommentUiState().rootInputHint else latest.rootInputHint,
+                        childInputHint = data.control?.childInputText?.takeIf { it.isNotBlank() } ?: latest.childInputHint,
+                        canInputComment = data.control?.inputDisable?.not() ?: (latest.commentReadBlocked || latest.canInputComment),
+                        commentReadBlocked = false,
+                        showUpFlag = data.config?.showUpFlag ?: latest.showUpFlag,
+                        pinnedReplyIds = firstPagePinnedIds ?: latest.pinnedReplyIds,
+                        grpcNextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() },
+                        mainListContinuation = data.mainListContinuation,
+                    )
+                }
                 // 只缓存首页：后续页没有缓存时也能从首页继续翻，缓存整段会让内存迅速膨胀。
                 if (pageToLoad == 1) {
                     cacheCurrentComments(combinedReplies)
@@ -618,6 +668,11 @@ class VideoCommentViewModel : ViewModel() {
 
     // --- [新增] 全量评论加载（供评论区搜索/充电评论过滤） ---
 
+    fun setFullCommentSearchConsumer(owner: Any, active: Boolean) {
+        fullSearchWork.updateConsumer(owner, active)
+        if (active) loadAllCommentsForSearch()
+    }
+
     fun loadAllCommentsForSearch() {
         val state = _fullSearchState.value
         if (state.isLoading || state.isReady && state.error == null) return
@@ -628,18 +683,22 @@ class VideoCommentViewModel : ViewModel() {
         fullSearchJob = viewModelScope.launch {
             val result = loadCommentSearchReplies(
                 loadMain = { page, continuation ->
-                    CommentRepository.getMobileCommentsForSubject(
-                        oid = subject.oid, type = subject.type, page = page,
-                        ps = VIDEO_COMMENT_PAGE_SIZE, mode = CommentGrpcRepository.MODE_TIME,
-                        continuation = continuation,
-                    )
+                    fullSearchWork.runRequest {
+                        CommentRepository.getMobileCommentsForSubject(applyDisplayFilter = false,
+                            oid = subject.oid, type = subject.type, page = page,
+                            ps = VIDEO_COMMENT_PAGE_SIZE, mode = CommentGrpcRepository.MODE_TIME,
+                            continuation = continuation,
+                        )
+                    }
                 },
                 loadThread = { rootId, offset ->
-                    CommentRepository.getMobileSortedSubCommentsForSubject(
-                        oid = subject.oid, type = subject.type, rootId = rootId,
-                        mode = CommentGrpcRepository.MODE_TIME, paginationOffset = offset,
-                        supplementLocations = false,
-                    )
+                    fullSearchWork.runRequest {
+                        CommentRepository.getMobileSortedSubCommentsForSubject(applyDisplayFilter = false,
+                            oid = subject.oid, type = subject.type, rootId = rootId,
+                            mode = CommentGrpcRepository.MODE_TIME, paginationOffset = offset,
+                            supplementLocations = false,
+                        )
+                    }
                 },
                 onProgress = { progress ->
                     if (currentSubject == subject) {
@@ -710,9 +769,9 @@ class VideoCommentViewModel : ViewModel() {
     }
 
     fun openSubReplyFromRoute(rootReplyId: Long, targetReplyId: Long = 0L): Boolean {
-        if (!shouldStartRoutedSubReplyOpen(rootReplyId, currentAid)) return false
+        if (!shouldStartRoutedSubReplyOpen(rootReplyId.takeIf { it > 0L } ?: targetReplyId, currentAid)) return false
         if (commentAccount != TokenManager.accountIdentity.value) return false
-        if (sentReplies.isRootRemoved(rootReplyId)) return false
+        if (targetReplyId <= 0L && sentReplies.isRootRemoved(rootReplyId)) return false
 
         (resolveRoutedCommentRootReply(
             loadedReplies = allReplies.ifEmpty { _commentState.value.replies },
@@ -737,7 +796,7 @@ class VideoCommentViewModel : ViewModel() {
             baseItems = localSubReplies.values.toImmutableList(),
             upMid = _commentState.value.upMid,
             isLoading = true,
-            targetReplyId = targetReplyId.takeIf { it != rootReplyId } ?: 0L
+            targetReplyId = targetReplyId
         )
         loadSubReplies(currentSubject, rootReplyId, page = 1, paginationOffset = null)
         return true
@@ -773,7 +832,6 @@ class VideoCommentViewModel : ViewModel() {
     fun onExternalCommentSent(
         aid: Long,
         newReply: ReplyItem?,
-        fraudDetectionEnabled: Boolean = true,
         senderAccount: AccountSessionIdentity = TokenManager.accountIdentity.value
     ) {
         if (currentAid != aid || aid <= 0L || senderAccount != TokenManager.accountIdentity.value) return
@@ -781,20 +839,22 @@ class VideoCommentViewModel : ViewModel() {
                 sentReplies.isRootRemoved(newReply.rpid) || sentReplies.isRootRemoved(newReply.root))) return
 
         val subState = _subReplyState.value
-        val activeRootReply = subState.rootReply
+        val activeRootId = subState.threadRootId
 
         if (newReply == null) {
-            if (subState.visible && activeRootReply != null) {
-                _subReplyState.value = subState.copy(
-                    items = emptyList<ReplyItem>().toImmutableList(),
-                    page = 1,
-                    isEnd = false,
-                    isLoading = true,
-                    error = null
-                )
+            if (subState.visible && activeRootId > 0L) {
+                _subReplyState.update { latest ->
+                    latest.copy(
+                        items = if (latest.rootReply == null) latest.items else persistentListOf(),
+                        page = 1,
+                        isEnd = false,
+                        isLoading = true,
+                        error = null
+                    )
+                }
                 loadSubReplies(
                     subject = currentSubject,
-                    rootId = activeRootReply.rpid,
+                    rootId = activeRootId,
                     page = 1,
                     paginationOffset = null
                 )
@@ -804,32 +864,22 @@ class VideoCommentViewModel : ViewModel() {
             return
         }
 
-        if (shouldStartCommentFraudDetection(fraudDetectionEnabled, newReply.rpid)) {
-            val sentAtSeconds = newReply.ctime
-                .takeIf { it > 0L }
-                ?: (System.currentTimeMillis() / 1000L)
-            launchFraudDetection(
-                aid = aid,
-                rpid = newReply.rpid,
-                rootId = newReply.root,
-                message = newReply.content.message,
-                hasPictures = !newReply.content.pictures.isNullOrEmpty(),
-                sentAtSeconds = sentAtSeconds
-            )
-        }
-
         applySentMainListReply(newReply)
 
-        if (subState.visible && activeRootReply != null && newReply.root == activeRootReply.rpid) {
+        if (subState.visible && activeRootId > 0L && newReply.root == activeRootId) {
             localSubReplies[newReply.rpid] = newReply
-            _subReplyState.value = subState.withSentSubReply(newReply)
+            _subReplyState.update { latest ->
+                if (latest.visible && latest.threadRootId == activeRootId) {
+                    latest.withSentSubReply(newReply)
+                } else latest
+            }
         }
     }
 
     fun setSubReplySortMode(mode: SubReplySortMode) {
         val state = _subReplyState.value
         val rootId = state.rootReply?.rpid ?: activeSubReplyRootId
-        if (!state.visible || state.conversationAnchor != null || state.sortMode == mode || rootId <= 0L) return
+        if (!state.visible || (state.rootReply == null && !state.isLoading) || state.conversationAnchor != null || state.sortMode == mode || rootId <= 0L) return
         dialogPagingSession = null
         subReplyPagingSession = null
         subReplyLoadJob?.cancel()
@@ -847,16 +897,17 @@ class VideoCommentViewModel : ViewModel() {
         dialogPagingSession = null
         subReplyPagingSession = null
         subReplyLoadJob?.cancel()
+        // A partial conversation is a fallback, not a permanent replacement for the floor.
+        val anchor = state.conversationAnchor.takeIf { state.rootReply != null }
         _subReplyState.update { current ->
             current.copy(
                 isLoading = true,
                 isRefreshing = true,
                 error = null,
-                // A user refresh starts a normal first page, not another deep-link lookup.
-                targetReplyId = 0L,
+                conversationAnchor = anchor,
+                targetReplyId = if (current.rootReply == null) current.targetReplyId else 0L,
             )
         }
-        val anchor = state.conversationAnchor
         if (anchor != null) {
             loadConversationReplies(anchor, page = 1, paginationOffset = null)
         } else {
@@ -866,7 +917,9 @@ class VideoCommentViewModel : ViewModel() {
 
     fun loadMoreSubReplies() {
         val state = _subReplyState.value
-        if (!state.visible || state.isLoading || (state.isEnd && state.error == null)) return
+        if (!state.visible || state.isLoading ||
+            (state.rootReply == null && state.conversationAnchor == null) ||
+            (state.isEnd && state.error == null)) return
         if (state.conversationAnchor != null && dialogPagingSession != null) {
             dialogPagingSession?.loadMore()
             return
@@ -877,7 +930,7 @@ class VideoCommentViewModel : ViewModel() {
         }
         if (state.rootReply == null) return
         val request = resolveSubReplyNextRequest(state)
-        _subReplyState.value = state.copy(isLoading = true, error = null)
+        _subReplyState.update { it.copy(isLoading = true, error = null) }
         val anchor = state.conversationAnchor
         if (anchor != null) {
             loadConversationReplies(anchor, request.page, paginationOffset = request.offset)
@@ -892,51 +945,62 @@ class VideoCommentViewModel : ViewModel() {
     }
 
     fun openSubReplyConversation(anchorReply: ReplyItem) {
+        val current = _subReplyState.value
+        if (!current.visible || anchorReply.root <= 0L || anchorReply.dialog <= 0L ||
+            anchorReply.parent == anchorReply.root || anchorReply.root != current.threadRootId ||
+            anchorReply.root != activeSubReplyRootId) return
         dialogPagingSession = null
         subReplyPagingSession = null
         subReplyLoadJob?.cancel()
-        val current = _subReplyState.value
-        val rootReply = current.rootReply ?: return
-        val baseItems = current.baseItems.ifEmpty { current.items }
-        val localConversationItems = resolveLocalConversationItems(
-            anchorReply = anchorReply,
-            subReplies = baseItems
-        )
-        _subReplyState.value = current.copy(
-            items = localConversationItems.toImmutableList(),
-            baseItems = baseItems.toImmutableList(),
-            basePage = current.page,
-            baseIsEnd = current.isEnd,
-            baseGrpcNextOffset = current.grpcNextOffset,
-            conversationAnchor = anchorReply,
-            page = 1,
-            isEnd = false,
-            isLoading = true,
-            isRefreshing = false,
-            retryRequest = null,
-            error = null,
-            grpcNextOffset = null
-        )
-        loadConversationReplies(anchorReply, page = 1, rootReply = rootReply)
+        _subReplyState.update { state ->
+            val baseItems = if (state.conversationAnchor == null) state.items else state.baseItems
+            val localConversationItems = resolveLocalConversationItems(
+                anchorReply = anchorReply,
+                subReplies = baseItems
+            )
+            state.copy(
+                items = localConversationItems.toImmutableList(),
+                baseItems = baseItems.toImmutableList(),
+                basePage = state.page,
+                baseIsEnd = state.isEnd,
+                baseGrpcNextOffset = state.grpcNextOffset,
+                conversationAnchor = anchorReply,
+                page = 1,
+                isEnd = false,
+                isLoading = true,
+                isRefreshing = false,
+                retryRequest = null,
+                error = null,
+                grpcNextOffset = null
+            )
+        }
+        loadConversationReplies(anchorReply, page = 1)
     }
 
     fun closeSubReplyConversation() {
         val current = _subReplyState.value
         if (current.conversationAnchor == null) return
+        if (current.rootReply == null) {
+            closeSubReply()
+            return
+        }
         dialogPagingSession = null
         subReplyPagingSession = null
         subReplyLoadJob?.cancel()
-        _subReplyState.value = current.copy(
-            items = current.baseItems,
-            page = current.basePage,
-            isEnd = current.baseIsEnd,
-            grpcNextOffset = current.baseGrpcNextOffset,
-            conversationAnchor = null,
-            isLoading = false,
-            isRefreshing = false,
-            retryRequest = null,
-            error = null
-        )
+        _subReplyState.update { state ->
+            if (state.conversationAnchor == null) state
+            else state.copy(
+                items = state.baseItems,
+                page = state.basePage,
+                isEnd = state.baseIsEnd,
+                grpcNextOffset = state.baseGrpcNextOffset,
+                conversationAnchor = null,
+                isLoading = false,
+                isRefreshing = false,
+                retryRequest = null,
+                error = null
+            )
+        }
     }
 
     private fun loadSubReplies(
@@ -945,7 +1009,7 @@ class VideoCommentViewModel : ViewModel() {
         page: Int,
         paginationOffset: String? = _subReplyState.value.grpcNextOffset
     ) {
-        if (!subject.isValid || rootId <= 0L) return
+        if (!subject.isValid || (rootId <= 0L && _subReplyState.value.targetReplyId <= 0L)) return
         if (page > 1 && subReplyPagingSession != null) {
             subReplyPagingSession?.appendOrRetry()
             return
@@ -961,20 +1025,22 @@ class VideoCommentViewModel : ViewModel() {
         subReplyLoadJob?.cancel()
         val initialRemoteItems = if (page > 1) remoteSubReplies else emptyList()
         var appliedPages = 0
+        var threadRootId = rootId
         lateinit var session: ForwardPagingSession<SubReplyPageRequest, SubReplyPageChunk>
         session = ForwardPagingSession(
             config = PagingConfig(pageSize = 1, initialLoadSize = 1, prefetchDistance = 1, enablePlaceholders = false),
             sourceFactory = {
                 var resolvedRoot = seedRoot
                 subReplyPagingSource(initialRequest = SubReplyPageRequest(page, paginationOffset)) { request ->
-                    val data = CommentRepository.getMobileSortedSubCommentsForSubject(
-                        oid = subject.oid, type = subject.type, rootId = rootId, mode = sortMode.apiMode,
+                    val data = CommentRepository.getMobileSortedSubCommentsForSubject(applyDisplayFilter = false,
+                        oid = subject.oid, type = subject.type, rootId = threadRootId, mode = sortMode.apiMode,
                         targetReplyId = targetReplyId.takeIf { request.page == 1 } ?: 0L,
                         paginationOffset = request.offset
                     ).getOrThrow()
-                    check(data.root?.let { it.rpid == rootId } != false) { "回复楼层不匹配，请重试" }
-                    resolvedRoot = resolveRoutedCommentRootReply(emptyList(), data, rootId) ?: resolvedRoot
-                    check(resolvedRoot != null) { "回复可能已被删除或不可见" }
+                    if (data.resolvedRootId > 0L) threadRootId = data.resolvedRootId
+                    check(data.root?.let { it.rpid == threadRootId } != false) { "回复楼层不匹配，请重试" }
+                    resolvedRoot = resolveRoutedCommentRootReply(emptyList(), data, threadRootId) ?: resolvedRoot
+                    check(resolvedRoot != null || data.isTargetOnly) { "回复可能已被删除或不可见" }
                     data
                 }
             },
@@ -982,50 +1048,76 @@ class VideoCommentViewModel : ViewModel() {
                 val current = _subReplyState.value
                 if (subReplyPagingSession === session && states != null &&
                     subReplySession == threadSession && TokenManager.accountIdentity.value == account &&
-                    current.visible && shouldApplySubReplyResult(
-                        expectedSubject = subject, expectedRootId = rootId, currentSubject = currentSubject,
-                        activeRootId = activeSubReplyRootId, conversationActive = current.conversationAnchor != null
-                    )
+                    current.visible && shouldApplyCommentSubjectResult(subject, currentSubject) &&
+                    (activeSubReplyRootId == rootId || activeSubReplyRootId == threadRootId) &&
+                    current.conversationAnchor == null
                 ) {
                     val ready = states.refresh is LoadState.NotLoading && pages.size > appliedPages
                     val failure = (states.refresh as? LoadState.Error)?.error ?: (states.append as? LoadState.Error)?.error
-                    var next = current
+                    var readyMergedRoot: ReplyItem? = null
+                    var readyItems: ImmutableList<ReplyItem>? = null
+                    var readyLast: SubReplyPageChunk? = null
+                    var readyFirstTargetId = 0L
                     if (ready) {
                         val last = pages.last()
-                        val root = resolveRoutedCommentRootReply(emptyList(), last.data, rootId)
-                            ?: current.rootReply ?: seedRoot
-                        if (store.isRootRemoved(rootId)) {
+                        readyLast = last
+                        readyFirstTargetId = pages.first().data.resolvedTargetReplyId
+                        activeSubReplyRootId = threadRootId
+                        val root = resolveRoutedCommentRootReply(emptyList(), last.data, threadRootId)
+                            ?: current.rootReply?.takeIf { it.rpid == threadRootId } ?: seedRoot?.takeIf { it.rpid == threadRootId }
+                        if (store.isRootRemoved(threadRootId)) {
                             closeSubReply()
                             return@changed
+                        }
+                        if (threadRootId != rootId) {
+                            localSubReplies.clear()
+                            store.repliesFor(threadRootId).forEach { localSubReplies[it.rpid] = it }
                         }
                         remoteSubReplies = initialRemoteItems + pages.flatMap { it.data.replies.orEmpty() }
                         val items = mergeSentSubReplies(remoteSubReplies, localSubReplies.values)
                             .filterNot { it.rpid in removedSubReplyIds || sentReplies.isReplyRemoved(it.rpid) }
-                        val mergedRoot = root?.let { store.merge(listOf(it)).firstOrNull { reply -> reply.rpid == rootId } }
-                        next = current.copy(
-                            rootReply = mergedRoot,
-                            items = items.toImmutableList(), baseItems = items.toImmutableList(),
-                            totalCount = resolveSubReplyLoadedTotalCount(
-                                rootReply = mergedRoot, loadedReplyCount = items.size,
-                                remoteReplyCount = resolveSubReplyRemoteTotalCount(last.data, mergedRoot),
-                                previousTotalCount = current.totalCount
-                            ),
-                            page = last.request.page, basePage = last.request.page,
-                            grpcNextOffset = last.data.grpcNextOffset, baseGrpcNextOffset = last.data.grpcNextOffset,
-                            retryRequest = null
-                        )
+                            .toImmutableList()
+                        val mergedRoot = root?.let { store.merge(listOf(it)).firstOrNull { reply -> reply.rpid == threadRootId } }
+                        readyItems = items
+                        readyMergedRoot = mergedRoot
                         _commentState.update { comments -> comments.copy(
                             likedComments = reactionIds(comments.likedComments, listOfNotNull(mergedRoot) + items, 1),
                             hatedComments = reactionIds(comments.hatedComments, listOfNotNull(mergedRoot) + items, 2)
                         ) }
                         appliedPages = pages.size
                     }
-                    _subReplyState.value = next.copy(
-                        isLoading = states.refresh is LoadState.Loading || states.append is LoadState.Loading,
-                        isRefreshing = current.isRefreshing && states.refresh is LoadState.Loading,
-                        isEnd = states.append.endOfPaginationReached, baseIsEnd = states.append.endOfPaginationReached,
-                        error = failure?.let { it.message ?: "回复加载失败" }
-                    )
+                    var targetToOpen: ReplyItem? = null
+                    _subReplyState.update { latest ->
+                        val next = if (ready && readyLast != null && readyItems != null) {
+                            val last = readyLast
+                            val items = readyItems
+                            val mergedRoot = readyMergedRoot
+                            latest.copy(
+                                rootReply = mergedRoot,
+                                targetReplyId = readyFirstTargetId.takeIf { it > 0L }
+                                    ?: latest.targetReplyId.takeIf { it != threadRootId } ?: 0L,
+                                items = items, baseItems = items,
+                                totalCount = if (last.data.isTargetOnly) 0 else resolveSubReplyLoadedTotalCount(
+                                    rootReply = mergedRoot, loadedReplyCount = items.size,
+                                    remoteReplyCount = resolveSubReplyRemoteTotalCount(last.data, mergedRoot),
+                                    previousTotalCount = if (latest.rootReply == null || latest.threadRootId != threadRootId) 0 else latest.totalCount
+                                ),
+                                page = last.request.page, basePage = last.request.page,
+                                grpcNextOffset = last.data.grpcNextOffset, baseGrpcNextOffset = last.data.grpcNextOffset,
+                                retryRequest = null
+                            )
+                        } else latest
+                        targetToOpen = if (ready && page == 1 && readyLast?.data?.isTargetOnly == true) {
+                            next.items.firstOrNull { it.rpid == next.targetReplyId }
+                        } else null
+                        next.copy(
+                            isLoading = states.refresh is LoadState.Loading || states.append is LoadState.Loading,
+                            isRefreshing = latest.isRefreshing && states.refresh is LoadState.Loading,
+                            isEnd = states.append.endOfPaginationReached, baseIsEnd = states.append.endOfPaginationReached,
+                            error = failure?.let { it.message ?: "回复加载失败" }
+                        )
+                    }
+                    targetToOpen?.let(::openSubReplyConversation)
                 }
             }
         )
@@ -1036,21 +1128,15 @@ class VideoCommentViewModel : ViewModel() {
     private fun loadConversationReplies(
         anchorReply: ReplyItem,
         page: Int,
-        rootReply: ReplyItem? = _subReplyState.value.rootReply,
         paginationOffset: String? = _subReplyState.value.grpcNextOffset,
     ) {
         if (page > 1 && dialogPagingSession != null) { dialogPagingSession?.loadMore(); return }
-        val root = rootReply ?: return
-        val dialogId = resolveConversationDialogId(anchorReply)
-        if (dialogId <= 0L) {
-            _subReplyState.value = _subReplyState.value.copy(
-                isLoading = false, isRefreshing = false, isEnd = true
-            )
-            return
-        }
+        val rootId = anchorReply.root
+        val dialogId = anchorReply.dialog
+        if (rootId <= 0L || dialogId <= 0L || anchorReply.parent == rootId ||
+            rootId != activeSubReplyRootId || rootId != _subReplyState.value.threadRootId) return
         val subject = currentSubject
         if (!subject.isValid) return
-        val rootId = root.rpid
         val threadSession = subReplySession
         val account = commentAccount
         subReplyPagingSession = null
@@ -1061,7 +1147,7 @@ class VideoCommentViewModel : ViewModel() {
         lateinit var session: CommentPagingSession
         session = CommentPagingSession(
             initial = CommentPageRequest(page = page, offset = paginationOffset), mainList = false,
-            load = { request -> CommentRepository.getDialogCommentsForSubject(
+            load = { request -> CommentRepository.getDialogCommentsForSubject(applyDisplayFilter = false,
                 oid = subject.oid, type = subject.type, rootId = rootId, dialogId = dialogId,
                 page = request.page, paginationOffset = request.offset
             ).getOrThrow() },
@@ -1076,7 +1162,7 @@ class VideoCommentViewModel : ViewModel() {
                         expectedRootId = rootId,
                         expectedDialogId = dialogId,
                         currentSubject = currentSubject,
-                        activeRootId = current.rootReply?.rpid,
+                        activeRootId = current.threadRootId,
                         activeDialogId = current.conversationAnchor?.let(::resolveConversationDialogId)
                     )
                 ) {
@@ -1085,30 +1171,48 @@ class VideoCommentViewModel : ViewModel() {
                 val newItems = data.replies.orEmpty()
                 val nextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() }
                 remoteItems = if (page == 1) newItems else remoteItems + newItems
-                val updatedItems = mergeSentSubReplies(
-                    remoteItems,
-                    localSubReplies.values.filter {
-                        it.dialog == dialogId || it.parent == anchorReply.rpid || it.rpid == anchorReply.rpid
-                    }
-                ).filterNot { it.rpid in removedSubReplyIds || sentReplies.isReplyRemoved(it.rpid) }
-                _subReplyState.value = current.copy(
-                    items = updatedItems.ifEmpty {
-                        resolveLocalConversationItems(anchorReply, current.baseItems)
-                    }.toImmutableList(),
-                    isLoading = false,
-                    isRefreshing = false,
-                    page = page,
-                    isEnd = data.cursor.isEnd,
-                    error = null,
-                    retryRequest = null,
-                    grpcNextOffset = nextOffset
-                )
+                val localSnapshot = localSubReplies.values.toList()
+                _subReplyState.update { latest ->
+                    if (!shouldApplyConversationReplyResult(
+                            expectedSubject = subject,
+                            expectedRootId = rootId,
+                            expectedDialogId = dialogId,
+                            currentSubject = currentSubject,
+                            activeRootId = latest.threadRootId,
+                            activeDialogId = latest.conversationAnchor?.let(::resolveConversationDialogId)
+                        )
+                    ) return@update latest
+                    val updatedItems = mergeSentSubReplies(
+                        remoteItems,
+                        buildList {
+                            // DialogList can omit the known target from its first page.
+                            if (latest.rootReply == null) add(anchorReply)
+                            localSnapshot.forEach {
+                                if (it.dialog == dialogId || it.parent == anchorReply.rpid || it.rpid == anchorReply.rpid) {
+                                    add(it)
+                                }
+                            }
+                        }
+                    ).filterNot { it.rpid in removedSubReplyIds || sentReplies.isReplyRemoved(it.rpid) }
+                    latest.copy(
+                        items = updatedItems.ifEmpty {
+                            resolveLocalConversationItems(anchorReply, latest.baseItems)
+                        }.toImmutableList(),
+                        isLoading = false,
+                        isRefreshing = false,
+                        page = page,
+                        isEnd = data.cursor.isEnd,
+                        error = null,
+                        retryRequest = null,
+                        grpcNextOffset = nextOffset
+                    )
+                }
             },
             onState = { loading, end, failure ->
                 if (dialogPagingSession === session && subReplySession == threadSession &&
                     TokenManager.accountIdentity.value == account && shouldApplyConversationReplyResult(
                         expectedSubject = subject, expectedRootId = rootId, expectedDialogId = dialogId,
-                        currentSubject = currentSubject, activeRootId = _subReplyState.value.rootReply?.rpid,
+                        currentSubject = currentSubject, activeRootId = _subReplyState.value.threadRootId,
                         activeDialogId = _subReplyState.value.conversationAnchor?.let(::resolveConversationDialogId)
                     )) {
                     _subReplyState.update { it.copy(
@@ -1122,13 +1226,7 @@ class VideoCommentViewModel : ViewModel() {
         subReplyLoadJob = viewModelScope.launch { session.run() }
     }
 
-    private fun resolveConversationDialogId(anchorReply: ReplyItem): Long {
-        return when {
-            anchorReply.dialog > 0L -> anchorReply.dialog
-            anchorReply.parent > 0L -> anchorReply.parent
-            else -> anchorReply.rpid
-        }
-    }
+    private fun resolveConversationDialogId(anchorReply: ReplyItem): Long = anchorReply.dialog
 
     private fun resolveLocalConversationItems(
         anchorReply: ReplyItem,
@@ -1157,23 +1255,21 @@ class VideoCommentViewModel : ViewModel() {
         message: String,
         imageUris: List<Uri> = emptyList(),
         syncToDynamic: Boolean = false,
-        fraudDetectionEnabled: Boolean = true
     ) {
         if (message.isBlank() && imageUris.isEmpty()) return
         val currentState = _commentState.value
         if (currentState.isSending) return
         if (!currentState.canInputComment) {
-            _commentState.update { it.copy(sendError = it.rootInputHint.ifBlank { "当前评论区暂不可发言" }) }
+            _sendErrorEvents.trySend(currentState.rootInputHint.ifBlank { "当前评论区暂不可发言" })
             return
         }
         
-        _commentState.value = currentState.copy(isSending = true, sendError = null)
+        _commentState.update { it.copy(isSending = true) }
 
         // Keep the request bound to the episode that opened the composer. A quick episode
         // switch must not let a late response update the newly selected comment thread.
         val sendSubject = currentSubject
         val sendAccount = TokenManager.accountIdentity.value
-        val sendCurrentAid = currentAid
         val sendReplyTarget = currentState.replyTarget
         val sendSubReplyState = _subReplyState.value
         val sendSubReplySession = subReplySession
@@ -1186,10 +1282,10 @@ class VideoCommentViewModel : ViewModel() {
             // 如果是在二级评论页回复，root 为当前二级评论页的根评论 ID
             // 如果是一级评论页回复某评论，root 为该评论 ID
             // 如果是直接发表评论，root 为 0
-            val isSubReplyContext = sendSubReplyState.visible && sendSubReplyState.rootReply != null
+            val isSubReplyContext = sendSubReplyState.visible && sendSubReplyState.threadRootId > 0L
             
             val root = if (isSubReplyContext) {
-                sendSubReplyState.rootReply!!.rpid
+                sendSubReplyState.threadRootId
             } else {
                 sendReplyTarget?.let { it.root.takeIf { id -> id > 0L } ?: it.rpid } ?: 0L
             }
@@ -1198,12 +1294,11 @@ class VideoCommentViewModel : ViewModel() {
             
             val picturesResult = uploadCommentPictures(imageUris)
             val pictures = picturesResult.getOrElse { error ->
+                if (error is CancellationException) throw error
                 if (shouldApplyCommentSubjectResult(sendSubject, currentSubject) &&
                     sendAccount == TokenManager.accountIdentity.value) {
-                    _commentState.value = _commentState.value.copy(
-                        isSending = false,
-                        sendError = error.message ?: "图片上传失败"
-                    )
+                    _commentState.update { it.copy(isSending = false) }
+                    _sendErrorEvents.trySend(error.message ?: "图片上传失败")
                 }
                 return@launch
             }
@@ -1221,43 +1316,27 @@ class VideoCommentViewModel : ViewModel() {
                 if (!shouldApplyCommentSubjectResult(sendSubject, currentSubject) ||
                     sendAccount != TokenManager.accountIdentity.value) return@onSuccess
                 android.util.Log.d("CommentVM", " sendComment success: newReply=${newReply?.rpid}, root=$root, parent=$parent")
-                val latest = _commentState.value
-                val current = latest.copy(
-                    composerDrafts = latest.composerDrafts.complete(
-                        sendDraftSession, sendDraftReplyRpid, sentDraft
-                    )
-                )
-                val completedReplyTarget = if (current.composerDrafts.sessionId == sendDraftSession) {
-                    null
-                } else {
-                    current.replyTarget
-                }
-
-                // [新增] 启动评论反诈检测（后台协程，不阻塞 UI）
-                val rpidToCheck = newReply?.rpid ?: 0L
-                if (rpidToCheck > 0L) {
-                    // 成功发布的元数据由宿主回调统一保存，这里只发起可见性检测。
-                    val sentAtSeconds = newReply?.ctime?.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
-                    if (sendSubject.type == 1) launchFraudDetection(
-                        aid = sendCurrentAid,
-                        rpid = rpidToCheck,
-                        rootId = root,
-                        message = message,
-                        sentAtSeconds = sentAtSeconds
-                    )
-                }
-                
                 val resolvedReply = newReply?.let {
                     if (root > 0L) resolveSentSubReply(
                         it, root, parent, sendReplyTarget, oid = sendSubject.oid, replyType = sendSubject.type
                     ) else it.copy(oid = sendSubject.oid, replyType = sendSubject.type)
                 }
-                _commentState.value = current.copy(
-                    isSending = false,
-                    sendError = null,
-                    replyTarget = completedReplyTarget,
-                    replyCount = current.replyCount + if (resolvedReply == null) 1 else 0
-                )
+                _commentState.update { latest ->
+                    val completedDrafts = latest.composerDrafts.complete(
+                        sendDraftSession, sendDraftReplyRpid, sentDraft
+                    )
+                    val completedReplyTarget = if (completedDrafts.sessionId == sendDraftSession) {
+                        null
+                    } else {
+                        latest.replyTarget
+                    }
+                    latest.copy(
+                        composerDrafts = completedDrafts,
+                        isSending = false,
+                        replyTarget = completedReplyTarget,
+                        replyCount = latest.replyCount + if (resolvedReply == null) 1 else 0
+                    )
+                }
                 if (resolvedReply != null) {
                     applySentMainListReply(resolvedReply)
                 }
@@ -1273,37 +1352,47 @@ class VideoCommentViewModel : ViewModel() {
                     )
                     if (resolvedReply != null && canApplyToThread) {
                         localSubReplies[resolvedReply.rpid] = resolvedReply
-                        _subReplyState.value = currentSub.withSentSubReply(resolvedReply)
+                        _subReplyState.update { latestSub ->
+                            if (shouldApplySentSubReplyResult(root, sendSubReplySession, subReplySession, latestSub)) {
+                                latestSub.withSentSubReply(resolvedReply)
+                            } else latestSub
+                        }
                     } else if (resolvedReply == null && canApplyToThread) {
                         dialogPagingSession = null
                         subReplyPagingSession = null
                         subReplyLoadJob?.cancel()
-                        currentSub.rootReply?.let { activeRoot ->
-                            _subReplyState.value = currentSub.copy(
-                                items = emptyList<ReplyItem>().toImmutableList(),
-                                baseItems = emptyList<ReplyItem>().toImmutableList(),
+                        var reloadRootId = 0L
+                        _subReplyState.update { latestSub ->
+                            reloadRootId = latestSub.threadRootId
+                            latestSub.copy(
+                                items = if (latestSub.rootReply == null) {
+                                    if (latestSub.conversationAnchor == null) latestSub.items else latestSub.baseItems
+                                } else persistentListOf(),
+                                baseItems = if (latestSub.rootReply == null) latestSub.baseItems else persistentListOf(),
                                 conversationAnchor = null,
                                 page = 1,
                                 isEnd = false,
                                 isLoading = true,
                                 grpcNextOffset = null
                             )
-                            loadSubReplies(
-                                subject = sendSubject,
-                                rootId = activeRoot.rpid,
-                                page = 1,
-                                paginationOffset = null
-                            )
                         }
+                        loadSubReplies(
+                            subject = sendSubject,
+                            rootId = reloadRootId,
+                            page = 1,
+                            paginationOffset = null
+                        )
                     }
                 } else if (resolvedReply == null) {
                     requestComments(refresh = true, forceRefresh = true)
                 }
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 if (!shouldApplyCommentSubjectResult(sendSubject, currentSubject) ||
                     sendAccount != TokenManager.accountIdentity.value) return@onFailure
                 android.util.Log.e("CommentVM", " sendComment failed: ${e.message}")
-                _commentState.value = _commentState.value.copy(isSending = false, sendError = e.message)
+                _commentState.update { it.copy(isSending = false) }
+                _sendErrorEvents.trySend(e.message ?: "评论发送失败")
             }
         }
     }
@@ -1324,6 +1413,8 @@ class VideoCommentViewModel : ViewModel() {
                         uri = uri
                     ).getOrElse { throw it }
                 }
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
             }
         }
     }
@@ -1344,7 +1435,7 @@ class VideoCommentViewModel : ViewModel() {
     }
     
     fun beginCommentDraft() {
-        _commentState.update { it.copy(composerDrafts = it.composerDrafts.open(), sendError = null) }
+        _commentState.update { it.copy(composerDrafts = it.composerDrafts.open()) }
     }
 
     fun updateCommentDraft(
@@ -1354,21 +1445,22 @@ class VideoCommentViewModel : ViewModel() {
         imageUris: List<Uri>,
         syncToDynamic: Boolean
     ) {
+        val immutableUris = imageUris.toImmutableList()
         _commentState.update {
             it.copy(
                 composerDrafts = it.composerDrafts.update(
-                    sessionId, replyRpid, CommentComposerDraft(text, imageUris, syncToDynamic)
+                    sessionId, replyRpid, CommentComposerDraft(text, immutableUris, syncToDynamic)
                 )
             )
         }
     }
 
     fun replyTo(reply: ReplyItem) {
-        _commentState.value = _commentState.value.copy(replyTarget = reply)
+        _commentState.update { it.copy(replyTarget = reply) }
     }
     
     fun cancelReply() {
-        _commentState.value = _commentState.value.copy(replyTarget = null)
+        _commentState.update { it.copy(replyTarget = null) }
     }
     
     fun likeComment(rpid: Long) = reactToComment(rpid, liked = true)
@@ -1412,6 +1504,7 @@ class VideoCommentViewModel : ViewModel() {
                 if (commentSessionId == sessionId && sentReplies === store && currentSubject == subject &&
                     TokenManager.accountIdentity.value == account) {
                     result.onFailure { error ->
+                        if (error is CancellationException) throw error
                         applyAction(previousAction)
                         showCommentActionError(error.message ?: "操作失败，请重试")
                     }
@@ -1446,18 +1539,38 @@ class VideoCommentViewModel : ViewModel() {
     }
 
     fun toggleTopComment(reply: ReplyItem) {
-        if (currentSubject.oid <= 0L || reply.rpid <= 0L) return
-        val current = _commentState.value
-        val isCurrentlyTop = reply.rpid in current.pinnedReplyIds || reply.replyControl?.isUpTop == true
+        val subject = currentSubject
+        if (!subject.isValid || reply.rpid <= 0L) return
+        val sessionId = commentSessionId
+        val account = TokenManager.accountIdentity.value
+        val isCurrentlyTop = reply.rpid in _commentState.value.pinnedReplyIds || reply.replyControl?.isUpTop == true
         viewModelScope.launch {
             CommentRepository.setCommentTopForSubject(
-                oid = currentSubject.oid,
-                type = currentSubject.type,
+                oid = subject.oid,
+                type = subject.type,
                 rpid = reply.rpid,
                 isCurrentlyTop = isCurrentlyTop
             ).onSuccess {
+                if (commentSessionId != sessionId || currentSubject != subject ||
+                    TokenManager.accountIdentity.value != account
+                ) return@launch
+                _commentState.update { state ->
+                    val pinnedReplyIds = if (isCurrentlyTop) {
+                        state.pinnedReplyIds - reply.rpid
+                    } else {
+                        setOf(reply.rpid)
+                    }
+                    state.copy(pinnedReplyIds = pinnedReplyIds.toImmutableSet())
+                }
+                _subReplyState.update { sub ->
+                    if (sub.rootReply?.rpid == reply.rpid) {
+                        val updatedControl = (sub.rootReply.replyControl ?: ReplyControl()).copy(isUpTop = !isCurrentlyTop)
+                        sub.copy(rootReply = sub.rootReply.copy(replyControl = updatedControl))
+                    } else sub
+                }
                 requestComments(refresh = true, forceRefresh = true)
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 android.util.Log.e("CommentVM", "toggleTopComment failed: ${error.message}")
             }
         }
@@ -1468,86 +1581,55 @@ class VideoCommentViewModel : ViewModel() {
     /**
      * 启动评论反诈后台检测
      */
-    private fun launchFraudDetection(
-        aid: Long,
-        rpid: Long,
-        rootId: Long,
-        message: String = "",
-        hasPictures: Boolean = false,
-        sentAtSeconds: Long = 0,
-        waitMs: Long = -1L,
-        preserveInitialStatus: Boolean = false
-    ) {
-        _commentState.value = _commentState.value.copy(
-            isDetectingFraud = true,
-            fraudDetectResult = null,
-            fraudDetectRpid = rpid
-        )
+    fun checkCommentFraud(reply: ReplyItem) {
+        val subject = currentSubject
+        val account = TokenManager.accountIdentity.value
+        val rpid = reply.rpid
+        if (!subject.isValid || rpid <= 0L) return
+        _commentState.update {
+            it.copy(isDetectingFraud = true, fraudDetectResult = null, fraudDetectRpid = rpid)
+        }
         viewModelScope.launch {
-            val result = CommentRepository.checkCommentStatus(
-                aid = aid,
-                rpid = rpid,
-                rootId = rootId,
-                hasPictures = hasPictures,
-                sentAtSeconds = sentAtSeconds,
-                waitMs = waitMs
-            )
-            result.onSuccess { status ->
-                android.util.Log.d("CommentVM", "评论反诈检测结果: $status (rpid=$rpid)")
+            try {
+                val status = CommentRepository.checkCommentStatus(
+                    aid = subject.oid, rpid = rpid, rootId = reply.root, type = subject.type,
+                ).getOrElse { CommentFraudStatus.UNKNOWN }
+                if (currentSubject != subject || TokenManager.accountIdentity.value != account) return@launch
                 CommentFraudRepository.saveRecord(
-                    rpid = rpid,
-                    oid = aid,
-                    type = 1,
-                    root = rootId,
-                    message = message,
-                    status = status,
-                    // 发评自动检测写入初始出生状态；手动复检保留历史 initial_status
-                    initialStatus = if (preserveInitialStatus) null else status
+                    rpid = rpid, oid = subject.oid, type = subject.type, root = reply.root,
+                    uid = account.mid ?: reply.mid, message = reply.content.message, status = status,
                 )
-                _commentState.value = _commentState.value.copy(
-                    isDetectingFraud = false,
-                    fraudDetectResult = status,
-                    fraudDetectRpid = rpid
-                )
-                // 发射 one-shot event 给 UI 弹窗
-                _fraudEvent.tryEmit(status)
-            }.onFailure { e ->
-                android.util.Log.e("CommentVM", "评论反诈检测失败: ${e.message}")
-                _commentState.value = _commentState.value.copy(
-                    isDetectingFraud = false
-                )
+                if (currentSubject != subject || TokenManager.accountIdentity.value != account ||
+                    _commentState.value.fraudDetectRpid != rpid) return@launch
+                _commentState.update { it.copy(isDetectingFraud = false, fraudDetectResult = status) }
+                _fraudEvent.tryEmit(CommentDetailFraudResult(
+                    rpid, subject.oid, subject.type, reply.content.message, status,
+                ))
+            } finally {
+                if (currentSubject == subject && TokenManager.accountIdentity.value == account &&
+                    _commentState.value.fraudDetectRpid == rpid) {
+                    _commentState.update { it.copy(isDetectingFraud = false) }
+                }
             }
         }
     }
-    /**
-     * 手动触发某条自己评论的反诈检测（评论长按菜单「检测评论状态」入口）。
-     *
-     * 与发评自动检测的区别：
-     * - 不受 [fraudDetectionEnabled] 设置门控（用户主动触发）；
-     * - waitMs=0 立即检测（不是刚发的评论，无需等待主从同步缓冲）；
-     * - 仅更新 status，initialStatus 传 null 以保留历史记录中的初始出生状态。
-     */
-    fun checkCommentFraud(reply: ReplyItem) {
-        val aid = currentAid
-        if (aid <= 0L || reply.rpid <= 0L) return
-        launchFraudDetection(
-            aid = aid,
-            rpid = reply.rpid,
-            rootId = reply.root,
-            message = reply.content.message,
-            hasPictures = !reply.content.pictures.isNullOrEmpty(),
-            sentAtSeconds = reply.ctime.takeIf { it > 0L } ?: 0L,
-            waitMs = 0L,
-            preserveInitialStatus = true
-        )
+
+    fun deleteCommentForFraudResult(rpid: Long) {
+        if (_subReplyState.value.visible && _subReplyState.value.items.any { it.rpid == rpid }) {
+            deleteSubComment(rpid)
+        } else {
+            deleteComment(rpid)
+        }
     }
 
     /** 清除检测结果（用户关闭弹窗后调用） */
     fun dismissFraudResult() {
-        _commentState.value = _commentState.value.copy(
-            fraudDetectResult = null,
-            fraudDetectRpid = 0
-        )
+        _commentState.update {
+            it.copy(
+                fraudDetectResult = null,
+                fraudDetectRpid = 0
+            )
+        }
     }
 
     // --- [新增] 删除动画逻辑 ---
@@ -1557,8 +1639,9 @@ class VideoCommentViewModel : ViewModel() {
      * UI 调用此方法触发消散动画，动画结束后 UI 回调 deleteComment
      */
     fun startDissolve(rpid: Long) {
-        val current = _commentState.value
-        _commentState.value = current.copy(dissolvingIds = (current.dissolvingIds + rpid).toImmutableSet())
+        _commentState.update { current ->
+            current.copy(dissolvingIds = (current.dissolvingIds + rpid).toImmutableSet())
+        }
     }
 
     /**
@@ -1572,7 +1655,7 @@ class VideoCommentViewModel : ViewModel() {
         val store = sentReplies
         val sessionId = commentSessionId
         val operation = sessionId to rpid
-        val rootId = _subReplyState.value.rootReply?.rpid
+        val rootId = _subReplyState.value.threadRootId.takeIf { it > 0L }
         if (!pendingDeletes.add(operation)) return
         viewModelScope.launch {
             try {
@@ -1582,6 +1665,7 @@ class VideoCommentViewModel : ViewModel() {
                 result.onSuccess {
                     if (subReply) applyDeletedSubComment(rpid, rootId) else applyDeletedComment(rpid)
                 }.onFailure { error ->
+                    if (error is CancellationException) throw error
                     _commentState.update { it.copy(dissolvingIds = (it.dissolvingIds - rpid).toImmutableSet()) }
                     _subReplyState.update { it.copy(dissolvingIds = (it.dissolvingIds - rpid).toImmutableSet()) }
                     showCommentActionError(error.message ?: "删除失败，请重试")
@@ -1596,24 +1680,26 @@ class VideoCommentViewModel : ViewModel() {
         if (!removedMainReplyIds.add(rpid)) return
         sentReplies.removeRoot(rpid)
         // 服务端确认后同步列表和数量。
-        val current = _commentState.value
         val updatedReplies = allReplies.filter { it.rpid != rpid }
         allReplies = updatedReplies
         
         // 移除 dissolvingId
-        _commentState.value = current.copy(
-            replies = current.replies.filter { it.rpid != rpid }.toImmutableList(),
-            replyCount = maxOf(0, current.replyCount - 1),
-            dissolvingIds = (current.dissolvingIds - rpid).toImmutableSet()
-        )
+        _commentState.update { current ->
+            current.copy(
+                replies = current.replies.filter { it.rpid != rpid }.toImmutableList(),
+                replyCount = maxOf(0, current.replyCount - 1),
+                dissolvingIds = (current.dissolvingIds - rpid).toImmutableSet()
+            )
+        }
     }
     
     /**
      * [新增] 开始二级评论消散动画
      */
     fun startSubDissolve(rpid: Long) {
-        val current = _subReplyState.value
-        _subReplyState.value = current.copy(dissolvingIds = (current.dissolvingIds + rpid).toImmutableSet())
+        _subReplyState.update { current ->
+            current.copy(dissolvingIds = (current.dissolvingIds + rpid).toImmutableSet())
+        }
     }
     
     /**
@@ -1623,9 +1709,7 @@ class VideoCommentViewModel : ViewModel() {
 
     private fun applyDeletedSubComment(rpid: Long, rootId: Long?) {
         val newlyRemoved = removedSubReplyIds.add(rpid)
-        val current = _subReplyState.value
-        val matchesThread = current.rootReply?.rpid == rootId
-        if (matchesThread) localSubReplies.remove(rpid)
+        if (_subReplyState.value.threadRootId == rootId) localSubReplies.remove(rpid)
         if (newlyRemoved) {
             rootId?.let { sentReplies.removeReply(it, rpid) }
             allReplies = allReplies.map { root ->
@@ -1635,23 +1719,36 @@ class VideoCommentViewModel : ViewModel() {
                     rcount = (root.rcount - 1).coerceAtLeast(0)
                 )
             }
-            _commentState.update { it.copy(replies = allReplies.toImmutableList()) }
+            val updatedMainList = allReplies.toImmutableList()
+            _commentState.update { it.copy(replies = updatedMainList) }
         }
         // 从二级评论列表中移除
-        val updatedItems = current.items.filter { it.rpid != rpid }
-        if (matchesThread) _subReplyState.value = current.copy(
-            rootReply = current.rootReply?.let { root ->
-                if (!newlyRemoved) root else root.copy(
-                    replies = root.replies?.filterNot { it.rpid == rpid },
-                    count = (root.count - 1).coerceAtLeast(0),
-                    rcount = (root.rcount - 1).coerceAtLeast(0)
+        var shouldCloseSubReply = false
+        _subReplyState.update { current ->
+            shouldCloseSubReply = false
+            if (current.threadRootId != rootId) current
+            else {
+                val updatedItems = current.items.filter { it.rpid != rpid }
+                val updatedBaseItems = current.baseItems.filterNot { it.rpid == rpid }
+                shouldCloseSubReply = current.rootReply == null && updatedItems.isEmpty() && updatedBaseItems.isEmpty()
+                current.copy(
+                    rootReply = current.rootReply?.let { root ->
+                        if (!newlyRemoved) root else root.copy(
+                            replies = root.replies?.filterNot { it.rpid == rpid },
+                            count = (root.count - 1).coerceAtLeast(0),
+                            rcount = (root.rcount - 1).coerceAtLeast(0)
+                        )
+                    },
+                    totalCount = (current.totalCount - if (newlyRemoved) 1 else 0).coerceAtLeast(0),
+                    items = updatedItems.toImmutableList(),
+                    baseItems = updatedBaseItems.toImmutableList(),
+                    dissolvingIds = (current.dissolvingIds - rpid).toImmutableSet()
                 )
-            },
-            totalCount = (current.totalCount - if (newlyRemoved) 1 else 0).coerceAtLeast(0),
-            items = updatedItems.toImmutableList(),
-            baseItems = current.baseItems.filterNot { it.rpid == rpid }.toImmutableList(),
-            dissolvingIds = (current.dissolvingIds - rpid).toImmutableSet()
-        )
+            }
+        }
+        if (shouldCloseSubReply) {
+            closeSubReply()
+        }
         
         // 楼中楼删除与主评论删除共用总数，重复回调不重复扣减。
         if (newlyRemoved) {
@@ -1662,7 +1759,7 @@ class VideoCommentViewModel : ViewModel() {
             }
         }
 
-        android.util.Log.d("CommentVM", " deleteSubComment: rpid=$rpid, remaining=${updatedItems.size}")
+        android.util.Log.d("CommentVM", " deleteSubComment: rpid=$rpid, remaining=${_subReplyState.value.items.size}")
 
     }
 

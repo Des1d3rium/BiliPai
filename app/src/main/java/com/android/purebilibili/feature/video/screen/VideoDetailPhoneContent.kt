@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.feature.video.viewmodel.CommentSubjectKey
 import com.android.purebilibili.feature.video.viewmodel.resolveReplyCount
 import com.android.purebilibili.core.ui.AppContentColors
@@ -7,8 +8,6 @@ import com.android.purebilibili.core.ui.AppContentColors
 import android.content.Context
 import android.os.Build
 import androidx.compose.ui.graphics.graphicsLayer
-import com.android.purebilibili.core.ui.transition.BlurRenderEffectCache
-import com.android.purebilibili.core.ui.transition.resolvePredictiveBackBlurFrame
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -34,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +53,7 @@ import com.android.purebilibili.feature.video.share.buildVideoSharePayload
 import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import com.android.purebilibili.feature.video.state.VideoPlayerState
 import com.android.purebilibili.feature.video.ui.components.BottomInputBar
-import com.android.purebilibili.feature.video.ui.components.VideoDetailSkeleton
+import com.android.purebilibili.feature.video.ui.components.commentReplyButtonBottomInset
 import com.android.purebilibili.feature.video.ui.components.resolveBottomInputBarContentBottomPadding
 import com.android.purebilibili.feature.video.ui.components.shouldUseFloatingLiquidBottomInputBar
 import com.android.purebilibili.feature.home.components.BottomBarMatchedReusableLiquidDock
@@ -90,11 +90,10 @@ internal fun VideoDetailPhoneSuccessContentLayer(
     playerState: VideoPlayerState,
     motionSpec: VideoDetailMotionSpec,
     hazeState: HazeState,
-    isTransitionFinished: Boolean,
+    detailContentVisible: Boolean,
     relatedContentReady: Boolean = true,
     isLeaving: Boolean,
-    rootTransitionOwnsContentAlpha: Boolean,
-    keepContentVisibleAfterBackPreview: Boolean = false,
+    navigationOwnsContentVisibility: Boolean,
     shouldShowExternalPlaylistQueueBar: Boolean,
     selectedVideoContentTabIndex: Int,
     useTabletLayout: Boolean,
@@ -132,43 +131,22 @@ internal fun VideoDetailPhoneSuccessContentLayer(
     onShowExternalPlaylistQueueSheet: () -> Unit,
     commentThreadCoveredBlurProgressProvider: () -> Float = { 0f },
     commentPullToRefreshEnabled: Boolean = true,
-    animateLateEntryContent: Boolean = false,
-    deferFreshEntryContent: Boolean = false,
-    navigationOwnsEntryMotion: Boolean = false,
-    commentPagePreloadReady: Boolean = true,
+    contentReveal: androidx.compose.runtime.State<Float>,
+    onBodyPlaced: () -> Unit,
 ) {
+    val detailRelatedVisibility = rememberDetailRelatedVisibility()
     val engagementSuccess = success.withEngagementUiState(engagementState)
     var pendingVideoShare by remember { mutableStateOf<VideoSharePayload?>(null) }
     val shareAnchorState = remember(success.info.bvid) { com.android.purebilibili.feature.video.share.VideoShareAnchorState() }
-    val coveredBlurEffectCache = remember { BlurRenderEffectCache() }
     // Android 16 ART 曾拒绝校验 VideoDetailScreen 中捕获过多状态的匿名 Compose lambda。
     // 保持这个成功态为命名边界，避免 R8/Compose 再生成单个超大内容块。
     androidx.compose.runtime.CompositionLocalProvider(
         com.android.purebilibili.feature.video.share.LocalVideoShareAnchorState provides shareAnchorState,
     ) {
     key(success.info.bvid) {
-        // 页面导航与卡片形变均持有正文的离场生命周期，避免正文先于页面淡空。
-        val navigationOwnsContentVisibility = rootTransitionOwnsContentAlpha || navigationOwnsEntryMotion
-        val detailContentVisible = shouldShowVideoDetailContent(
-            isTransitionFinished = isTransitionFinished,
-            isLeaving = isLeaving,
-            rootTransitionOwnsContentAlpha = navigationOwnsContentVisibility,
-            keepContentVisibleAfterBackPreview = keepContentVisibleAfterBackPreview,
-            deferFreshEntryContent = deferFreshEntryContent,
-        )
-        // 正文被入场门控拦住时骨架垫底必须撑住（Loading 骨架此刻已卸载），
-        // 否则骨架结束到正文放行之间是一段纯黑空窗。
-        val holdSkeletonUnderlay = !detailContentVisible && !isLeaving
-        val lateContentReveal = rememberVideoDetailLateContentReveal(
-            animateOnMount = animateLateEntryContent,
-            contentVisible = detailContentVisible,
-        )
-        val showLoadingUnderlay by remember(detailContentVisible, isLeaving) {
-            derivedStateOf { holdSkeletonUnderlay || lateContentReveal.value < 1f }
-        }
         Box(modifier = Modifier.fillMaxSize().videoInputDiagnostics("detail_body") {
             "fullscreen=$isFullscreenMode portraitFs=$isPortraitFullscreen " +
-                "leaving=$isLeaving transitionFinished=$isTransitionFinished thread=$isCommentThreadVisible " +
+                "leaving=$isLeaving contentVisible=$detailContentVisible thread=$isCommentThreadVisible " +
                 "commentInput=$showCommentInput favoriteDialog=$showFavoriteFolderDialog " +
                 "tab=${videoContentPagerState.currentPage} introScrolling=${introListState.isScrollInProgress} " +
                 "commentScrolling=${commentListState.isScrollInProgress} pagerScrolling=${videoContentPagerState.isScrollInProgress}"
@@ -176,16 +154,6 @@ internal fun VideoDetailPhoneSuccessContentLayer(
             Box(
                 modifier = Modifier.fillMaxSize()
             ) {
-                // Only late arrival adds an opacity handoff; root geometry and the
-                // glass / MD3 / Miuix layouts stay unchanged. Drop the static underlay
-                // once complete instead of leaving an invisible skeleton mounted.
-                if (showLoadingUnderlay) {
-                    Box(Modifier.fillMaxSize().graphicsLayer {
-                        alpha = if (holdSkeletonUnderlay) 1f else 1f - lateContentReveal.value
-                    }) {
-                        VideoDetailSkeleton(animated = false)
-                    }
-                }
                 val detailContentRevealEnter = fadeIn(
                     com.android.purebilibili.core.ui.motion.continuityTween(
                         motionSpec.contentRevealFadeDurationMillis
@@ -199,7 +167,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                     )
                 )
                 AnimatedVisibility(
-                    modifier = Modifier.graphicsLayer { alpha = lateContentReveal.value },
+                    modifier = Modifier.graphicsLayer { alpha = contentReveal.value },
                     visible = detailContentVisible,
                     // 普通导航已负责整页入场，正文只保留一次骨架交接淡入。
                     enter = if (navigationOwnsContentVisibility) {
@@ -213,17 +181,18 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                         detailContentExitFade
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxSize().onPlaced { onBodyPlaced() }) {
                         val floatingLiquidBottomInputBar = shouldUseFloatingLiquidBottomInputBar(
                             androidNativeLiquidGlassEnabled = androidNativeLiquidGlassEnabled
                         )
                         // Capture scrolling detail content only; BottomInputBar stays outside
                         // the source so neither blur nor backdrop samples the bar itself.
-                        val bottomInputBarBackdrop = if (floatingLiquidBottomInputBar) {
-                            rememberLayerBackdrop()
+                        val bottomInputBarBackdropSource = if (floatingLiquidBottomInputBar) {
+                            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
                         } else {
                             null
                         }
+                        val bottomInputBarBackdrop = bottomInputBarBackdropSource?.backdrop
                         val showExternalPlaylistQueueBarOnCurrentTab =
                             shouldShowExternalPlaylistQueueBarOnContentTab(
                                 queueAvailable = shouldShowExternalPlaylistQueueBar,
@@ -243,7 +212,8 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                         val videoContentBottomPadding = resolveBottomInputBarContentBottomPadding(
                             showBar = showFrozenCommentBar,
                             floatingLiquidGlass = floatingLiquidBottomInputBar,
-                            showActionButtonsFallback = showInteractionActions
+                            showActionButtonsFallback = showInteractionActions,
+                            replyButtonBottomInset = if (floatingLiquidBottomInputBar) 0.dp else commentReplyButtonBottomInset(),
                         )
                         val currentPageIndex = success.info.pages
                             .indexOfFirst { it.cid == success.info.cid }
@@ -252,26 +222,14 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(bottomInputBarBackdropSource?.modifier ?: Modifier)
                                 .then(
-                                    if (floatingLiquidBottomInputBar && bottomInputBarBackdrop != null) {
-                                        Modifier.layerBackdrop(bottomInputBarBackdrop)
-                                    } else {
-                                        Modifier
-                                    }
+                                    if (com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current) {
+                                        Modifier.hazeSourceCompat(hazeState)
+                                    } else Modifier
                                 )
-                                .hazeSourceCompat(hazeState)
-                                .graphicsLayer {
-                                    // 在图层阶段读动画值，模糊动画不重新组合评论与简介。
-                                    val coveredBlurProgress = if (isCommentThreadVisible) {
-                                        commentThreadCoveredBlurProgressProvider()
-                                    } else {
-                                        0f
-                                    }
-                                    renderEffect = coveredBlurEffectCache.resolve(
-                                        resolvePredictiveBackBlurFrame(
-                                            progress = coveredBlurProgress,
-                                        ).blurRadiusPx
-                                    )
+                                .commentThreadNavigationBlur {
+                                    if (isCommentThreadVisible) commentThreadCoveredBlurProgressProvider() else 0f
                                 }
                         ) {
                             VideoDetailBodyUpdates(
@@ -295,6 +253,8 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         emoteMap = success.emoteMap,
                                         followingMids = engagementState.followingMids,
                                         videoTags = success.videoTags,
+                                        bgmInfo = success.bgmInfo,
+                                        bgmInfoList = success.bgmInfoList,
                                     ),
                                     engagementState = VideoContentEngagementState(
                                         isLoggedIn = success.isLoggedIn,
@@ -324,6 +284,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         hatedComments = commentState.hatedComments,
                                         nextPage = commentState.nextPage,
                                         pageControl = commentState.pageControl,
+                                        pinnedReplyIds = commentState.pinnedReplyIds,
                                     ),
                                     noteState = VideoContentNoteState(
                                         aiSummary = success.aiSummary,
@@ -347,7 +308,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         bottomContentPadding = videoContentBottomPadding,
                                         commentPullToRefreshEnabled = commentPullToRefreshEnabled,
                                         relatedContentReady = relatedContentReady,
-                                        commentPagePreloadReady = commentPagePreloadReady,
+                                        detailRelatedVisibility = detailRelatedVisibility,
                                     ),
                                     primaryActions = VideoContentPrimaryActions(
                                         onFollowClick = engagementActions.toggleFollow,
@@ -456,7 +417,12 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                         val commentBarVisible by remember(commentBarProgress, showFrozenCommentBar) {
                             derivedStateOf { showFrozenCommentBar || commentBarProgress.value > 0f }
                         }
-                        if (commentBarVisible) {
+                        val showCommentEntry = if (floatingLiquidBottomInputBar) {
+                            commentBarVisible
+                        } else {
+                            showFrozenCommentBar && !isCommentThreadVisible
+                        }
+                        if (showCommentEntry) {
                             BottomInputBar(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -465,6 +431,7 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                         alpha = progress
                                         translationY = (1f - progress) * 32f
                                     },
+                                floatingLiquidGlass = floatingLiquidBottomInputBar,
                                 isLiked = engagementState.isLiked,
                                 likeStatusKnown = engagementState.likeStatusKnown,
                                 isFavorited = engagementState.isFavorited,
@@ -493,19 +460,14 @@ internal fun VideoDetailPhoneSuccessContentLayer(
                                     android.util.Log.d("VideoDetailScreen", "Comment input clicked")
                                     playbackActions.openRootCommentComposer()
                                 },
-                                backdrop = if (floatingLiquidBottomInputBar) {
-                                    bottomInputBarBackdrop
-                                } else {
-                                    null
-                                },
-                                hazeState = hazeState,
+                                backdrop = bottomInputBarBackdrop,
                                 isScrollInProgressProvider = {
                                     introListState.isScrollInProgress ||
                                         commentListState.isScrollInProgress ||
                                         videoContentPagerState.isScrollInProgress
                                 },
                                 scrollPositionProvider = {
-                                    val state = if (videoContentPagerState.currentPage == 0) {
+                                    val state = if (floatingLiquidBottomInputBar && videoContentPagerState.currentPage == 0) {
                                         introListState
                                     } else {
                                         commentListState

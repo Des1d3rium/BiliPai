@@ -1,9 +1,8 @@
 package com.android.purebilibili.feature.video.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideIn
-import androidx.compose.animation.slideOut
+import com.android.purebilibili.core.theme.AppUiStyle
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,13 +12,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import com.android.purebilibili.core.ui.AppDialogWindowExitEffect
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
+import com.android.purebilibili.core.ui.ModalWindowBackHandler
 import com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect
-import kotlinx.coroutines.delay
+import com.android.purebilibili.core.ui.motion.AppMotionTokens
+import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.blur.Backdrop
+
+internal val LocalDanmakuPanelBlurBackdrop = compositionLocalOf<Backdrop?> { null }
 
 @Composable
 internal fun DanmakuSettingsPanelHost(
@@ -29,10 +40,14 @@ internal fun DanmakuSettingsPanelHost(
     modifier: Modifier = Modifier,
     source: com.android.purebilibili.core.ui.components.AppGlassMenuSource? =
         com.android.purebilibili.core.ui.components.LocalAppGlassMenuSource.current,
+    uiStyle: AppUiStyle = AppUiStyle.MATERIAL3,
+    blurContainerOnly: Boolean = false,
     content: @Composable (requestDismiss: () -> Unit) -> Unit,
 ) {
-    // 玻璃只替换容器与开合动画，设置内容、回调和原生布局策略共用。
-    if (com.android.purebilibili.core.ui.components.AppGlassMenu(
+    val config = LocalAppThemeConfig.current
+    val useBlurredNativePanel = blurContainerOnly && config.popupGlassEnabled &&
+        android.os.Build.VERSION.SDK_INT >= 33
+    if (!blurContainerOnly && com.android.purebilibili.core.ui.components.AppGlassMenu(
             expanded = true,
             onDismissRequest = onDismiss,
             title = "弹幕设置",
@@ -48,53 +63,101 @@ internal fun DanmakuSettingsPanelHost(
             interactiveContent = true,
         ) {
             CompositionLocalProvider(LocalPlayerGlassSettingsSurface provides true) {
-                PlayerNativeMenuTheme { content(onDismiss) }
+                PlayerNativeMenuTheme(uiStyle) { content(onDismiss) }
             }
         }) return
-    var visible by remember { mutableStateOf(false) }
+    val offset = remember { mutableFloatStateOf(1f) }
+    val reduceMotion = rememberSystemReduceMotion() || !LocalComponentMotionEnabled.current
+    val motion = if (reduceMotion) snap<Float>() else AppMotionTokens.resolveBottomSheetSlideSpec<Float>(uiStyle)
+    var gestureStart by remember { mutableFloatStateOf(0f) }
     var closing by remember { mutableStateOf(false) }
+    var settlement by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val latestDismiss by rememberUpdatedState(onDismiss)
+    fun settle(target: Float) {
+        settlement?.cancel()
+        settlement = scope.launch {
+            animate(offset.floatValue, target, animationSpec = motion) { value, _ ->
+                offset.floatValue = value.coerceIn(0f, 1f)
+            }
+            if (target == 1f) latestDismiss()
+        }
+    }
     val dismiss: () -> Unit = {
         if (!closing) {
             closing = true
-            visible = false
-            scope.launch { delay(350); latestDismiss() }
+            settle(1f)
         }
     }
-    LaunchedEffect(Unit) { visible = true }
-    PlayerNativeMenuTheme {
-        Dialog(
-            onDismissRequest = dismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    LaunchedEffect(Unit) { settle(0f) }
+    val panel: @Composable (Modifier) -> Unit = { panelModifier ->
+        ModalWindowBackHandler(
+            enabled = useBlurredNativePanel || !closing,
+            predictive = !reduceMotion && !closing,
+            onStarted = {
+                if (!closing) {
+                    settlement?.cancel()
+                    gestureStart = offset.floatValue
+                }
+            },
+            onProgress = { progress ->
+                if (!closing) {
+                    offset.floatValue = gestureStart + (1f - gestureStart) * progress * 0.25f
+                }
+            },
+            onCancelled = { if (!closing) settle(0f) },
+            onCompleted = dismiss,
+        )
+        Box(
+            modifier = panelModifier.fillMaxSize(),
+            contentAlignment = when (layoutPolicy.anchor) {
+                DanmakuSettingsPanelAnchor.Bottom -> Alignment.BottomCenter
+                DanmakuSettingsPanelAnchor.End -> Alignment.CenterEnd
+                DanmakuSettingsPanelAnchor.Center -> Alignment.Center
+            },
         ) {
-            ModalWindowBlurBehindEffect(enabled = false)
-            com.android.purebilibili.core.ui.AppPopupWindowHost(enableWindowMaterial = false) {
-                Box(
-                    modifier = modifier.fillMaxSize(),
-                    contentAlignment = when (layoutPolicy.anchor) {
-                        DanmakuSettingsPanelAnchor.Bottom -> Alignment.BottomCenter
-                        DanmakuSettingsPanelAnchor.End -> Alignment.CenterEnd
-                        DanmakuSettingsPanelAnchor.Center -> Alignment.Center
-                    },
-                ) {
-                    Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.32f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = dismiss,
-                        ))
-                    AnimatedVisibility(
-                        visible = visible,
-                        enter = slideIn(tween(350)) { size ->
-                            if (layoutPolicy.anchor == DanmakuSettingsPanelAnchor.End) IntOffset(size.width, 0)
-                            else IntOffset(0, size.height)
-                        },
-                        exit = slideOut(tween(350)) { size ->
-                            if (layoutPolicy.anchor == DanmakuSettingsPanelAnchor.End) IntOffset(size.width, 0)
-                            else IntOffset(0, size.height)
-                        },
-                    ) { content(dismiss) }
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { alpha = 1f - offset.floatValue }
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismiss,
+                    ),
+            )
+            Box(Modifier.graphicsLayer {
+                val fraction = offset.floatValue
+                if (layoutPolicy.anchor == DanmakuSettingsPanelAnchor.End) {
+                    translationX = size.width * fraction
+                } else {
+                    translationY = size.height * fraction
+                }
+            }) { content(dismiss) }
+        }
+    }
+    if (useBlurredNativePanel) {
+        // 同窗采样播放器背景，面板内容继续使用原生控件和布局。
+        val backdrop = com.android.purebilibili.core.ui.components.LocalAppGlassMenuBackdrop.current
+        CompositionLocalProvider(
+            LocalAppThemeConfig provides config.copy(liquidGlassEnabled = false, popupGlassEnabled = false),
+            LocalDanmakuPanelBlurBackdrop provides backdrop,
+            LocalPlayerGlassSettingsSurface provides false,
+        ) {
+            PlayerNativeMenuTheme(uiStyle) {
+                panel(modifier.zIndex(1f).semantics { paneTitle = "弹幕设置" })
+            }
+        }
+    } else {
+        PlayerNativeMenuTheme(uiStyle) {
+            Dialog(
+                onDismissRequest = dismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+            ) {
+                AppDialogWindowExitEffect(offset)
+                ModalWindowBlurBehindEffect(enabled = false)
+                com.android.purebilibili.core.ui.AppPopupWindowHost(enableWindowMaterial = false) {
+                    panel(modifier)
                 }
             }
         }

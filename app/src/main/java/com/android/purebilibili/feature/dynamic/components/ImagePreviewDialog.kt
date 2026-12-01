@@ -31,6 +31,8 @@ import android.util.Log
 import android.view.Window
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -83,10 +85,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -100,6 +106,8 @@ import com.android.purebilibili.core.ui.setWindowNavigationBarColor
 import com.android.purebilibili.core.ui.rememberAppLikeFilledIcon
 import com.android.purebilibili.core.ui.rememberAppLikeIcon
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isFinite
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.media3.common.Player
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -117,7 +125,6 @@ import com.android.purebilibili.core.ui.motion.emphasizedExitTween
 import com.android.purebilibili.core.ui.motion.interactiveSnapSpring
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.FormatUtils
-import com.android.purebilibili.core.util.rememberHapticFeedback
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.NavigationEventInfo
@@ -191,6 +198,8 @@ private data class ImagePreviewOverlayRequest(
     val defaultTextVisible: Boolean,
     val onImageLongPress: ((String) -> Unit)?,
     val publicContent: Boolean = false,
+    val sourcePageMotion: ImagePreviewPageMotion?,
+    val onPageSelected: ((Int) -> Unit)?,
     val onDismiss: () -> Unit
 )
 
@@ -243,6 +252,7 @@ private object ImagePreviewOverlayController {
     private val _request = MutableStateFlow<ImagePreviewOverlayRequest?>(null)
     private val _activeSourceRect = MutableStateFlow<androidx.compose.ui.geometry.Rect?>(null)
     private val _preparedSourceRect = MutableStateFlow<androidx.compose.ui.geometry.Rect?>(null)
+    private var preparedSourceKey: String? = null
     private val _activeSourceKey = MutableStateFlow<String?>(null)
     private val _sourceImages = MutableStateFlow<Map<String, Image>>(emptyMap())
     val request = _request.asStateFlow()
@@ -253,11 +263,13 @@ private object ImagePreviewOverlayController {
     fun recordSourceImage(token: Long, sourceKey: String, image: Image) {
         if (_request.value?.token != token) return
         // Keep only the current pager window; source tiles retain their own image reference.
-        val images = LinkedHashMap(_sourceImages.value)
-        images.remove(sourceKey)
-        images[sourceKey] = image
-        if (images.size > 3) images.remove(images.keys.first())
-        _sourceImages.value = images
+        _sourceImages.update { current ->
+            val images = LinkedHashMap(current)
+            images.remove(sourceKey)
+            images[sourceKey] = image
+            if (images.size > 3) images.remove(images.keys.first())
+            images
+        }
     }
 
     fun prepareSourceTransition(
@@ -268,17 +280,18 @@ private object ImagePreviewOverlayController {
         // the preview request is committed, avoiding a blank frame between the click and
         // the first Dialog composition.
         _preparedSourceRect.value = sourceRect
-        _activeSourceKey.value = sourceKey
+        preparedSourceKey = sourceKey
     }
 
     fun show(request: ImagePreviewOverlayRequest) {
         _sourceImages.value = emptyMap()
+        _activeSourceRect.value = null
+        _activeSourceKey.value = null
         val activeSourceRect = request.activeSourceRect ?: _preparedSourceRect.value
-        _request.value = request.copy(activeSourceRect = activeSourceRect)
-        // 不在这里发布 activeSourceRect：Dialog 窗口要晚 1-2 帧才画出第一帧，
-        // 若提交时立刻隐藏源缩略图，窗口出现前会露出一个"洞"（感知为顿挫）。
-        // 发布动作延迟到 overlay 首次组合的 SideEffect（同帧绘制，无缝衔接）。
+        _request.value = request.copy(activeSourceRect = activeSourceRect, sourceKey = request.sourceKey ?: preparedSourceKey)
+        // 来源身份和矩形在预览图片绘出后一起激活；窗口首次组合不等于图片已有首帧。
         _preparedSourceRect.value = null
+        preparedSourceKey = null
     }
 
     fun updateActiveSourceRect(
@@ -286,14 +299,17 @@ private object ImagePreviewOverlayController {
         sourceRect: androidx.compose.ui.geometry.Rect?,
         sourceKey: String? = _activeSourceKey.value,
     ) {
-        val current = _request.value ?: return
-        if (current.token != token) return
+        if (_request.value?.token != token) return
         // 翻到无身份键的页时清空键，回退到几何判定。
         if (_activeSourceKey.value != sourceKey) {
             _activeSourceKey.value = sourceKey
         }
-        if (current.activeSourceRect != sourceRect) {
-            _request.value = current.copy(activeSourceRect = sourceRect)
+        _request.update { current ->
+            if (current == null || current.token != token || current.activeSourceRect == sourceRect) {
+                current
+            } else {
+                current.copy(activeSourceRect = sourceRect)
+            }
         }
         if (_activeSourceRect.value != sourceRect) {
             _activeSourceRect.value = sourceRect
@@ -306,6 +322,7 @@ private object ImagePreviewOverlayController {
             _request.value = null
             _activeSourceRect.value = null
             _preparedSourceRect.value = null
+            preparedSourceKey = null
             _activeSourceKey.value = null
             _sourceImages.value = emptyMap()
         }
@@ -326,7 +343,7 @@ private object ImagePreviewOverlayController {
 }
 
 @Composable
-fun ImagePreviewDialog(
+internal fun ImagePreviewDialog(
     images: List<String>,
     initialIndex: Int,
     livePhotoVideos: Map<String, String> = emptyMap(),
@@ -338,10 +355,13 @@ fun ImagePreviewDialog(
     defaultTextVisible: Boolean = true,
     onImageLongPress: ((String) -> Unit)? = null,
     publicContent: Boolean = false,
+    sourcePageMotion: ImagePreviewPageMotion? = null,
+    onPageSelected: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    val requestToken = remember(images, initialIndex, sourceRect, sourceRects, sourceCornerRadiusDp, livePhotoVideos, publicContent) { System.nanoTime() }
+    val latestOnPageSelected by rememberUpdatedState(onPageSelected)
+    val requestToken = remember(images, initialIndex, sourceRect, sourceRects, sourceKey, sourceCornerRadiusDp, livePhotoVideos, publicContent, sourcePageMotion) { System.nanoTime() }
 
     DisposableEffect(requestToken) {
         ImagePreviewOverlayController.show(
@@ -349,6 +369,7 @@ fun ImagePreviewDialog(
                 token = requestToken,
                 images = images,
                 publicContent = publicContent,
+                sourcePageMotion = sourcePageMotion,
                 livePhotoVideos = livePhotoVideos,
                 initialIndex = initialIndex,
                 sourceRect = sourceRect,
@@ -358,6 +379,9 @@ fun ImagePreviewDialog(
                 textContent = textContent,
                 defaultTextVisible = defaultTextVisible,
                 onImageLongPress = onImageLongPress,
+                onPageSelected = if (onPageSelected != null) {
+                    { index -> latestOnPageSelected?.invoke(index) }
+                } else null,
                 onDismiss = { latestOnDismiss() }
             )
         )
@@ -370,6 +394,14 @@ fun ImagePreviewDialog(
 @Composable
 fun ImagePreviewOverlayHost(
     modifier: Modifier = Modifier
+) {
+    ImagePreviewOverlayHost(modifier, pageMotion = null)
+}
+
+@Composable
+internal fun ImagePreviewOverlayHost(
+    modifier: Modifier,
+    pageMotion: ImagePreviewPageMotion?
 ) {
     val activeRequest by ImagePreviewOverlayController.request.collectAsStateWithLifecycle()
     activeRequest?.let { request ->
@@ -411,7 +443,9 @@ fun ImagePreviewOverlayHost(
                     textContent = request.textContent,
                     defaultTextVisible = request.defaultTextVisible,
                     onImageLongPress = request.onImageLongPress,
+                    pageMotion = request.sourcePageMotion ?: pageMotion,
                     dismissRequestCount = dismissRequestCount,
+                    onPageSelected = request.onPageSelected,
                     onDismiss = {
                         ImagePreviewOverlayController.dismiss(request.token)
                         request.onDismiss()
@@ -439,7 +473,9 @@ private fun ImagePreviewOverlayContent(
     defaultTextVisible: Boolean = true,
     onImageLongPress: ((String) -> Unit)? = null,
     publicContent: Boolean = false,
+    pageMotion: ImagePreviewPageMotion?,
     dismissRequestCount: Int = 0,
+    onPageSelected: ((Int) -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -447,7 +483,7 @@ private fun ImagePreviewOverlayContent(
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
-    val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.RESULTS)
+    val haptic = com.android.purebilibili.core.util.rememberVisibleHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.RESULTS)
     val shareIcon = rememberAppShareIcon()
     val likeIcon = rememberAppLikeIcon()
     val likeFilledIcon = rememberAppLikeFilledIcon()
@@ -494,6 +530,8 @@ private fun ImagePreviewOverlayContent(
     // 0f = 关闭/初始状态 (at sourceRect), 1f = 打开状态 (Fullscreen)
     val animateTrigger = remember { androidx.compose.animation.core.Animatable(0f) }
     val backEventState = rememberNavigationEventState(NavigationEventInfo.None)
+    val reducePreviewMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current ||
+        !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
     val predictiveBackGestureEnabled = LocalPredictiveBackGestureEnabled.current
     val backProgress = if (predictiveBackGestureEnabled) {
         (backEventState.transitionState as? NavigationEventTransitionState.InProgress)
@@ -564,29 +602,88 @@ private fun ImagePreviewOverlayContent(
     //  GIF 图片加载器
     val gifImageLoader = if (publicContent) com.android.purebilibili.core.plugin.feed.PublicContentImageLoader.get(context) else context.imageLoader
 
+    val contentImageSettings = com.android.purebilibili.core.ui.components.LocalContentImageSettings.current
+    val sourceDataSaver by remember(context) { com.android.purebilibili.core.store.DataSaverState.get(context).active }
+    val initialPlaceholder = remember(images, initialIndex, sourceKey, sourceRect, gifImageLoader, sourceDataSaver, contentImageSettings.listQuality) {
+        resolveImagePreviewPlaceholder(
+            context, gifImageLoader, sourceKey ?: images.getOrNull(initialIndex).orEmpty(),
+            sourceDataSaver, contentImageSettings.listQuality,
+            sourceWidthPx = sourceRect?.width?.toInt()?.takeIf { it > 0 },
+        )
+    }
+    var openingHasDrawable by remember { mutableStateOf(initialPlaceholder.image != null) }
+    var openingStarted by remember { mutableStateOf(false) }
+    val drawnPages = remember { kotlinx.coroutines.channels.Channel<Any>(kotlinx.coroutines.channels.Channel.CONFLATED) }
+    val reportedDrawnPage = remember { arrayOfNulls<Any>(1) }
+    DisposableEffect(drawnPages) {
+        onDispose { drawnPages.close() }
+    }
+
     //  使用 HorizontalPager 实现滑动切换
     val pagerState = rememberPagerState(
         initialPage = initialIndex,
         pageCount = { images.size }
     )
+    val hdrPages = remember(requestToken) { mutableStateMapOf<Int, Boolean>() }
+    var ultraHdrBoostEnabled by remember(requestToken) { mutableStateOf(true) }
+    val previewHostView = LocalView.current
+    val currentPageHasHdr = hdrPages[pagerState.currentPage] == true
+    val targetDialogColorMode = resolveUltraHdrWindowColorMode(
+        hasGainmap = currentPageHasHdr,
+        boostEnabled = ultraHdrBoostEnabled,
+        isDismissing = isDismissing,
+    )
+    LaunchedEffect(previewHostView, targetDialogColorMode) {
+        val dialogWindow = ((previewHostView.parent as? DialogWindowProvider)
+            ?: (previewHostView as? DialogWindowProvider))?.window
+        if (dialogWindow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            dialogWindow.colorMode = targetDialogColorMode
+        }
+    }
+    DisposableEffect(previewHostView) {
+        onDispose {
+            val dialogWindow = ((previewHostView.parent as? DialogWindowProvider)
+                ?: (previewHostView as? DialogWindowProvider))?.window
+            if (dialogWindow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                dialogWindow.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+    }
+
+    if (onPageSelected != null) {
+        LaunchedEffect(pagerState.settledPage) { onPageSelected(pagerState.settledPage) }
+    }
+
+    var previewLoadFailed by remember(pagerState.currentPage) { mutableStateOf(false) }
 
     fun sourceRectForPage(page: Int): androidx.compose.ui.geometry.Rect? =
         sourceRect.takeIf { page == initialIndex } ?: sourceRects[page]
 
-    SideEffect {
-        // dismiss 期间源缩略图隐藏区即将被 revealSourceBeforeRemoval 交接,
-        // 不再跟翻页更新,避免隐藏区错位。
-        if (isDismissing) return@SideEffect
-        ImagePreviewOverlayController.updateActiveSourceRect(
+    val pageDrawIdentity = remember(pagerState.currentPage) { Any() }
+    LaunchedEffect(pageDrawIdentity, requestToken) {
+        val page = pagerState.currentPage
+        while (drawnPages.receive() !== pageDrawIdentity) { /* 只接受当前页本次展示的绘制。 */ }
+        // draw 后再跨一个帧边界，让来源图先留在原窗口承接预览首帧。
+        withFrameNanos { }
+        if (!isDismissing) ImagePreviewOverlayController.updateActiveSourceRect(
             token = requestToken,
-            sourceRect = sourceRectForPage(pagerState.currentPage),
-            // 身份键仅在起始页有效；翻到无锚点的页回退几何判定。
-            sourceKey = sourceKey?.takeIf { pagerState.currentPage == initialIndex }
+            sourceRect = sourceRectForPage(page),
+            sourceKey = sourceKey?.takeIf { page == initialIndex },
         )
     }
 
     // 图片身份变化后不沿用上一组图片的原图模式。
     var originalQualityPages by remember(images) { mutableStateOf(setOf<Int>()) }
+    var chromeOverlayVisible by remember(requestToken) { mutableStateOf(true) }
+    val chromeOverlayAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (chromeOverlayVisible) 1f else 0f,
+        animationSpec = if (reducePreviewMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            androidx.compose.animation.core.tween(durationMillis = 180)
+        },
+        label = "imagePreviewChromeOverlayAlpha",
+    )
 
     LaunchedEffect(pagerState.currentPage) {
         activeZoomScale = 1f
@@ -708,8 +805,12 @@ private fun ImagePreviewOverlayContent(
         normalizeImageUrl(images.getOrNull(pagerState.currentPage) ?: "")
     }
 
+    var previewOriginOnScreen by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize()
+        modifier = modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+            val originOnScreen = coordinates.localToScreen(Offset.Zero)
+            if (originOnScreen.isFinite) previewOriginOnScreen = originOnScreen
+        }
     ) {
             val constraints = this
             val fullWidth = constraints.maxWidth
@@ -743,6 +844,31 @@ private fun ImagePreviewOverlayContent(
             fun dismissRemainingProgress(): Float =
                 (animateTrigger.value / dismissStartProgress.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
 
+            fun currentPageScale(): Float {
+                if (pageMotion == null || reducePreviewMotion) return 1f
+                val dragY = if (isDismissing) dismissOffsetYPx else verticalDismissOffsetYPx
+                val progress = if (isDismissing) {
+                    dismissStartProgress * dismissRemainingProgress()
+                } else {
+                    currentTransitionProgress()
+                }
+                return resolveImagePreviewPageScale(progress, dragY, fullHeightPx)
+            }
+
+            if (pageMotion != null) {
+                val latestPageScale by rememberUpdatedState<() -> Float>({ currentPageScale() })
+                DisposableEffect(pageMotion) {
+                    pageMotion.readScale = { latestPageScale() }
+                    onDispose { pageMotion.readScale = null }
+                }
+            }
+
+            fun mapSourceRect(
+                source: androidx.compose.ui.geometry.Rect,
+                pageScale: Float = currentPageScale(),
+            ): androidx.compose.ui.geometry.Rect =
+                pageMotion?.mapSourceRect(source, pageScale, previewOriginOnScreen) ?: source
+
             val currentSourceRect = sourceRectForPage(pagerState.currentPage)
             val shouldUseRectAnim = currentSourceRect != null && !pagerState.isScrollInProgress
             val previewSurfaceRect = remember(constraints.maxWidth, constraints.maxHeight) {
@@ -754,35 +880,53 @@ private fun ImagePreviewOverlayContent(
                 )
             }
 
+            val openingSeedRect = initialPlaceholder.image?.let { image ->
+                resolveZoomableImageLocalDisplayRect(
+                    androidx.compose.ui.unit.IntSize(image.width, image.height),
+                    androidx.compose.ui.unit.IntSize(fullWidthPx.toInt(), fullHeightPx.toInt()),
+                    1f, 0f, 0f,
+                )
+            }?.takeIf { pagerState.currentPage == initialIndex }
+
             fun currentFlightRect(progress: Float): androidx.compose.ui.geometry.Rect? {
                 if (!shouldUseRectAnim && !isDismissing) return null
                 // dismiss 起飞时已冻结源 rect,动画中途不再跟读(防切页改道)。
                 val source = (if (isDismissing) dismissSourceRect else currentSourceRect)
                     ?: return null
+                val mappedSource = mapSourceRect(source)
                 return if (isDismissing) {
                     val start = dismissImageDisplayRect ?: previewSurfaceRect
                     val normalizedProgress = (progress / dismissStartProgress.coerceAtLeast(0.001f))
                         .coerceIn(0f, 1f)
                     resolveImagePreviewDismissRectFrame(
                         transitionProgress = normalizedProgress,
-                        sourceRect = source,
+                        sourceRect = mappedSource,
                         displayedImageRect = start
                     )?.rect
                 } else {
                     resolveImagePreviewOpenRect(
                         transitionProgress = progress,
-                        sourceRect = source,
+                        sourceRect = mappedSource,
                         previewSurfaceRect = previewSurfaceRect
                     )
                 }
             }
 
-            LaunchedEffect(Unit) {
-                animateTrigger.snapTo(0f)
+            // 展开只等待像素/尺寸就绪，不等待受起始裁剪约束的 draw 回调。
+            // 会话内只启动一次，来源隐藏、加载状态和重组不能取消正在运行的展开。
+            val latestReducePreviewMotion by rememberUpdatedState(reducePreviewMotion)
+            LaunchedEffect(requestToken) {
+                snapshotFlow { openingHasDrawable || previewLoadFailed }.first { it }
+                if (isDismissing) return@LaunchedEffect
+                openingStarted = true
                 animateTrigger.animateTo(
                     targetValue = 1f,
-                    animationSpec = imagePreviewOpenTween()
+                    animationSpec = if (latestReducePreviewMotion) androidx.compose.animation.core.tween(0)
+                        else imagePreviewOpenTween()
                 )
+            }
+            LaunchedEffect(reducePreviewMotion, openingStarted) {
+                if (reducePreviewMotion && openingStarted && !isDismissing) animateTrigger.snapTo(1f)
             }
 
             fun beginDismiss(
@@ -813,13 +957,15 @@ private fun ImagePreviewOverlayContent(
                     )
                 }
                 dismissTargetImageScale = fillScale
-                dismissStartImageScale = (fillScale + (1f - fillScale) * startProgress) * dragFrame.scale
+                val startFillScale = fillScale * currentPageScale()
+                dismissStartImageScale =
+                    (startFillScale + (1f - startFillScale) * startProgress) * dragFrame.scale
                 dismissImageContentRect = currentImageDisplayRect
                 dismissStartCornerRadiusDp = resolveImagePreviewPresentedCornerRadiusDp(
                     visualProgress = startProgress,
                     verticalDragProgress = dragFrame.progress,
                     hasSourceRect = shouldUseRectAnim,
-                    sourceCornerRadiusDp = sourceCornerRadiusDp,
+                    sourceCornerRadiusDp = sourceCornerRadiusDp * currentPageScale(),
                 )
                 dismissFallbackScale = resolveImagePreviewTransitionFrame(
                     rawProgress = startProgress,
@@ -850,7 +996,7 @@ private fun ImagePreviewOverlayContent(
                         initialVelocity = resolveImagePreviewDismissProgressVelocity(
                             velocityY = initialVelocityY,
                             startRect = dismissImageDisplayRect,
-                            targetRect = dismissSourceRect,
+                            targetRect = dismissSourceRect?.let { mapSourceRect(it, pageScale = 1f) },
                             containerHeightPx = fullHeightPx,
                             startProgress = startProgress,
                         ),
@@ -979,6 +1125,22 @@ private fun ImagePreviewOverlayContent(
                     }
             )
 
+            if (!openingStarted && initialPlaceholder.image == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    com.android.purebilibili.core.ui.components.AppText(
+                        "图片加载中…",
+                        color = MediaContrastPalette.Foreground,
+                    )
+                }
+            } else if (previewLoadFailed) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    com.android.purebilibili.core.ui.components.AppText(
+                        "图片加载失败，点击关闭",
+                        color = MediaContrastPalette.Foreground,
+                    )
+                }
+            }
+
             // 2. 内容层 (缩放位移)
             // Keep the page measured at viewport size. The outer layer animates the clipping
             // rect, while the pager layer counters non-uniform rect scaling so image pixels
@@ -988,7 +1150,10 @@ private fun ImagePreviewOverlayContent(
                 .graphicsLayer {
                     val progress = currentTransitionProgress().coerceIn(0f, 1f)
                     val flightRect = currentFlightRect(progress)
-                    alpha = resolveImagePreviewDismissContentAlpha(
+                    alpha = if (!openingStarted && openingSeedRect == null && currentImageDisplayRect == null) {
+                        // 冷加载先建立真实 Fit 几何，再允许图片绘出；避免尺寸未知的第一帧用错缩放。
+                        0f
+                    } else resolveImagePreviewDismissContentAlpha(
                         hasRectFlight = flightRect != null,
                         isDismissing = isDismissing,
                         visualProgress = if (isDismissing) dismissRemainingProgress() else progress
@@ -1000,12 +1165,14 @@ private fun ImagePreviewOverlayContent(
                     val presentedCornerRadius = if (isDismissing) resolveImagePreviewDismissCornerRadiusDp(
                         remainingProgress = dismissRemainingProgress(),
                         startCornerRadiusDp = dismissStartCornerRadiusDp,
-                        targetCornerRadiusDp = if (dismissSourceRect != null) sourceCornerRadiusDp else 0f,
+                        targetCornerRadiusDp = if (dismissSourceRect != null) {
+                            sourceCornerRadiusDp * currentPageScale()
+                        } else 0f,
                     ) else resolveImagePreviewPresentedCornerRadiusDp(
                         visualProgress = progress,
                         verticalDragProgress = if (isDismissing) 0f else dragFrame.progress,
                         hasSourceRect = shouldUseRectAnim,
-                        sourceCornerRadiusDp = sourceCornerRadiusDp
+                        sourceCornerRadiusDp = sourceCornerRadiusDp * currentPageScale()
                     )
                     if (flightRect != null) {
                         val baseScaleX = (flightRect.width / size.width).coerceAtLeast(0.01f)
@@ -1057,22 +1224,23 @@ private fun ImagePreviewOverlayContent(
                             if (flightRect != null) {
                                 val baseScaleX = (flightRect.width / size.width).coerceAtLeast(0.01f)
                                 val baseScaleY = (flightRect.height / size.height).coerceAtLeast(0.01f)
-                                val sourceFillScale = currentSourceRect
-                                    ?.let { source ->
-                                        currentImageDisplayRect
-                                            ?.takeIf { it.width > 0f && it.height > 0f }
-                                            ?.let { displayed ->
-                                                maxOf(
-                                                    source.width / displayed.width,
-                                                    source.height / displayed.height
-                                                )
-                                            }
-                                    }
-                                    ?: maxOf(baseScaleX, baseScaleY)
+                                val pageScale = currentPageScale()
                                 val imageScale = if (isDismissing) {
-                                    dismissTargetImageScale +
-                                        (dismissStartImageScale - dismissTargetImageScale) * dismissRemainingProgress()
+                                    val targetScale = dismissTargetImageScale * pageScale
+                                    targetScale + (dismissStartImageScale - targetScale) * dismissRemainingProgress()
                                 } else {
+                                    val sourceFillScale = currentSourceRect
+                                        ?.let { source ->
+                                            (currentImageDisplayRect ?: openingSeedRect)
+                                                ?.takeIf { it.width > 0f && it.height > 0f }
+                                                ?.let { displayed ->
+                                                    maxOf(
+                                                        source.width / displayed.width,
+                                                        source.height / displayed.height
+                                                    ) * pageScale
+                                                }
+                                        }
+                                        ?: maxOf(baseScaleX, baseScaleY)
                                     sourceFillScale + (1f - sourceFillScale) * currentTransitionProgress().coerceIn(0f, 1f)
                                 }
                                 scaleX = imageScale / baseScaleX
@@ -1080,7 +1248,7 @@ private fun ImagePreviewOverlayContent(
                                 val imageRect = if (isDismissing) {
                                     dismissImageContentRect
                                 } else {
-                                    currentImageDisplayRect
+                                    currentImageDisplayRect ?: openingSeedRect
                                 }
                                 if (imageRect != null) {
                                     val remainingFlight = 1f - currentTransitionProgress().coerceIn(0f, 1f)
@@ -1149,13 +1317,14 @@ private fun ImagePreviewOverlayContent(
                                     transformOrigin = TransformOrigin.Center
                                 }
                             }
-                            .pointerInput(Unit) {
-                                // 阻止点击穿透到关闭手势
+                            .pointerInput(images.size, useCommentPreviewChrome) {
+                                // 阻止点击穿透到关闭手势；多图时点按切换底部缩略图与顶栏显隐。
                                 detectTapGestures {
-                                     if (!useCommentPreviewChrome) {
-                                         // 点击图片也关闭
-                                         latestTriggerDismiss()
-                                     }
+                                    if (images.size > 1) {
+                                        chromeOverlayVisible = !chromeOverlayVisible
+                                    } else if (!useCommentPreviewChrome) {
+                                        latestTriggerDismiss()
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -1166,9 +1335,15 @@ private fun ImagePreviewOverlayContent(
                         // 缩略图与预览图的 URL 不同（预览剥离 @尺寸后缀），内存缓存键对不上，
                         // 原图下载前内容层只剩黑底。把网格已加载的缩略图 URL 设为
                         // placeholderMemoryCacheKey，morph 期间立即垫图，杜绝「先黑后图」。
-                        val placeholderCacheKey = remember(images.getOrNull(page)) {
-                            resolveImagePreviewPlaceholderCacheKey(images.getOrNull(page).orEmpty())
-                        }
+                        val sourcePlaceholder = if (page == initialIndex) initialPlaceholder else
+                            remember(images.getOrNull(page), sourceRects[page], gifImageLoader, sourceDataSaver, contentImageSettings.listQuality) {
+                                resolveImagePreviewPlaceholder(
+                                    context, gifImageLoader, images.getOrNull(page).orEmpty(),
+                                    sourceDataSaver, contentImageSettings.listQuality,
+                                    sourceWidthPx = sourceRects[page]?.width?.toInt()?.takeIf { it > 0 },
+                                )
+                            }
+                        val placeholderCacheKey = sourcePlaceholder.cacheKey
                         val decodeSize = remember(page, imageUrl, page in originalQualityPages) {
                             resolveImageDecodeSize(
                                 if (page in originalQualityPages) {
@@ -1201,10 +1376,12 @@ private fun ImagePreviewOverlayContent(
                                 .crossfade(false)
                                 .listener(
                                     onSuccess = { _, result ->
+                                        val loadedBitmap = (result.image as? coil3.BitmapImage)?.bitmap
+                                        hdrPages[page] = bitmapHasUltraHdrGainmap(loadedBitmap)
                                         if (placeholderCacheKey != null) {
                                             ImagePreviewOverlayController.recordSourceImage(
                                                 requestToken,
-                                                placeholderCacheKey,
+                                                placeholderCacheKey.key,
                                                 result.image,
                                             )
                                         }
@@ -1215,6 +1392,19 @@ private fun ImagePreviewOverlayContent(
 
                         ZoomableImage(
                             model = previewRequest,
+                            initialImage = sourcePlaceholder.image,
+                            onImageDrawn = {
+                                if (!isDismissing && page == pagerState.currentPage &&
+                                    (currentImageDisplayRect != null || sourcePlaceholder.image != null) &&
+                                    reportedDrawnPage[0] !== pageDrawIdentity
+                                ) {
+                                    reportedDrawnPage[0] = pageDrawIdentity
+                                    drawnPages.trySend(pageDrawIdentity)
+                                }
+                            },
+                            onImageError = {
+                                if (page == pagerState.currentPage && sourcePlaceholder.image == null) previewLoadFailed = true
+                            },
                             originalImageUrl = imageUrl,
                             originalQuality = page in originalQualityPages,
                             publicContent = publicContent,
@@ -1230,6 +1420,10 @@ private fun ImagePreviewOverlayContent(
                             onDisplayRectChange = { rect ->
                                 if (!isDismissing && page == pagerState.currentPage) {
                                     currentImageDisplayRect = rect
+                                    if (rect != null) {
+                                        openingHasDrawable = true
+                                        previewLoadFailed = false
+                                    }
                                 }
                             },
                             onVerticalDismissDragStart = {
@@ -1346,8 +1540,10 @@ private fun ImagePreviewOverlayContent(
                                 }
                             },
                             onClick = {
-                                if (!useCommentPreviewChrome) {
-                                    // 点击图片关闭预览
+                                if (images.size > 1) {
+                                    chromeOverlayVisible = !chromeOverlayVisible
+                                } else if (!useCommentPreviewChrome) {
+                                    // 单图点击关闭预览
                                     triggerDismiss()
                                 }
                             }
@@ -1388,6 +1584,8 @@ private fun ImagePreviewOverlayContent(
                                 onClick = {
                                     if (showLivePhotoMenu) {
                                         showLivePhotoMenu = false
+                                    } else if (images.size > 1) {
+                                        chromeOverlayVisible = !chromeOverlayVisible
                                     } else if (!useCommentPreviewChrome) {
                                         triggerDismiss()
                                     }
@@ -1415,7 +1613,8 @@ private fun ImagePreviewOverlayContent(
                 }
             }
 
-            // 3. UI 覆盖层 - 退出时先于图片清掉 chrome，只剩干净一镜 morph
+            // 3. UI 覆盖层 - 退出时先于图片清掉 chrome，只剩干净一镜 morph；多图点按可平滑隐藏。
+            if (chromeOverlayAlpha > 0.005f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1423,7 +1622,7 @@ private fun ImagePreviewOverlayContent(
                         alpha = resolveImagePreviewChromeAlpha(
                             visualProgress = currentTransitionProgress(),
                             isDismissing = isDismissing
-                        )
+                        ) * chromeOverlayAlpha
                     }
             ) {
                 val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
@@ -1433,6 +1632,36 @@ private fun ImagePreviewOverlayContent(
                     safeInsetEnd = safeDrawingPadding.calculateEndPadding(layoutDirection),
                     safeInsetBottom = safeDrawingPadding.calculateBottomPadding()
                 )
+                if (currentPageHasHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(
+                                start = overlayPadding.start + AppSpacingTokens.Medium,
+                                top = overlayPadding.top + AppSpacingTokens.Medium,
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                if (ultraHdrBoostEnabled) {
+                                    MediaContrastPalette.Scrim.copy(alpha = 0.72f)
+                                } else {
+                                    MediaContrastPalette.Scrim.copy(alpha = 0.42f)
+                                }
+                            )
+                            .appActionClickable {
+                                ultraHdrBoostEnabled = !ultraHdrBoostEnabled
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        AppText(
+                            text = if (ultraHdrBoostEnabled) "Ultra HDR" else "HDR 关",
+                            color = MediaContrastPalette.Foreground.copy(
+                                alpha = if (ultraHdrBoostEnabled) 0.96f else 0.7f
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
                 val resolvedText = resolveImagePreviewText(
                     textContent = textContent,
                     currentPage = pagerState.currentPage,
@@ -1493,12 +1722,16 @@ private fun ImagePreviewOverlayContent(
                             AnimatedContent(
                                 targetState = pagerState.currentPage,
                                 transitionSpec = {
-                                    (fadeIn(animationSpec = emphasizedEnterTween(250)) + slideInVertically(
-                                        animationSpec = emphasizedEnterTween(250)
-                                    ) { it / 3 }) togetherWith
-                                        (fadeOut(animationSpec = emphasizedExitTween(180)) + slideOutVertically(
-                                            animationSpec = emphasizedExitTween(180)
-                                        ) { -it / 4 })
+                                    if (reducePreviewMotion) {
+                                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                                    } else {
+                                        (fadeIn(animationSpec = emphasizedEnterTween(250)) + slideInVertically(
+                                            animationSpec = emphasizedEnterTween(250)
+                                        ) { it / 3 }) togetherWith
+                                            (fadeOut(animationSpec = emphasizedExitTween(180)) + slideOutVertically(
+                                                animationSpec = emphasizedExitTween(180)
+                                            ) { -it / 4 })
+                                    }
                                 },
                                 label = "imagePreviewTextSwitch"
                             ) { page ->
@@ -1552,9 +1785,31 @@ private fun ImagePreviewOverlayContent(
                     }
                 }
 
-                // PiliPlus 普通画廊：底部轻渐变 + 紧凑数字页码，单图也显示 1/1。
+                // 普通画廊底部：多图提供缩略图拖拽条（拖拽时上方浮现页码气泡，结束后底栏页码自动淡出），单图保留 1/1。
                 if (!useCommentPreviewChrome) {
-                    Box(
+                    var thumbnailScrubbing by remember(requestToken) { mutableStateOf(false) }
+                    var pageTextVisible by remember(requestToken) { mutableStateOf(true) }
+                    LaunchedEffect(pagerState.currentPage, thumbnailScrubbing, images.size) {
+                        if (images.size <= 1) {
+                            pageTextVisible = true
+                        } else if (thumbnailScrubbing) {
+                            pageTextVisible = false
+                        } else {
+                            pageTextVisible = true
+                            kotlinx.coroutines.delay(1_400L)
+                            pageTextVisible = false
+                        }
+                    }
+                    val pageTextAlpha by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (pageTextVisible) 1f else 0f,
+                        animationSpec = if (reducePreviewMotion) {
+                            androidx.compose.animation.core.snap()
+                        } else {
+                            androidx.compose.animation.core.tween(durationMillis = 220)
+                        },
+                        label = "imagePreviewPageTextAlpha",
+                    )
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -1563,22 +1818,38 @@ private fun ImagePreviewOverlayContent(
                                 androidx.compose.ui.graphics.Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        MediaContrastPalette.Scrim.copy(alpha = 0.3f)
+                                        MediaContrastPalette.Scrim.copy(alpha = 0.42f)
                                     )
                                 )
                             )
                             .padding(
-                                start = overlayPadding.start + AppSpacingTokens.Medium,
+                                start = overlayPadding.start + AppSpacingTokens.Small,
                                 top = AppSpacingTokens.Small,
-                                end = overlayPadding.end + AppSpacingTokens.Medium,
+                                end = overlayPadding.end + AppSpacingTokens.Small,
                                 bottom = overlayPadding.bottom + AppSpacingTokens.Small
                             ),
-                        contentAlignment = Alignment.Center
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
                     ) {
+                        if (images.size > 1) {
+                            ImagePreviewThumbnailScrubber(
+                                images = images,
+                                currentIndex = pagerState.currentPage,
+                                imageLoader = gifImageLoader,
+                                onSelectIndex = { targetIndex ->
+                                    if (targetIndex != pagerState.currentPage) {
+                                        scope.launch { pagerState.scrollToPage(targetIndex) }
+                                    }
+                                },
+                                onScrubbingChange = { thumbnailScrubbing = it },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         AppText(
                             text = "${pagerState.currentPage + 1}/${images.size}",
                             color = Color.White,
-                            fontSize = MaterialTheme.typography.bodyMedium.fontSize
+                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                            modifier = Modifier.graphicsLayer { alpha = pageTextAlpha },
                         )
                     }
                 }
@@ -1669,15 +1940,19 @@ private fun ImagePreviewOverlayContent(
                                     AnimatedContent(
                                         targetState = pagerState.currentPage,
                                         transitionSpec = {
-                                            val isForward = targetState > initialState
-                                            (fadeIn(animationSpec = emphasizedEnterTween(220)) +
-                                                slideInHorizontally { fullWidth ->
-                                                    if (isForward) fullWidth / 3 else -fullWidth / 3
-                                                }) togetherWith
-                                                (fadeOut(animationSpec = emphasizedExitTween(160)) +
-                                                    slideOutHorizontally { fullWidth ->
-                                                        if (isForward) -fullWidth / 4 else fullWidth / 4
-                                                    })
+                                            if (reducePreviewMotion) {
+                                                (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                                            } else {
+                                                val isForward = targetState > initialState
+                                                (fadeIn(animationSpec = emphasizedEnterTween(220)) +
+                                                    slideInHorizontally { fullWidth ->
+                                                        if (isForward) fullWidth / 3 else -fullWidth / 3
+                                                    }) togetherWith
+                                                    (fadeOut(animationSpec = emphasizedExitTween(160)) +
+                                                        slideOutHorizontally { fullWidth ->
+                                                            if (isForward) -fullWidth / 4 else fullWidth / 4
+                                                        })
+                                            }
                                         },
                                         label = "imagePreviewTopBarTextSwitch"
                                     ) { page ->
@@ -1822,18 +2097,38 @@ private fun ImagePreviewOverlayContent(
                 }
 
                 if (useCommentPreviewChrome && commentContext != null) {
-                    ImagePreviewCommentPanel(
-                        context = commentContext,
-                        likeIcon = likeIcon,
-                        likeFilledIcon = likeFilledIcon,
-                        shareIcon = shareIcon,
-                        isSharing = isSharing,
-                        enabled = !isSharing && !isSaving,
-                        onShare = { requestShareCurrentImage(currentImageUrl) },
-                        onReply = {
-                            commentContext.onReplyClick?.invoke()
-                            triggerDismiss()
+                    var commentThumbnailScrubbing by remember(requestToken) { mutableStateOf(false) }
+                    var commentPageTextVisible by remember(requestToken) { mutableStateOf(true) }
+                    LaunchedEffect(pagerState.currentPage, commentThumbnailScrubbing, images.size) {
+                        if (images.size <= 1) {
+                            commentPageTextVisible = false
+                        } else if (commentThumbnailScrubbing) {
+                            commentPageTextVisible = false
+                        } else {
+                            commentPageTextVisible = true
+                            kotlinx.coroutines.delay(1_400L)
+                            commentPageTextVisible = false
+                        }
+                    }
+                    val commentPageTextAlpha by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (commentPageTextVisible) 1f else 0f,
+                        animationSpec = if (reducePreviewMotion) {
+                            androidx.compose.animation.core.snap()
+                        } else {
+                            androidx.compose.animation.core.tween(durationMillis = 220)
                         },
+                        label = "commentPreviewPageTextAlpha",
+                    )
+                    val commentPanelAlpha by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (commentThumbnailScrubbing) 0.45f else 1f,
+                        animationSpec = if (reducePreviewMotion) {
+                            androidx.compose.animation.core.snap()
+                        } else {
+                            androidx.compose.animation.core.tween(durationMillis = 160)
+                        },
+                        label = "commentPreviewPanelScrubAlpha",
+                    )
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -1841,9 +2136,48 @@ private fun ImagePreviewOverlayContent(
                                 start = overlayPadding.start,
                                 end = overlayPadding.end,
                                 bottom = overlayPadding.bottom + AppSpacingTokens.Medium
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
+                    ) {
+                        if (images.size > 1) {
+                            ImagePreviewThumbnailScrubber(
+                                images = images,
+                                currentIndex = pagerState.currentPage,
+                                imageLoader = gifImageLoader,
+                                onSelectIndex = { targetIndex ->
+                                    if (targetIndex != pagerState.currentPage) {
+                                        scope.launch { pagerState.scrollToPage(targetIndex) }
+                                    }
+                                },
+                                onScrubbingChange = { commentThumbnailScrubbing = it },
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            .then(chromeModifier)
-                    )
+                            AppText(
+                                text = "${pagerState.currentPage + 1}/${images.size}",
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                modifier = Modifier.graphicsLayer { alpha = commentPageTextAlpha },
+                            )
+                        }
+                        ImagePreviewCommentPanel(
+                            context = commentContext,
+                            likeIcon = likeIcon,
+                            likeFilledIcon = likeFilledIcon,
+                            shareIcon = shareIcon,
+                            isSharing = isSharing,
+                            enabled = !isSharing && !isSaving,
+                            onShare = { requestShareCurrentImage(currentImageUrl) },
+                            onReply = {
+                                commentContext.onReplyClick?.invoke()
+                                triggerDismiss()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { alpha = commentPanelAlpha }
+                                .then(chromeModifier)
+                        )
+                    }
                 }
 
                 // 若展开了实况菜单，点击背景空白区域收起菜单
@@ -1876,11 +2210,10 @@ private fun ImagePreviewOverlayContent(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (isLivePhotoEnabled) {
-                                    LivePhotoIcon(tint = Color.White)
-                                } else {
-                                    LivePhotoOffIcon(tint = Color.White.copy(alpha = 0.8f))
-                                }
+                                LivePhotoIcon(
+                                    enabled = isLivePhotoEnabled,
+                                    tint = Color.White.copy(alpha = if (isLivePhotoEnabled) 1f else 0.8f),
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 AppText(
                                     text = if (isLivePhotoEnabled) "实况" else "实况已关",
@@ -1920,11 +2253,7 @@ private fun ImagePreviewOverlayContent(
                                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            if (isLivePhotoEnabled) {
-                                                LivePhotoOffIcon(tint = Color.White)
-                                            } else {
-                                                LivePhotoIcon(tint = Color.White)
-                                            }
+                                            LivePhotoIcon(enabled = !isLivePhotoEnabled)
                                             Spacer(modifier = Modifier.width(10.dp))
                                             AppText(
                                                 text = if (isLivePhotoEnabled) "关闭实况" else "开启实况",
@@ -1973,14 +2302,14 @@ private fun ImagePreviewOverlayContent(
                     }
                 }
 
-                // 右下角声音切换按钮（支持有声实况播放与静音切换）
+                // 声音开关和实况菜单共用顶部安全区。
                 if (!currentLiveVideoUrl.isNullOrBlank() && isLivePhotoEnabled) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
+                            .align(Alignment.TopEnd)
                             .padding(
                                 end = maxOf(12.dp, safeDrawingPadding.calculateEndPadding(layoutDirection) + 4.dp),
-                                bottom = overlayPadding.bottom
+                                top = overlayPadding.top,
                             )
                             .clip(CircleShape)
                             .background(MediaContrastPalette.Scrim.copy(alpha = 0.65f))
@@ -1999,6 +2328,7 @@ private fun ImagePreviewOverlayContent(
                         )
                     }
                 }
+            }
             }
     }
 
@@ -2331,7 +2661,7 @@ private fun ImagePreviewCommentActionButton(
 internal fun normalizeImageUrl(rawSrc: String): String {
     val trimmed = rawSrc.trim()
     if (trimmed.startsWith("file://") || trimmed.startsWith("content://")) return trimmed
-    var result = when {
+    val result = when {
         trimmed.startsWith("https://") -> trimmed
         trimmed.startsWith("http://") -> trimmed.replace("http://", "https://")
         trimmed.startsWith("//") -> "https:$trimmed"
@@ -2339,12 +2669,7 @@ internal fun normalizeImageUrl(rawSrc: String): String {
         else -> ""
     }
 
-    //  移除 Bilibili 图片尺寸参数（例如 @640w_400h.webp）以获取最高质量
-    if (result.contains("@")) {
-        result = result.substringBefore("@")
-    }
-
-    return result
+    return com.android.purebilibili.core.util.BiliImageQualityPolicy.resolveOriginalUrl(result)
 }
 
 /** Stable cache identity shared by a source thumbnail and its preview placeholder. */
@@ -2362,7 +2687,7 @@ internal fun resolveImagePreviewPlaceholderCacheKey(rawSrc: String): String? {
 }
 
 internal fun resolveImageShareMimeType(imageUrl: String): String {
-    val normalizedUrl = imageUrl.substringBefore('?').substringBefore('@').lowercase()
+    val normalizedUrl = normalizeImageUrl(imageUrl).substringBefore('?').substringBefore('#').lowercase()
     return when {
         normalizedUrl.endsWith(".gif") -> "image/gif"
         normalizedUrl.endsWith(".webp") -> "image/webp"
@@ -2924,53 +3249,45 @@ suspend fun saveLivePhotoVideoToGallery(context: android.content.Context, videoU
 }
 
 @Composable
-private fun LivePhotoIcon(
+internal fun LivePhotoIcon(
+    enabled: Boolean,
     modifier: Modifier = Modifier,
-    tint: Color = Color.White
+    tint: Color = Color.White,
 ) {
     androidx.compose.foundation.Canvas(modifier = modifier.size(16.dp)) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val outerRadius = size.minDimension / 2f - 1.5f
-        val innerRadius = outerRadius * 0.46f
+        val unit = size.minDimension / 16f
+        val ringStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.1f * unit)
         drawCircle(
             color = tint,
-            radius = outerRadius,
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
+            radius = 4.8f * unit,
+            style = ringStroke,
         )
         drawCircle(
             color = tint,
-            radius = innerRadius,
-            center = center
+            radius = 2.15f * unit,
+            style = ringStroke,
         )
-    }
-}
 
-@Composable
-private fun LivePhotoOffIcon(
-    modifier: Modifier = Modifier,
-    tint: Color = Color.White
-) {
-    androidx.compose.foundation.Canvas(modifier = modifier.size(16.dp)) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val outerRadius = size.minDimension / 2f - 1.5f
-        val innerRadius = outerRadius * 0.46f
-        drawCircle(
-            color = tint,
-            radius = outerRadius,
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
-        )
-        drawCircle(
-            color = tint,
-            radius = innerRadius,
-            center = center
-        )
-        drawLine(
-            color = tint,
-            start = Offset(2f, size.height - 2f),
-            end = Offset(size.width - 2f, 2f),
-            strokeWidth = 1.8f
-        )
+        val dotCount = 16
+        val dotOrbit = 7f * unit
+        repeat(dotCount) { index ->
+            val angle = index * (2 * PI / dotCount)
+            drawCircle(
+                color = tint,
+                radius = 0.55f * unit,
+                center = center + Offset(cos(angle).toFloat() * dotOrbit, sin(angle).toFloat() * dotOrbit),
+            )
+        }
+
+        if (!enabled) {
+            val slashOffset = Offset(5.6f * unit, -5.6f * unit)
+            drawLine(
+                color = tint,
+                start = center - slashOffset,
+                end = center + slashOffset,
+                strokeWidth = 1.25f * unit,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
     }
 }

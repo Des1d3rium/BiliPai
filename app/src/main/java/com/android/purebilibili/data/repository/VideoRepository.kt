@@ -1,10 +1,13 @@
 // 文件路径: data/repository/VideoRepository.kt
 package com.android.purebilibili.data.repository
 
+import androidx.collection.LruCache
 import com.android.purebilibili.core.cache.PlayUrlCache
 import com.android.purebilibili.core.coroutines.AppScope
+import com.android.purebilibili.core.network.AccountCookieSession
 import com.android.purebilibili.core.network.AppSignUtils
 import com.android.purebilibili.core.network.NetworkModule
+import com.android.purebilibili.core.network.TokenRefreshHelper
 import com.android.purebilibili.core.network.WbiKeyManager
 import com.android.purebilibili.core.network.WbiUtils
 import com.android.purebilibili.core.store.AccountSessionIdentity
@@ -38,13 +41,7 @@ import kotlinx.coroutines.flow.first
 import okhttp3.CacheControl
 import okhttp3.Request
 import java.io.InputStream
-import java.security.MessageDigest
 import java.util.TreeMap
-import java.util.concurrent.ConcurrentHashMap
-
-private const val SUBTITLE_CUE_CACHE_MAX_ENTRIES = 512
-private const val SUBTITLE_CUE_CACHE_ENTRY_OVERHEAD_BYTES = 512L
-private const val SUBTITLE_CUE_ESTIMATED_BYTES_PER_CUE = 160L
 
 internal fun shouldStartHomePreload(
     hasPreloadedData: Boolean,
@@ -65,13 +62,6 @@ internal fun shouldReuseInFlightPreloadForHomeRequest(
     return idx == 0 && isPreloading && !hasPreloadedData
 }
 
-internal fun shouldReportHomeDataReadyForSplash(
-    hasCompletedPreload: Boolean,
-    hasPreloadedData: Boolean
-): Boolean {
-    return hasCompletedPreload || hasPreloadedData
-}
-
 internal data class HomePreloadSession(
     val identity: AccountSessionIdentity,
     val cachedMid: Long? = identity.mid,
@@ -81,6 +71,7 @@ internal data class HomePreloadSession(
     val feedApiType: SettingsManager.FeedApiType = SettingsManager.FeedApiType.WEB,
     val refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
     val anonymousWeb: Boolean = false,
+    val recommendationScope: String = "",
 ) {
     val isConsistent: Boolean
         get() = identity.mid == cachedMid?.takeIf { it > 0L }
@@ -127,14 +118,6 @@ internal class HomePreloadState<T>(
 
     fun ensureCurrent(session: HomePreloadSession) {
         synchronized(lock) { requestedEntryLocked(session) }
-    }
-
-    fun isReady(): Boolean = synchronized(lock) {
-        val current = currentEntryLocked(currentSession())
-        shouldReportHomeDataReadyForSplash(
-            hasCompletedPreload = current?.completed == true,
-            hasPreloadedData = current?.cached != null,
-        )
     }
 
     fun start(
@@ -229,33 +212,6 @@ internal fun resolveHomeFeedWbiKeys(
     return if (imgKey.isNotEmpty() && subKey.isNotEmpty()) imgKey to subKey else null
 }
 
-internal fun buildSubtitleCueCacheKey(
-    bvid: String,
-    cid: Long,
-    subtitleId: Long,
-    subtitleIdStr: String,
-    subtitleLan: String,
-    normalizedSubtitleUrl: String
-): String {
-    val urlHash = MessageDigest.getInstance("SHA-1")
-        .digest(normalizedSubtitleUrl.toByteArray(Charsets.UTF_8))
-        .joinToString(separator = "") { "%02x".format(it) }
-    val idPart = subtitleIdStr.takeIf { it.isNotBlank() }
-        ?: subtitleId.takeIf { it > 0L }?.toString()
-        ?: "no-id"
-    return "${bvid.ifBlank { "unknown" }}:${cid.coerceAtLeast(0L)}:${idPart}:${subtitleLan.ifBlank { "unknown" }}:$urlHash"
-}
-
-internal fun estimateSubtitleCueCacheBytes(
-    entryCount: Int,
-    totalCueCount: Int
-): Long {
-    val normalizedEntryCount = entryCount.coerceAtLeast(0)
-    val normalizedCueCount = totalCueCount.coerceAtLeast(0)
-    return normalizedEntryCount * SUBTITLE_CUE_CACHE_ENTRY_OVERHEAD_BYTES +
-        normalizedCueCount * SUBTITLE_CUE_ESTIMATED_BYTES_PER_CUE
-}
-
 data class SubtitleCueCacheStats(
     val entryCount: Int,
     val totalCueCount: Int,
@@ -273,9 +229,31 @@ object VideoRepository {
         val quality: Int,
         val audioLang: String?
     )
+    private data class PlayUrlRequestKey(
+        val accountScope: String,
+        val bvid: String,
+        val cid: Long,
+        val qn: Int,
+        val audioLang: String?,
+        val retainOriginalUrls: Boolean,
+        val requestKind: PlayUrlRequestKind,
+    )
     private val initialPlayUrlRequests = OnDemandRequestCache<InitialPlayUrlKey, PlayUrlData?>(
         maxEntries = 1,
         maxAgeMs = 0L
+    )
+    private val playUrlRequests = OnDemandRequestCache<PlayUrlRequestKey, PlayUrlData?>(
+        maxEntries = 4,
+        maxAgeMs = 0L,
+    )
+    private val playbackNavInfoCache = OnDemandRequestCache<String, Result<NavData>>(
+        maxEntries = 4,
+        maxAgeMs = 5_000L,
+        canCache = { it.isSuccess },
+    )
+    private val pageDimensionRequests = OnDemandRequestCache<String, Dimension?>(
+        maxEntries = 16,
+        maxAgeMs = 0L,
     )
 
     fun cachedVideoCid(bvid: String, aid: Long = 0L): Long =
@@ -283,7 +261,10 @@ object VideoRepository {
 
     fun clearVideoDetailCaches() {
         SharedContentRepository.clearDetailCache()
+        SubtitleContentRepository.clearPlayerInfoCache()
+        ActionRepository.clearVideoRelationCache()
         VideoCatalogRepository.clearRelatedVideosCache()
+        verticalVideoCache.evictAll()
     }
 
     fun invalidateVideoLoadCaches(bvid: String, aid: Long, cid: Long) {
@@ -292,15 +273,20 @@ object VideoRepository {
         val resolvedCid = cid.takeIf { it > 0L } ?: cachedInfo?.cid ?: 0L
         SharedContentRepository.invalidateDetail(bvid, aid)
         if (canonicalBvid != bvid) SharedContentRepository.invalidateDetail(canonicalBvid)
+        ActionRepository.invalidateVideoRelation(aid = aid, bvid = canonicalBvid)
         VideoCatalogRepository.invalidateRelatedVideos(canonicalBvid)
         if (resolvedCid > 0L) PlayUrlCache.invalidate(canonicalBvid, resolvedCid)
         initialPlayUrlRequests.invalidateWhere {
             (it.bvid == bvid || it.bvid == canonicalBvid) && (cid <= 0L || it.cid == cid)
         }
+        playUrlRequests.invalidateWhere {
+            (it.bvid == bvid || it.bvid == canonicalBvid) && (cid <= 0L || it.cid == cid)
+        }
     }
-    private val api = NetworkModule.api
-    // Subtitle cache is shared with TV by SubtitleContentRepository.
-    private val verticalVideoCache = ConcurrentHashMap<String, Boolean>()
+    private val api by lazy { NetworkModule.api }
+
+    private const val VERTICAL_VIDEO_CACHE_MAX_ENTRIES = 1_024
+    private val verticalVideoCache = LruCache<String, Boolean>(VERTICAL_VIDEO_CACHE_MAX_ENTRIES)
 
     // 横竖屏判定的预取调度：列表加载后后台并发预热，让详情页在转场开始前就能拿到结论。
     private val verticalPrefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -311,8 +297,9 @@ object VideoRepository {
     private const val VERTICAL_PREFETCH_CONCURRENCY = 5
     private val QUALITY_CHAIN = listOf(120, 116, 112, 80, 74, 64, 32, 16)
     private const val PLAY_URL_RISK_COOLDOWN_MS = 120_000L
-    @Volatile
+    private val playUrlCooldownLock = Any()
     private var playUrlCooldownUntilMs = 0L
+    private var playUrlCooldownScope: String? = null
     
     internal fun playbackAccount() = NetworkModule.playbackAccount()
 
@@ -342,16 +329,11 @@ object VideoRepository {
         )
 
     fun getSubtitleCueCacheStats(): SubtitleCueCacheStats {
-        val snapshot = SubtitleContentRepository.cachedCues()
-        val entryCount = snapshot.size
-        val totalCueCount = snapshot.sumOf { it.size }
+        val stats = SubtitleContentRepository.cacheStats()
         return SubtitleCueCacheStats(
-            entryCount = entryCount,
-            totalCueCount = totalCueCount,
-            estimatedBytes = estimateSubtitleCueCacheBytes(
-                entryCount = entryCount,
-                totalCueCount = totalCueCount
-            )
+            entryCount = stats.entryCount,
+            totalCueCount = stats.totalCueCount,
+            estimatedBytes = stats.estimatedBytes,
         )
     }
 
@@ -360,34 +342,55 @@ object VideoRepository {
     }
 
     // 播放器沿用此查询入口读取 Web 播放校验冷却。
-    internal fun getAppApiCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
-        return (playUrlCooldownUntilMs - nowMs).coerceAtLeast(0L)
+    internal fun getAppApiCooldownRemainingMs(
+        nowMs: Long = System.currentTimeMillis(),
+        currentScope: String = videoPlaybackAccountScope(),
+    ): Long = synchronized(playUrlCooldownLock) {
+        if (playUrlCooldownScope != null && playUrlCooldownScope != currentScope) {
+            playUrlCooldownUntilMs = 0L
+            playUrlCooldownScope = null
+            return@synchronized 0L
+        }
+        val remaining = (playUrlCooldownUntilMs - nowMs).coerceAtLeast(0L)
+        if (remaining == 0L) {
+            playUrlCooldownUntilMs = 0L
+            playUrlCooldownScope = null
+        }
+        remaining
     }
 
-    internal fun isAppApiCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean {
-        return getAppApiCooldownRemainingMs(nowMs) > 0L
+    internal fun isAppApiCoolingDown(
+        nowMs: Long = System.currentTimeMillis(),
+        currentScope: String = videoPlaybackAccountScope(),
+    ): Boolean {
+        return getAppApiCooldownRemainingMs(nowMs, currentScope) > 0L
+    }
+
+    internal fun recordPlayUrlRiskCooldown(
+        nowMs: Long = System.currentTimeMillis(),
+        currentScope: String = videoPlaybackAccountScope(),
+    ) {
+        synchronized(playUrlCooldownLock) {
+            playUrlCooldownScope = currentScope
+            playUrlCooldownUntilMs = nowMs + PLAY_URL_RISK_COOLDOWN_MS
+        }
+    }
+
+    internal fun clearPlayUrlRiskCooldown() {
+        synchronized(playUrlCooldownLock) {
+            playUrlCooldownUntilMs = 0L
+            playUrlCooldownScope = null
+        }
     }
 
     suspend fun getVideoTitle(
         bvid: String,
         aid: Long = 0L
     ): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val lookup = resolveVideoInfoLookupInput(rawBvid = bvid, aid = aid)
-                ?: throw Exception("无效的视频标识: bvid=$bvid, aid=$aid")
-            val response = if (lookup.bvid.isNotEmpty()) {
-                api.getVideoInfo(lookup.bvid)
-            } else {
-                api.getVideoInfoByAid(lookup.aid)
-            }
-            val info = response.data ?: throw Exception("视频详情为空: ${response.code}")
+        getVideoInfoOnly(bvid = bvid, aid = aid).mapCatching { info ->
             val title = info.title.trim()
             if (title.isEmpty()) throw Exception("视频标题为空")
-            Result.success(title)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+            title
         }
     }
     
@@ -413,14 +416,25 @@ object VideoRepository {
             ?: SettingsManager.FeedApiType.WEB,
         refreshCount = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
         anonymousWeb = com.android.purebilibili.core.network.policy.HomeFeedAnonymizerRuntime.enabled,
+        recommendationScope = recommendationAccountScope(),
     )
+
+    private fun HomePreloadSession.startupFeedKey() =
+        HomeStartupFeedKey(
+            mainAccountMid = identity.mid,
+            recommendationScope = recommendationScope,
+            source = feedApiType.name,
+            anonymousWeb = anonymousWeb,
+            wideMobileCovers = feedApiType != SettingsManager.FeedApiType.WEB,
+        )
+
+    internal fun currentHomeStartupFeedKey() = currentHomePreloadSession().startupFeedKey()
 
     private val homePreloadState = HomePreloadState<HomeFeedPage>(::currentHomePreloadSession)
 
-    fun isHomeDataReady(): Boolean = homePreloadState.isReady()
-
     // 等待冷启动凭据恢复后再绑定身份，不将已登录账号的预加载误绑定为匿名会话。
     fun preloadHomeData(scope: CoroutineScope = AppScope.ioScope) {
+        scope.launch(Dispatchers.IO) { NetworkModule.prewarmHomeHosts() }
         scope.launch(Dispatchers.IO) {
             TokenManager.awaitRestore()
             homePreloadState.start(this) {
@@ -441,7 +455,6 @@ object VideoRepository {
                     getHomeVideosInternal(
                         idx = 0,
                         refreshCount = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
-                        columns = 4,
                         flush = HOME_FEED_FLUSH_DEFAULT,
                     ).also { result ->
                         com.android.purebilibili.core.util.Logger.d(
@@ -608,10 +621,11 @@ object VideoRepository {
                 }
                 return@withContext resolved
             }
+            TokenManager.awaitRestore()
             val cachedPlayData = PlayUrlCache.get(
                 bvid = bvid,
                 cid = cid,
-                requestedQuality = targetQuality
+                requestedQuality = resolveInitialStartQuality(targetQuality)
             )
             if (cachedPlayData != null) {
                 com.android.purebilibili.core.util.Logger.d(
@@ -646,8 +660,8 @@ object VideoRepository {
     internal suspend fun getHomeFeed(
         idx: Int = 0,
         refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
-        columns: Int = 4,
         flush: Int = HOME_FEED_FLUSH_DEFAULT,
+        hdFeedIndex: Int = idx,
     ): Result<HomeFeedPage> = withContext(Dispatchers.IO) {
         TokenManager.awaitRestore()
         val session = homePreloadState.captureSession()
@@ -656,21 +670,21 @@ object VideoRepository {
             if (preloaded != null) {
                 homePreloadState.ensureCurrent(session)
                 com.android.purebilibili.core.util.Logger.d("VideoRepo", "✅ Using preloaded home data!")
-                return@withContext preloaded
+                return@withContext preloaded.map { it.copy(startupFeedKey = session.startupFeedKey()) }
             }
         }
-        getHomeVideosInternal(idx, refreshCount, columns, flush).also {
+        getHomeVideosInternal(idx, refreshCount, flush, hdFeedIndex).also {
             currentCoroutineContext().ensureActive()
             homePreloadState.ensureCurrent(session)
-        }
+        }.map { it.copy(startupFeedKey = session.startupFeedKey()) }
     }
 
     // [重构] 内部加载逻辑
     private suspend fun getHomeVideosInternal(
         idx: Int,
         refreshCount: Int,
-        columns: Int,
         flush: Int,
+        hdFeedIndex: Int = idx,
     ): Result<HomeFeedPage> {
         try {
             //  读取推荐流类型设置
@@ -680,19 +694,17 @@ object VideoRepository {
             } else {
                 com.android.purebilibili.core.store.SettingsManager.FeedApiType.WEB
             }
-            // 条数由调用方按网格列数决定（见 HomeViewModel.resolveHomeFeedPageSize）。
             
             com.android.purebilibili.core.util.Logger.d(
                 "VideoRepo",
                 " getHomeVideos: feedApiType=$feedApiType, idx=$idx, refreshCount=$refreshCount"
             )
             
-            val mobileSource = homeMobileFeedSource(TokenManager.accessTokenPlatformCache)
             return when (feedApiType) {
                 SettingsManager.FeedApiType.MOBILE -> {
-                    val mobileResult = fetchMobileFeed(idx, columns, flush)
+                    val mobileResult = fetchMobileFeed(idx, flush, hdFeedIndex, allowAnonymous = true)
                     if (mobileResult.getOrNull()?.isNotEmpty() == true) {
-                        Result.success(HomeFeedPage(mobileResult.getOrThrow(), setOf(mobileSource)))
+                        Result.success(HomeFeedPage(mobileResult.getOrThrow(), setOf(HomeFeedSource.MOBILE)))
                     } else {
                         fetchWebFeed(idx, refreshCount).map {
                             HomeFeedPage(it, setOf(HomeFeedSource.WEB), "手机端推荐不可用，已使用网页端推荐")
@@ -701,9 +713,9 @@ object VideoRepository {
                 }
                 SettingsManager.FeedApiType.MERGED -> coroutineScope {
                     val web = async { fetchMergedWebFeed(idx, refreshCount) }
-                    // 与独立移动端使用相同的凭证检查，禁止无 access_key 的内容混入。
-                    val mobile = async { fetchMobileFeed(idx, columns, flush) }
-                    mergeHomeFeedResults(web.await(), mobile.await(), mobileSource)
+                    // 合并推荐只混入已登录的移动端结果。
+                    val mobile = async { fetchMobileFeed(idx, flush, hdFeedIndex, allowAnonymous = false) }
+                    mergeHomeFeedResults(web.await(), mobile.await())
                 }
                 else -> fetchWebFeed(idx, refreshCount).map {
                     HomeFeedPage(it, setOf(HomeFeedSource.WEB))
@@ -713,7 +725,10 @@ object VideoRepository {
             throw e
         } catch (e: Exception) {
             e.printStackTrace()
-            return Result.failure(e)
+            // 底层瞬时失败（超时等）给可读文案；有业务语义的 message 原样保留。
+            return Result.failure(
+                Exception(resolveBiliApiFriendlyErrorMessage(-1, e.message.orEmpty()), e)
+            )
         }
     }
     
@@ -732,7 +747,7 @@ object VideoRepository {
             val signedParams = WbiUtils.sign(params, imgKey, subKey)
             val feedResp = SharedContentRepository.recommendationResponse(signedParams)
             if (feedResp.code != 0) {
-                throw ContentRequestException(feedResp.code, feedResp.message)
+                throw ContentRequestException(feedResp.code, resolveBiliApiFriendlyErrorMessage(feedResp.code, feedResp.message))
             }
             
             //  [调试] 检查 API 是否返回 dimension 字段
@@ -774,34 +789,72 @@ object VideoRepository {
         }
     }
     
-    // 推荐凭证在签名前固定；HD 授权走兼容通道，其他授权使用手机端请求。
+    // 推荐凭证在签名前固定；查询参数与账号身份使用同一会话。
     private suspend fun fetchMobileFeed(
         idx: Int,
-        columns: Int = 4,
-        flush: Int = HOME_FEED_FLUSH_DEFAULT,
+        flush: Int,
+        hdFeedIndex: Int,
+        allowAnonymous: Boolean,
     ): Result<List<VideoItem>> {
         TokenManager.awaitRestore()
         val account = try {
             com.android.purebilibili.core.network.purposeAccount(com.android.purebilibili.core.store.AccountPurpose.RECOMMENDATION)
         } catch (e: java.io.IOException) { return Result.failure(e) }
-        val token = (if (account != null) account.accessToken else TokenManager.accessTokenCache)?.takeIf { it.isNotBlank() }
-            ?: return Result.failure(IllegalStateException("推荐账号需要移动端登录凭证，可重新登录或使用网页推荐"))
-        val platform = account?.accessTokenPlatform ?: TokenManager.accessTokenPlatformCache
-        val session = account?.let { com.android.purebilibili.core.network.AccountCookieSession.from(it) }
-            ?: com.android.purebilibili.core.network.AccountCookieSession.main()
+        val (token, platform, session) = if (account != null) {
+            Triple(
+                account.accessToken.takeIf { it.isNotBlank() },
+                account.accessTokenPlatform,
+                AccountCookieSession.from(account),
+            )
+        } else synchronized(TokenManager) {
+            Triple(
+                TokenManager.accessTokenCache?.takeIf { it.isNotBlank() },
+                TokenManager.accessTokenPlatformCache,
+                AccountCookieSession.main(),
+            )
+        }
+        if (token == null) {
+            return if (allowAnonymous) {
+                fetchHdMobileFeed(hdFeedIndex, null, session)
+            } else {
+                Result.failure(IllegalStateException("推荐账号需要移动端登录凭证，可重新登录或使用网页推荐"))
+            }
+        }
         if (platform == TokenManager.ACCESS_TOKEN_PLATFORM_ANDROID_HD) {
-            return fetchHdMobileFeed(idx, token, session, columns, flush)
+            return fetchHdMobileFeed(hdFeedIndex, token, session)
         }
         return try {
-            val params = buildSignedHomePhoneFeedParams(
-                idx = idx,
-                accessToken = token,
-                platform = platform,
-                columns = columns,
-                flush = flush,
+            var response = api.getMobileFeed(
+                buildSignedHomePhoneFeedParams(
+                    idx = idx,
+                    accessToken = token,
+                    platform = platform,
+                    flush = flush,
+                ),
+                session,
             )
-            val response = api.getMobileFeed(params, session)
-            if (response.code != 0) throw ContentRequestException(response.code, response.message)
+            // -101：TV token 过期时用 refresh_token 续期一次并重试，与播放链路同策略；
+            // 仅主会话（无用途绑定账号）且 TV 平台 token 支持，HD/Web token 无法续期。
+            if (response.code == -101 && account == null &&
+                platform == TokenManager.ACCESS_TOKEN_PLATFORM_TV
+            ) {
+                val context = NetworkModule.appContext
+                if (context != null && TokenRefreshHelper.refresh(context)) {
+                    val refreshedToken = TokenManager.accessTokenCache.orEmpty()
+                    if (refreshedToken.isNotBlank() && refreshedToken != token) {
+                        response = api.getMobileFeed(
+                            buildSignedHomePhoneFeedParams(
+                                idx = idx,
+                                accessToken = refreshedToken,
+                                platform = platform,
+                                flush = flush,
+                            ),
+                            session,
+                        )
+                    }
+                }
+            }
+            if (response.code != 0) throw ContentRequestException(response.code, resolveBiliApiFriendlyErrorMessage(response.code, response.message))
             Result.success(response.data?.items.orEmpty()
                 .filter { it.isSupportedRecommendation }
                 .map { it.toVideoItem() }
@@ -828,7 +881,7 @@ object VideoRepository {
             val signedParams = WbiUtils.sign(params, imgKey, subKey)
             val feedResp = SharedContentRepository.recommendationResponse(signedParams)
             if (feedResp.code != 0) {
-                throw ContentRequestException(feedResp.code, feedResp.message)
+                throw ContentRequestException(feedResp.code, resolveBiliApiFriendlyErrorMessage(feedResp.code, feedResp.message))
             }
 
             val rawItems = feedResp.data?.item.orEmpty()
@@ -862,67 +915,17 @@ object VideoRepository {
         }
     }
 
-    // HD 授权使用匹配的请求身份及签名，禁止匿名调用。
     private suspend fun fetchHdMobileFeed(
-        idx: Int,
-        accessToken: String,
-        session: com.android.purebilibili.core.network.AccountCookieSession,
-        columns: Int = 4,
-        flush: Int = HOME_FEED_FLUSH_DEFAULT,
+        pageIndex: Int,
+        accessToken: String?,
+        session: AccountCookieSession,
     ): Result<List<VideoItem>> {
         try {
-            // app 取流依赖 buvid 会话, 缺失时先通过 SPI 获取
-            // 先等会话备份异步恢复完成，避免启动窗口内误判 buvid 缺失而多打一次 SPI。
-            TokenManager.awaitRestore()
-            if (TokenManager.buvid3Cache.isNullOrEmpty()) {
-                ensurePlaybackBuvid()
-            }
-            val params = mutableMapOf(
-                "build" to "2001100",
-                "c_locale" to "zh_CN",
-                "channel" to "master",
-                // 官方 App 接口没有 ps，条数由 column 决定，固定按 7 列要。
-                // 给 4 时实测只返回 8~10 条，填不满一屏之外还要等下一页。
-                "column" to HOME_FEED_REQUEST_COLUMN.toString(),
-                "device" to "pad",
-                "device_name" to "android",
-                "device_type" to "0",
-                "disable_rcmd" to "0",
-                // 5=首次进入，6=下拉刷新，8=上滑加载更多。
-                // 原先写死 5，连续翻页时也一直告诉服务端「首次进入」。
-                "flush" to flush.toString(),
-                "fnval" to "976",
-                "fnver" to "0",
-                "force_host" to "2",
-                "fourk" to "1",
-                "guidance" to "0",
-                "https_url_req" to "0",
-                "idx" to idx.toString(),
-                "mobi_app" to "android_hd",
-                "network" to "wifi",
-                "platform" to "android",
-                "player_net" to "1",
-                "pull" to if (idx == 0) "true" else "false",  // 首页 true=刷新, 往后 false=加载更多
-                "qn" to "32",
-                "recsys_mode" to "0",
-                "s_locale" to "zh_CN",
-                "splash_id" to "",
-                "statistics" to "{\"appId\":5,\"platform\":3,\"version\":\"2.0.1\",\"abtest\":\"\"}",
-                "ts" to AppSignUtils.getTimestamp().toString(),
-                "voice_balance" to "0"
-            )
-            params["access_key"] = accessToken
-
-            // key/value percent-encode 后拼接签名,
-            // 再用 encoded=true 端点原样发送, 保证签名与线上 query 完全一致
-            val signedParams = AppSignUtils.signForAndroidHdLogin(params)
-            val encodedParams = signedParams.mapValues { (_, value) -> AppSignUtils.percentEncode(value) }
-
-            com.android.purebilibili.core.util.Logger.d("VideoRepo", " Merged Mobile feed request: idx=$idx")
-            val feedResp = api.getMobileFeedEncoded(encodedParams, session)
+            val params = buildSignedHomeHdCredentialFeedParams(pageIndex, accessToken)
+            val feedResp = api.getMobileFeedEncoded(params, session)
 
             if (feedResp.code != 0) {
-                com.android.purebilibili.core.util.Logger.d("VideoRepo", " Merged Mobile feed error: code=${feedResp.code}, msg=${feedResp.message}")
+                com.android.purebilibili.core.util.Logger.d("VideoRepo", " App feed error: code=${feedResp.code}, msg=${feedResp.message}")
                 return Result.failure(Exception(feedResp.message))
             }
 
@@ -932,13 +935,13 @@ object VideoRepository {
                 ?.filter { it.bvid.isNotEmpty() }
                 ?: emptyList()
 
-            com.android.purebilibili.core.util.Logger.d("VideoRepo", " Merged Mobile推荐: total=${list.size}")
+            com.android.purebilibili.core.util.Logger.d("VideoRepo", " App 推荐: total=${list.size}")
 
             return Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            com.android.purebilibili.core.util.Logger.d("VideoRepo", " Merged Mobile feed exception: ${e.message}")
+            com.android.purebilibili.core.util.Logger.d("VideoRepo", " App feed exception: ${e.message}")
             return Result.failure(e)
         }
     }
@@ -1007,6 +1010,8 @@ object VideoRepository {
                     Result.failure(Exception("错误码: ${resp.code}"))
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1017,23 +1022,32 @@ object VideoRepository {
      * 与 [getNavInfo]（始终主账号）不同，这里跟随 [NetworkModule.playbackApi] 的账号归属。
      */
     internal suspend fun getPlaybackNavInfo(): Result<NavData> = withContext(Dispatchers.IO) {
-        try {
-            val resp = NetworkModule.playbackApi().getNavInfo()
-            if (resp.code == 0 && resp.data != null) {
-                val checkedRespData = requireNotNull(resp.data)
-                Result.success(checkedRespData)
-            } else {
-                if (resp.code == -101) {
-                    Result.success(NavData(isLogin = false))
-                } else {
-                    Result.failure(Exception("错误码: ${resp.code}"))
+        TokenManager.awaitRestore()
+        val accountScope = videoPlaybackAccountScope()
+        val result = playbackNavInfoCache.getOrLoad(accountScope) {
+            try {
+                val resp = NetworkModule.playbackApi().getNavInfo()
+                if (accountScope != videoPlaybackAccountScope()) {
+                    throw CancellationException("Playback account changed")
                 }
+                if (resp.code == 0 && resp.data != null) {
+                    val checkedRespData = requireNotNull(resp.data)
+                    Result.success(checkedRespData)
+                } else {
+                    if (resp.code == -101) {
+                        Result.success(NavData(isLogin = false))
+                    } else {
+                        Result.failure(Exception("错误码: ${resp.code}"))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        if (accountScope == videoPlaybackAccountScope()) result
+        else Result.failure(IllegalStateException("播放账号已切换"))
     }
 
     suspend fun refreshVipStatusForPreferredQualityIfNeeded(
@@ -1074,38 +1088,53 @@ object VideoRepository {
     suspend fun getCreatorCardStats(mid: Long): Result<CreatorCardStats> = VideoCatalogRepository.getCreatorCardStats(mid)
     fun getCachedCreatorCardStats(mid: Long): CreatorCardStats? = VideoCatalogRepository.getCachedCreatorCardStats(mid)
 
-    suspend fun isVerticalVideo(bvid: String, aid: Long = 0L): Boolean = withContext(Dispatchers.IO) {
+    suspend fun isVerticalVideo(
+        bvid: String,
+        aid: Long = 0L,
+        minVerticalRatio: Float = 1.0f,
+    ): Boolean = withContext(Dispatchers.IO) {
         val normalizedBvid = bvid.trim()
         if (normalizedBvid.isEmpty() && aid <= 0L) return@withContext false
-        val cacheKey = normalizedBvid.ifEmpty { "av$aid" }
+        val threshold = minVerticalRatio.coerceIn(0.8f, 1.5f)
+        val baseKey = normalizedBvid.ifEmpty { "av$aid" }
+        val cacheKey = if (threshold == 1.0f) baseKey else "$baseKey@r${(threshold * 100f).toInt()}"
         verticalVideoCache[cacheKey]?.let { return@withContext it }
         try {
             val lookup = resolveVideoInfoLookupInput(rawBvid = normalizedBvid, aid = aid)
                 ?: return@withContext false
-            // 优先走轻量的 /x/player/pagelist（只返回分P + dimension），
+            // 优先走已有详情缓存或轻量的 /x/player/pagelist（只返回分P + dimension），
             // 比 x/web-interface/view 快一个数量级，能让详情页更早拿到横竖屏结论。
-            // 失败或没有 bvid 时回退到原接口，行为不退化。
-            val pageDimension = if (lookup.bvid.isNotEmpty()) {
-                runCatching { api.getPageList(lookup.bvid) }.getOrNull()
-                    ?.takeIf { it.code == 0 }
-                    ?.data
-                    ?.firstOrNull()
-                    ?.dimension
+            val cachedDimension = SharedContentRepository.cachedDetailInfo(lookup.bvid, lookup.aid)
+                ?.dimension
+                ?.takeIf { it.width > 0 && it.height > 0 }
+            val pageDimension = cachedDimension ?: if (lookup.bvid.isNotEmpty()) {
+                pageDimensionRequests.getOrLoad(lookup.bvid) {
+                    try {
+                        api.getPageList(lookup.bvid)
+                            .takeIf { it.code == 0 }
+                            ?.data
+                            ?.firstOrNull()
+                            ?.dimension
+                            ?.takeIf { it.width > 0 && it.height > 0 }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
             } else {
                 null
             }
             val isVertical = if (pageDimension != null) {
-                pageDimension.isVertical
+                pageDimension.isVerticalAtRatio(threshold)
             } else {
-                val viewResp = if (lookup.bvid.isNotEmpty()) {
-                    api.getVideoInfo(lookup.bvid)
-                } else {
-                    api.getVideoInfoByAid(lookup.aid)
-                }
-                viewResp.data?.dimension?.isVertical == true
+                val info = getVideoInfoOnly(bvid = lookup.bvid, aid = lookup.aid).getOrNull()
+                info?.dimension?.isVerticalAtRatio(threshold) == true
             }
-            verticalVideoCache[cacheKey] = isVertical
+            verticalVideoCache.put(cacheKey, isVertical)
             isVertical
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             false
         }
@@ -1133,7 +1162,19 @@ object VideoRepository {
         )
         verticalPrefetchScope.launch {
             targets.chunked(VERTICAL_PREFETCH_CONCURRENCY).forEach { chunk ->
-                chunk.map { bvid -> async { runCatching { isVerticalVideo(bvid) } } }.awaitAll()
+                if (com.android.purebilibili.core.lifecycle.BackgroundManager.isInBackground) return@launch
+                if (com.android.purebilibili.core.lifecycle.ForegroundSettleBudget.isSettling.value) {
+                    com.android.purebilibili.core.lifecycle.ForegroundSettleBudget.isSettling.first { !it }
+                }
+                chunk.map { bvid ->
+                    async {
+                        com.android.purebilibili.core.util.AppImageLoadPriority.background(
+                            com.android.purebilibili.core.util.BackgroundLane.FAR
+                        ) {
+                            runCatching { isVerticalVideo(bvid) }
+                        }
+                    }
+                }.awaitAll()
             }
         }
     }
@@ -1264,15 +1305,60 @@ object VideoRepository {
     /** 取流复用启动恢复的持久密钥及并发刷新，避免另开 nav 请求和串行重试。 */
     private suspend fun getWbiKeys(): Pair<String, String> = WbiKeyManager.getWbiKeys().getOrThrow()
 
-    suspend fun getPlayUrlData(bvid: String, cid: Long, qn: Int, audioLang: String? = null): PlayUrlData? = withContext(Dispatchers.IO) {
-        fetchPlaybackUrl(
-            bvid = bvid,
+    private suspend fun getCoalescedPlayUrlData(
+        bvid: String,
+        cid: Long,
+        qn: Int,
+        audioLang: String?,
+        retainOriginalUrls: Boolean,
+        requestKind: PlayUrlRequestKind,
+    ): PlayUrlData? = withContext(Dispatchers.IO) {
+        val normalizedBvid = bvid.trim()
+        if (normalizedBvid.isEmpty() || cid <= 0L) return@withContext null
+        TokenManager.awaitRestore()
+        val accountScope = videoPlaybackAccountScope()
+        val key = PlayUrlRequestKey(
+            accountScope = accountScope,
+            bvid = normalizedBvid,
             cid = cid,
-            targetQn = qn,
+            qn = qn,
             audioLang = audioLang,
-            requestKind = PlayUrlRequestKind.EXPLICIT
-        )?.data?.withPreferredCdnTracks()
+            retainOriginalUrls = retainOriginalUrls,
+            requestKind = requestKind,
+        )
+        val result = playUrlRequests.getOrLoad(key) {
+            val fetched = fetchPlaybackUrl(
+                bvid = normalizedBvid,
+                cid = cid,
+                targetQn = qn,
+                audioLang = audioLang,
+                requestKind = requestKind,
+            ) ?: return@getOrLoad null
+            if (accountScope != videoPlaybackAccountScope()) {
+                throw CancellationException("Playback account changed")
+            }
+            fetched.data.withPreferredCdnTracks(retainOriginalUrls)
+        }
+        if (accountScope != videoPlaybackAccountScope()) {
+            throw CancellationException("Playback account changed")
+        }
+        result
     }
+
+    suspend fun getPlayUrlData(
+        bvid: String,
+        cid: Long,
+        qn: Int,
+        audioLang: String? = null,
+        retainOriginalUrls: Boolean = false,
+    ): PlayUrlData? = getCoalescedPlayUrlData(
+        bvid = bvid,
+        cid = cid,
+        qn = qn,
+        audioLang = audioLang,
+        retainOriginalUrls = retainOriginalUrls,
+        requestKind = PlayUrlRequestKind.EXPLICIT,
+    )
 
     /**
      * 下载场景专用的播放地址查询。
@@ -1287,15 +1373,14 @@ object VideoRepository {
         cid: Long,
         qn: Int = 127,
         audioLang: String? = null
-    ): PlayUrlData? = withContext(Dispatchers.IO) {
-        fetchPlaybackUrl(
-            bvid = bvid,
-            cid = cid,
-            targetQn = qn,
-            audioLang = audioLang,
-            requestKind = PlayUrlRequestKind.INITIAL
-        )?.data?.withPreferredCdnTracks()
-    }
+    ): PlayUrlData? = getCoalescedPlayUrlData(
+        bvid = bvid,
+        cid = cid,
+        qn = qn,
+        audioLang = audioLang,
+        retainOriginalUrls = true,
+        requestKind = PlayUrlRequestKind.INITIAL,
+    )
 
     /**
      * Fetch a playable stream while moving between parts of the same video.
@@ -1340,19 +1425,39 @@ object VideoRepository {
      * 不经过播放器的 applyPlaybackCdnPreference，B 站下发 PCDN 地址时会解析失败，
      * 表现为「播放地址未应用」或直接卡住。
      */
-    internal fun PlayUrlData.withPreferredCdnTracks(): PlayUrlData {
+    internal fun PlayUrlData.withPreferredCdnTracks(retainOriginalUrls: Boolean = false): PlayUrlData {
         val dash = dash ?: return this
         return copy(
             dash = dash.copy(
                 video = dash.video.map { track ->
-                    track.copy(baseUrl = pickNonPcdnUrl(track.baseUrl, track.backupUrl))
+                    val preferred = pickNonPcdnUrl(track.baseUrl, track.backupUrl)
+                    track.copy(
+                        baseUrl = preferred,
+                        backupUrl = retainReplacedCdnUrl(retainOriginalUrls, track.baseUrl, preferred, track.backupUrl),
+                    )
                 },
                 audio = dash.audio?.map { track ->
-                    track.copy(baseUrl = pickNonPcdnUrl(track.baseUrl, track.backupUrl))
+                    val preferred = pickNonPcdnUrl(track.baseUrl, track.backupUrl)
+                    track.copy(
+                        baseUrl = preferred,
+                        backupUrl = retainReplacedCdnUrl(retainOriginalUrls, track.baseUrl, preferred, track.backupUrl),
+                    )
                 },
             )
         )
     }
+
+    private fun retainReplacedCdnUrl(
+        retainOriginalUrls: Boolean,
+        original: String,
+        preferred: String,
+        backups: List<String>?,
+    ): List<String>? =
+        if (retainOriginalUrls && original.isNotBlank() && original != preferred) {
+            (backups.orEmpty() + original).distinct()
+        } else {
+            backups
+        }
 
     /** 从 baseUrl + backupUrl 里挑一个可用的地址，全 PCDN 时换成常规 CDN 域名。 */
     private fun pickNonPcdnUrl(baseUrl: String, backupUrl: List<String>?): String {
@@ -1395,6 +1500,8 @@ object VideoRepository {
                 return@withContext null
             }
             response.data
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             com.android.purebilibili.core.util.Logger.w("VideoRepo", " tvPlayUrl exception: ${e.message}")
             null
@@ -1566,7 +1673,7 @@ object VideoRepository {
         
         val hasVoucher = !response.data?.vVoucher.isNullOrBlank()
         if (isPlayUrlRiskControlResponse(response.code, hasVoucher)) {
-            playUrlCooldownUntilMs = System.currentTimeMillis() + PLAY_URL_RISK_COOLDOWN_MS
+            recordPlayUrlRiskCooldown()
             com.android.purebilibili.core.util.Logger.w(
                 "VideoRepo",
                 " PlayUrl risk response: code=${response.code}, requestedQn=$qn, hasVoucher=$hasVoucher"
@@ -1629,6 +1736,8 @@ object VideoRepository {
                 com.android.purebilibili.core.util.Logger.d("VideoRepo", "🖼️ Videoshot failed: code=${response.code}")
                 null
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             android.util.Log.w("VideoRepo", "🖼️ Videoshot exception: ${e.message}")
             null
@@ -1656,6 +1765,8 @@ object VideoRepository {
                 aid = aid.takeIf { it > 0L }
             )
             Result.success(parsePbpProgressData(body.string()))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1721,6 +1832,8 @@ object VideoRepository {
             } else {
                 Result.failure(Exception(response.message.ifBlank { "互动分支信息加载失败(${response.code})" }))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
         }

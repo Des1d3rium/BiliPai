@@ -13,7 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -77,7 +77,7 @@ fun MineSideDrawer(
     onWatchLaterClick: () -> Unit,
     onInboxClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    onProfileClick: () -> Unit,
+    onProfileClick: (Dp) -> Unit,
     onAccountSwitchClick: (() -> Unit)? = null,
     hazeState: HazeState? = null, // 毛玻璃效果状态
     isBlurEnabled: Boolean = true, // [新增] 模糊开关状态
@@ -208,7 +208,14 @@ fun MineSideDrawer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .matchParentSize()
-                        .alpha(if (isDark) 0.58f else 0.72f)
+                        .alpha(
+                            when {
+                                liquidGlassActive && isDark -> 0.34f
+                                liquidGlassActive -> 0.42f
+                                isDark -> 0.58f
+                                else -> 0.72f
+                            }
+                        )
                         .clearAndSetSemantics {}
                 )
             }
@@ -221,7 +228,7 @@ fun MineSideDrawer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .alpha(0.90f)
+                        .alpha(if (liquidGlassActive) 0.62f else 0.90f)
                         .clearAndSetSemantics {}
                 )
             }
@@ -279,7 +286,7 @@ fun MineSideDrawer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = layoutPolicy.sectionHorizontalPaddingDp.dp)
-                    .clickable { closeAndRun(onProfileClick) }
+                    .clickable { closeAndRun { onProfileClick(layoutPolicy.profileAvatarSizeDp.dp) } }
             ) {
                 Row(
                     modifier = Modifier
@@ -316,7 +323,7 @@ fun MineSideDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (user.level > 0) {
-                                    UserLevelBadge(level = user.level)
+                                    UserLevelBadge(level = user.level, isSeniorMember = user.isSeniorMember)
                                 }
                                 if (user.isVip) {
                                     UserVipBadge(

@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -16,6 +19,7 @@ import com.android.purebilibili.data.model.response.ViewPoint
 import com.android.purebilibili.feature.video.progress.PbpProgressData
 import com.android.purebilibili.feature.video.state.VideoPlayerState
 import com.android.purebilibili.feature.video.subtitle.SubtitleDisplayMode
+import com.android.purebilibili.feature.video.ui.overlay.InlineVideoStatusBarState
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSection
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionActions
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionState
@@ -30,6 +34,8 @@ internal data class ContinuousPlayerHostLayout(
     val scale: State<Float>,
     val isFullscreen: Boolean,
     val contentTopInset: Dp = 0.dp,
+    val viewportWidthProvider: (() -> Dp)? = null,
+    val statusBarBackdrop: InlineVideoStatusBarState? = null,
 )
 
 // 视口宽度 override 的量化步长：消费方策略全部断点式，量化后过渡期状态稳定。
@@ -72,7 +78,7 @@ internal data class ContinuousPlayerFullscreenExtras(
     val onPageSelect: (Int) -> Unit,
     val hasExternalPlaylist: Boolean,
     val onExternalPlaylistClick: () -> Unit,
-    val onLandscapeCommentClick: () -> Unit,
+    val onLandscapeCommentClick: (() -> Unit)?,
     val landscapeCommentPanelVisible: Boolean,
     val landscapeCommentPanelOnLeft: Boolean,
     val landscapeCommentCloseProgressProvider: () -> Float = { 0f },
@@ -86,15 +92,16 @@ internal data class ContinuousPlayerFullscreenExtras(
 /**
  * @param preferLayoutWidthInline 普通视频竖屏详情播放器：展开态按**实际布局宽度**算高度，
  * 避免 `configuration.screenWidthDp` 与真机可用宽度不一致时出现左右黑边（vivo 等窄机更常见）。
- * 折叠/半折叠时必须仍尊重 [inlineHeight]（评论上滑缩小播放器），不能盖成固定展开比例。
+ * 折叠/半折叠时必须仍尊重 [inlineHeightProvider]（评论上滑缩小播放器），不能盖成固定展开比例。
  * @param inlineTopInset 沉浸状态栏额外高度；只加在 inline 高度上，不参与媒体比例本体。
  */
 internal fun Modifier.continuousPlayerViewportHeight(
     progressProvider: () -> Float,
-    inlineHeight: Dp,
+    inlineHeightProvider: () -> Dp,
     fullscreenHeight: Dp,
     enabled: Boolean,
     preferLayoutWidthInline: Boolean = false,
+    inlineVideoAspectRatio: Float = PHONE_DETAIL_VIDEO_ASPECT_RATIO,
     inlineTopInset: Dp = 0.dp,
     removedInlineTopInsetProvider: () -> Dp = { 0.dp },
 ): Modifier {
@@ -102,12 +109,13 @@ internal fun Modifier.continuousPlayerViewportHeight(
         val layoutWidth = constraints.maxWidth.coerceAtLeast(1)
         val removedInset = removedInlineTopInsetProvider()
         val insetPx = (inlineTopInset - removedInset).roundToPx().coerceAtLeast(0)
-        val callerInlinePx = (inlineHeight - removedInset).roundToPx().coerceAtLeast(0)
+        val callerInlinePx = (inlineHeightProvider() - removedInset).roundToPx().coerceAtLeast(0)
         val inlinePx = resolveContinuousPlayerInlineHeightPx(
             layoutWidthPx = layoutWidth,
             preferLayoutWidthInline = preferLayoutWidthInline,
             callerInlineHeightPx = callerInlinePx,
             inlineTopInsetPx = insetPx,
+            videoAspectRatio = inlineVideoAspectRatio,
         )
         val fraction = progressProvider().coerceIn(0f, 1f)
         val fullscreenPx = fullscreenHeight.toPx()
@@ -149,14 +157,17 @@ internal fun resolveContinuousPlayerInlineHeightPx(
     preferLayoutWidthInline: Boolean,
     callerInlineHeightPx: Int,
     inlineTopInsetPx: Int,
+    videoAspectRatio: Float = PHONE_DETAIL_VIDEO_ASPECT_RATIO,
 ): Int {
     val callerPx = callerInlineHeightPx.coerceAtLeast(0)
     if (!preferLayoutWidthInline) {
         return callerPx.coerceAtLeast(1)
     }
     val expandedFromLayoutPx =
-        resolvePhoneDetailPlayerContentHeightPx(layoutWidthPx = layoutWidthPx) +
-            inlineTopInsetPx.coerceAtLeast(0)
+        resolvePhoneDetailPlayerContentHeightPx(
+            layoutWidthPx = layoutWidthPx,
+            videoAspectRatio = videoAspectRatio,
+        ) + inlineTopInsetPx.coerceAtLeast(0)
     // 展开：layout 宽计算的高度通常 ≤ screenWidthDp 估高，取 min 消黑边。
     // 折叠/半折叠：caller 更小，取 min 保留上滑缩小。
     return minOf(expandedFromLayoutPx, callerPx).coerceAtLeast(1)
@@ -184,6 +195,9 @@ internal fun PortraitInlineVideoPlayerHost(
     onBack: () -> Unit,
     onHomeClick: () -> Unit,
     endDrawerRequestKey: Int = 0,
+    moreMenuRequested: Boolean = false,
+    moreMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
+    onMoreMenuRequestConsumed: () -> Unit = {},
     videoPlayerSectionTarget: VideoPlayerSectionTarget,
     sponsorSegment: com.android.purebilibili.data.model.response.SponsorSegment?,
     showSponsorSkipButton: Boolean,
@@ -216,11 +230,23 @@ internal fun PortraitInlineVideoPlayerHost(
     residentCoverSource: VideoDetailResidentCoverSource? = null,
     suppressTransientOverlaysForTransition: Boolean = false,
     showPlaybackErrorNotice: Boolean = false,
+    viewportWidthProvider: (() -> Dp)? = null,
+    statusBarBackdrop: InlineVideoStatusBarState? = null,
 ) {
     val successState = uiState as? VideoPlaybackUiState.Success
     // 竖屏全屏由 PortraitVideoPager 接管播放面；内联 section 不得再合成。
     if (isPortraitFullscreen) {
         return
+    }
+    // 宽度提示只影响控件断点。连续折叠在布局/绘制中读取，控件只订阅量化后的宽度。
+    val viewportWidthDpOverride by remember(animatedViewportWidth, viewportWidthProvider) {
+        derivedStateOf {
+            val width = viewportWidthProvider?.invoke() ?: animatedViewportWidth
+            if (width.isSpecified) {
+                ((width.value.roundToInt() / VIEWPORT_WIDTH_OVERRIDE_QUANTIZE_STEP_DP) *
+                    VIEWPORT_WIDTH_OVERRIDE_QUANTIZE_STEP_DP).coerceAtLeast(1)
+            } else null
+        }
     }
 
     Box(
@@ -242,11 +268,13 @@ internal fun PortraitInlineVideoPlayerHost(
                 isFullscreen = isFullscreen,
                 isInPipMode = isPipMode,
                 contentTopInset = contentTopInset,
+                statusBarBackdrop = statusBarBackdrop,
                 transitionEnabled = transitionEnabled,
                 transitionChromeAlphaProvider = transitionChromeAlphaProvider,
                 danmakuHostActive = danmakuHostActive,
                 suppressTransientOverlaysForTransition = suppressTransientOverlaysForTransition,
                 endDrawerRequestKey = endDrawerRequestKey,
+                moreMenuRequested = moreMenuRequested,
                 landscapeCommentPanelVisible = isFullscreen &&
                     fullscreenExtras?.landscapeCommentPanelVisible == true,
                 landscapeCommentPanelOnLeft = fullscreenExtras?.landscapeCommentPanelOnLeft ?: true,
@@ -261,6 +289,7 @@ internal fun PortraitInlineVideoPlayerHost(
                 danmakuComposerInitialMode = fullscreenExtras?.danmakuComposerInitialMode ?: 1,
                 danmakuComposerInitialFontSize = fullscreenExtras?.danmakuComposerInitialFontSize ?: 25,
                 bvid = videoPlayerSectionTarget.bvid,
+                requestCid = videoPlayerSectionTarget.requestCid,
                 coverUrl = videoPlayerSectionTarget.entryCoverUrl,
                 stationaryListCoverUrl = residentCoverSource?.url.orEmpty(),
                 stationaryListCoverCacheKey = residentCoverSource?.cacheKey.orEmpty(),
@@ -282,17 +311,7 @@ internal fun PortraitInlineVideoPlayerHost(
                 sponsorMarkers = sponsorProgressMarkers,
                 isVerticalVideo = isVerticalVideo,
                 isPortraitFullscreen = isPortraitFullscreen,
-                viewportWidthDpOverride = if (animatedViewportWidth.isSpecified) {
-                    // 消费方（播放器 UI/控制栏布局策略）全部是断点式档位；
-                    // 连续动画宽度若逐帧直传，会让 VideoPlayerSectionState 每帧
-                    // 失去 equals，过渡期间整段 section 反复重组。量化成 16dp 桶，
-                    // 档位切换点之外完全稳定。
-                    ((animatedViewportWidth.value.roundToInt() /
-                        VIEWPORT_WIDTH_OVERRIDE_QUANTIZE_STEP_DP) *
-                        VIEWPORT_WIDTH_OVERRIDE_QUANTIZE_STEP_DP).coerceAtLeast(1)
-                } else {
-                    null
-                },
+                viewportWidthDpOverride = viewportWidthDpOverride,
                 currentCodec = codecPreference,
                 currentSecondCodec = secondCodecPreference,
                 currentAudioQuality = audioQualityPreference,
@@ -324,19 +343,19 @@ internal fun PortraitInlineVideoPlayerHost(
                 subtitleDisplayModePreferenceOverride = subtitleDisplayModePreferenceOverride,
             ),
             actions = VideoPlayerSectionActions(
+                onMoreMenuRequestConsumed = onMoreMenuRequestConsumed,
+                moreMenuSource = moreMenuSource,
                     resolveNextWatch = playbackActions.resolveNextWatch,
                     playNextWatch = playbackActions.playNextWatch,
+                    onSavePostcardToNote = playbackActions.openVideoNoteWithPostcard,
                 onToggleFullscreen = onToggleFullscreen,
                 onQualityChange = { qid -> playbackActions.changeQuality(qid) },
                 onBack = onBack,
                 onHomeClick = onHomeClick,
                 menuActions = playbackActions.menuActions,
                 onQuickFavorite = { engagementActions.onFavoriteAction(true) },
-                onLandscapeCommentClick = if (isFullscreen) {
-                    fullscreenExtras?.onLandscapeCommentClick ?: {}
-                } else {
-                    {}
-                },
+                onSendSameDanmaku = playbackActions.sendSameDanmaku,
+                onLandscapeCommentClick = if (isFullscreen) fullscreenExtras?.onLandscapeCommentClick else null,
                 onDanmakuInputClick = { playbackActions.showDanmakuSendDialog() },
                 onDismissDanmakuComposer = fullscreenExtras?.onDismissDanmakuComposer ?: {},
                 onSendDanmakuComposer = fullscreenExtras?.onSendDanmakuComposer

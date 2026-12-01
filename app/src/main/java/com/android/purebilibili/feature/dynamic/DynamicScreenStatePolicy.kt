@@ -102,17 +102,9 @@ internal fun resolveDynamicListTopPaddingExtraDp(
     }
 }
 
-internal fun shouldShowDynamicUpPanel(selectedTab: Int): Boolean {
-    // 番剧是官方内容流，不提供关注作者筛选；此边界覆盖横条、侧栏和抽屉。
-    return selectedTab != 2
-}
-
-internal fun shouldShowDynamicHorizontalUserList(
-    isHorizontalMode: Boolean,
-    selectedTab: Int
-): Boolean {
-    return isHorizontalMode && shouldShowDynamicUpPanel(selectedTab)
-}
+/** 关注入口在所有分类保留；番剧不套用作者筛选，选择作者时转到全部动态。 */
+internal fun resolveDynamicAuthorSelectionTab(selectedTab: Int): Int =
+    if (selectedTab == 2) 0 else selectedTab
 
 internal fun shouldCollapseDynamicHorizontalUserList(
     firstVisibleItemIndex: Int,
@@ -203,6 +195,19 @@ internal fun isDynamicUpPanelItemSelected(
     }
 }
 
+/** 选中具体 UP 主时，其余非直播条目柔和降暗至 0.55f 以突出当前焦点；全部动态态保持全亮。 */
+internal fun resolveDynamicUpPanelItemAlpha(
+    selectedUserId: Long?,
+    itemUid: Long,
+    isLive: Boolean,
+    isHidden: Boolean,
+): Float {
+    val baseAlpha = if (isHidden) 0.5f else 1f
+    val hasFocusedUp = selectedUserId != null
+    val isFocused = !hasFocusedUp || isLive || isDynamicUpPanelItemSelected(selectedUserId, itemUid)
+    return if (isFocused) baseAlpha else baseAlpha * 0.55f
+}
+
 internal fun resolveDynamicSelectedUserIdAfterClick(
     selectedUserId: Long?,
     clickedUserId: Long?
@@ -289,8 +294,12 @@ internal fun shouldLoadMoreDynamicFeed(
     hasMore: Boolean,
     prefetchDistance: Int = 3,
     error: String? = null,
+    isSelectedUserFeedEmpty: Boolean = false,
 ): Boolean {
-    if (!allowAutomaticLoadMore || isLoading || !hasMore || totalItemsCount <= 0 || error != null) return false
+    if (!allowAutomaticLoadMore || isLoading || !hasMore || error != null) return false
+    // A category without results must advance even while skeleton items fill the viewport.
+    if (isSelectedUserFeedEmpty) return true
+    if (totalItemsCount <= 0) return false
     val visibleIndex = furthestVisibleItemIndex ?: return false
     return visibleIndex >= totalItemsCount - prefetchDistance.coerceAtLeast(1)
 }
@@ -424,7 +433,9 @@ internal fun resolveMergedFollowedUsers(
             if (existing != null) {
                 merged[liveUser.uid] = existing.copy(
                     isLive = true,
-                    lastActiveTs = max(existing.lastActiveTs, liveUser.lastActiveTs)
+                    lastActiveTs = max(existing.lastActiveTs, liveUser.lastActiveTs),
+                    liveRoomId = liveUser.liveRoomId,
+                    liveRoomTitle = liveUser.liveRoomTitle,
                 )
             } else {
                 // 来自 getFollowedLive 的用户本身即为已关注且正在直播，可加入

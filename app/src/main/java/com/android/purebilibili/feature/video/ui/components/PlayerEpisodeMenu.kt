@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
@@ -8,9 +10,10 @@ import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppTabRowRole
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appCombinedClickable
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -20,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import com.android.purebilibili.core.ui.components.AppIconButton as IconButton
+import com.android.purebilibili.core.ui.components.appScrollBoundaryHaptics
+import com.android.purebilibili.core.ui.motion.AppMotionTokens
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -27,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -112,21 +118,44 @@ fun PlayerEpisodeMenu(
     val initialIndex = if (sectionIndex == content.currentSectionIndex) currentIndex().coerceAtLeast(0) else 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val scope = rememberCoroutineScope()
+    val sortMotionEnabled = isEpisodeSortMotionEnabled()
+    var previousReversed by remember(content, sectionIndex) { mutableStateOf(reversed) }
     LaunchedEffect(content, sectionIndex, reversed) {
+        val isSortToggle = previousReversed != reversed
+        previousReversed = reversed
         val index = if (sectionIndex == content.currentSectionIndex) currentIndex() else 0
-        // 自动定位不与面板入场叠加滚动动画，首帧及分区/顺序变化后保持当前集完整可见。
-        if (index in entries.indices) listState.scrollToItem(index)
+        // 首帧与分区切换直接定位，避免与面板入场叠加；用户点击排序时平滑滚动保持当前集可见。
+        if (index in entries.indices) {
+            if (isSortToggle && sortMotionEnabled) listState.animateScrollToItem(index)
+            else listState.scrollToItem(index)
+        }
     }
+    val playOrderRotation = animateFloatAsState(
+        targetValue = if (isReversed) 180f else 0f,
+        animationSpec = AppMotionTokens.standardSpec(),
+        label = "episode_play_order_rotation",
+    )
+    val listSortFlipScale = animateFloatAsState(
+        targetValue = if (reversed) -1f else 1f,
+        animationSpec = AppMotionTokens.standardSpec(),
+        label = "episode_list_sort_flip",
+    )
+    val sortListTransitionModifier = rememberEpisodeSortListTransitionModifier(
+        sortKey = reversed,
+        scopeKey = content to sectionIndex,
+        direction = resolveEpisodeSortTransitionDirection(descending = reversed),
+        enabled = sortMotionEnabled,
+    )
     PlayerEpisodeSelectionHost(title = if (pages.size > 1) "分P" else "合集", isFullscreen = isFullscreen,
         playerBounds = playerBounds, onDismiss = onDismiss, inlinePanel = inlinePanel) { requestPanelDismiss ->
         Row(Modifier.fillMaxWidth().height(45.dp).horizontalScroll(rememberScrollState())
             .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (pages.size > 1) "分P" else "合集", fontSize = 16.sp)
+            Text(if (pages.size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium)
             if (ugcSeason != null && isSubscribed != null && onSubscriptionChange != null) {
                 PanelAction(if (isSubscribed) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
                     if (isSubscribed) "取消订阅" else "订阅") { onSubscriptionChange(!isSubscribed) }
             }
-            PanelAction(Icons.Default.VerticalAlignTop, "跳至顶部") { scope.launch { listState.animateScrollToItem(0) } }
+            PanelAction(Icons.Default.VerticalAlignTop, "跳至顶部") { scope.launch { listState.animateScrollToTop() } }
             PanelAction(Icons.Default.VerticalAlignBottom, "跳至底部") { scope.launch { if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex) } }
             PanelAction(Icons.Default.MyLocation, "跳至当前") {
                 if (content.currentSectionIndex >= 0) {
@@ -135,11 +164,34 @@ fun PlayerEpisodeMenu(
                 }
             }
             if (onReverse != null && sectionIndex == content.currentSectionIndex) {
-                PanelAction(if (isReversed) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
-                    if (isReversed) "正序播放" else "倒序播放", onReverse)
+                PanelAction(
+                    icon = Icons.Default.ArrowUpward,
+                    label = if (isReversed) "正序播放" else "倒序播放",
+                    onClick = {
+                        selectionHaptic(HapticType.LIGHT)
+                        onReverse()
+                    },
+                    iconModifier = if (sortMotionEnabled) {
+                        Modifier.graphicsLayer { rotationZ = playOrderRotation.value }
+                    } else {
+                        Modifier.graphicsLayer { rotationZ = if (isReversed) 180f else 0f }
+                    },
+                )
             }
             Spacer(Modifier.weight(1f))
-            PanelAction(Icons.Default.Sort, if (reversed) "顺序" else "倒序") { reverseSections[sectionIndex] = !reversed }
+            PanelAction(
+                icon = Icons.Default.Sort,
+                label = if (reversed) "顺序" else "倒序",
+                onClick = {
+                    selectionHaptic(HapticType.LIGHT)
+                    reverseSections[sectionIndex] = !reversed
+                },
+                iconModifier = if (sortMotionEnabled) {
+                    Modifier.graphicsLayer { scaleY = listSortFlipScale.value }
+                } else {
+                    Modifier.graphicsLayer { scaleY = if (reversed) -1f else 1f }
+                },
+            )
             PanelAction(Icons.Default.Close, "关闭", requestPanelDismiss)
         }
         com.android.purebilibili.core.ui.components.AppHorizontalDivider(
@@ -173,10 +225,28 @@ fun PlayerEpisodeMenu(
                 }
             }
         }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(), overscrollEffect = null,
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clipToBounds()
+                .then(sortListTransitionModifier)
+                .appScrollBoundaryHaptics(listState),
+            overscrollEffect = null,
             contentPadding = PaddingValues(top = 7.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            itemsIndexed(entries) { _, group ->
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            itemsIndexed(
+                items = entries,
+                key = { _, group ->
+                    when (val target = group.first().target) {
+                        is PlayerEpisodeMenuTarget.Episode -> "ep_${sectionIndex}_${target.episode.id}"
+                        is PlayerEpisodeMenuTarget.Part -> "part_${sectionIndex}_${target.pageIndex}"
+                    }
+                },
+                contentType = { _, group -> group.size > 1 },
+            ) { _, group ->
                 val current = content.sections.getOrNull(content.currentSectionIndex)?.entries?.getOrNull(content.currentEntryIndex)
                 val selected = sectionIndex == content.currentSectionIndex && current in group
                 val entry = group.first()
@@ -190,7 +260,7 @@ fun PlayerEpisodeMenu(
                         is PlayerEpisodeMenuTarget.Episode -> onEpisodeSelect?.invoke(target.episode)
                     }
                 }
-                Column {
+                Column(modifier = episodeSortItemModifier(sortMotionEnabled)) {
                     PlayerPanelMediaRow(
                         title = if (group.size > 1) episode?.title.orEmpty().ifBlank { entry.title } else entry.title,
                         cover = entry.cover.ifBlank { cover },
@@ -255,8 +325,18 @@ private fun PlayerEpisodeSelectionHost(
 
 @Composable
 internal fun PanelAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    PanelAction(icon = icon, label = label, iconModifier = Modifier, onClick = onClick)
+}
+
+@Composable
+internal fun PanelAction(
+    icon: ImageVector,
+    label: String,
+    iconModifier: Modifier,
+    onClick: () -> Unit,
+) {
     IconButton(onClick = onClick, modifier = Modifier.size(35.dp)) {
-        Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp).then(iconModifier))
     }
 }
 
@@ -392,7 +472,7 @@ internal fun PlayerPanelMediaRow(title: String, cover: String, durationSeconds: 
     Row(Modifier.fillMaxWidth()
         .then(if (expandTitle) Modifier.heightIn(min = 110.dp) else Modifier.height(110.dp))
         .semantics(mergeDescendants = true) { this.selected = selected }
-        .combinedClickable(onClick = onClick,
+        .appCombinedClickable(onClick = onClick,
             onLongClick = if (cover.isNotBlank() && onCoverLongPress != null) ({ onCoverLongPress(cover) }) else null)
         .padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -401,7 +481,7 @@ internal fun PlayerPanelMediaRow(title: String, cover: String, durationSeconds: 
                 modifier = Modifier.fillMaxSize().then(if (episodePresentation) Modifier.clip(com.android.purebilibili.core.ui.AppShapes.container(com.android.purebilibili.core.ui.ContainerLevel.Chip)) else Modifier))
             if (partCoverIndex != null) Text(
                 text = partCoverIndex.removePrefix("P"),
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.align(Alignment.TopEnd)
                     .background(MaterialTheme.colorScheme.secondaryContainer, androidx.compose.foundation.shape.RoundedCornerShape(topEnd = 6.dp, bottomStart = 4.dp))
@@ -424,15 +504,15 @@ internal fun PlayerPanelMediaRow(title: String, cover: String, durationSeconds: 
             modifier = Modifier.weight(1f).then(if (episodePresentation) Modifier.height(100.dp) else Modifier),
             verticalArrangement = if (episodePresentation) Arrangement.Top else Arrangement.spacedBy(8.dp),
         ) {
-            Text(title, fontSize = 14.sp, lineHeight = 20.sp, color = color,
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = color,
                 maxLines = if (expandTitle) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 modifier = if (episodePresentation) Modifier.weight(1f) else Modifier)
             if (episodePresentation && episodePubdate > 0L) {
                 Text(java.time.Instant.ofEpochSecond(episodePubdate).atZone(java.time.ZoneId.systemDefault())
-                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    .format(EPISODE_PUBDATE_TIME_FORMATTER),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             if (episodePresentation && episodeViewCount != null && episodeViewCount >= 0L) {
                 com.android.purebilibili.feature.home.components.cards.HorizontalVideoStatRow(
@@ -444,11 +524,14 @@ internal fun PlayerPanelMediaRow(title: String, cover: String, durationSeconds: 
                 if (accessEpisode != null) CollectionAccessBadge(episode = accessEpisode)
                 else CollectionAccessBadge(label = accessLabel)
             }
-            if (!episodePresentation && indexAndDuration.isNotBlank()) Text(indexAndDuration, fontSize = 12.sp, color = color)
-            if (!metadataText.isNullOrBlank()) Text(metadataText, fontSize = 12.sp,
+            if (!episodePresentation && indexAndDuration.isNotBlank()) Text(indexAndDuration, style = MaterialTheme.typography.bodySmall, color = color)
+            if (!metadataText.isNullOrBlank()) Text(metadataText, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!durationBesideIndex && cover.isBlank() && durationText.isNotBlank()) Text(durationText, fontSize = 12.sp)
-            if (selected && !episodePresentation) Text("正在播放", fontSize = 12.sp, color = color)
+            if (!durationBesideIndex && cover.isBlank() && durationText.isNotBlank()) Text(durationText, style = MaterialTheme.typography.bodySmall)
+            if (selected && !episodePresentation) Text("正在播放", style = MaterialTheme.typography.labelMedium, color = color)
         }
     }
 }
+
+private val EPISODE_PUBDATE_TIME_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")

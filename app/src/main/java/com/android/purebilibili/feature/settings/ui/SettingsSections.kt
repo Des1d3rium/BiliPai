@@ -8,26 +8,23 @@ import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.android.purebilibili.core.ui.rememberAppShareIcon
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.android.purebilibili.R
-import com.android.purebilibili.core.ui.rememberAppShareIcon
 import com.android.purebilibili.core.ui.animation.entrance
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.adaptiveSquircleBackground
@@ -134,7 +130,6 @@ internal data class SettingsDetailEntry(
 internal data class SettingsRootCategoryActions(
     val onAppearanceClick: () -> Unit,
     val onHomeClick: () -> Unit,
-    val onAnimationClick: () -> Unit,
     val onPlaybackClick: () -> Unit,
     val onBottomBarClick: () -> Unit,
     val onPermissionClick: () -> Unit,
@@ -167,6 +162,9 @@ internal data class SettingsRootCategoryActions(
     val onVersionClick: () -> Unit,
     val onReplayOnboardingClick: () -> Unit,
     val onTipsClick: () -> Unit,
+    val onKeyboardShortcutsClick: () -> Unit,
+    val onProcessMemoryClick: () -> Unit,
+    val onPerformanceHistoryClick: () -> Unit,
     val onOpenLinksClick: () -> Unit,
     val onPrivacyModeChange: (Boolean) -> Unit,
     val onSearchSuggestionsChange: (Boolean) -> Unit,
@@ -234,90 +232,119 @@ internal fun SettingsRootCategoryListSection(
     onCategoryClick: (SettingsRootCategory) -> Unit,
     onDonateClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val themeConfig = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
+    val uiStyle = com.android.purebilibili.core.theme.LocalAppUiStyle.current
+    val sleepFadeEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabled(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+    )
+    val sleepFadeDurationSec by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSec(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+    )
+    val loudnessEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabled(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabledSync(context)
+    )
+    val autoPlayEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getAutoPlay(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getAutoPlaySync(context)
+    )
+    val dynamicColorEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getDynamicColor(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val darkThemeStyle by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getDarkThemeStyle(context)
+    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.feature.settings.DarkThemeStyle.DEFAULT)
+    val recipeGuidesEnabled by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getSettingsRecipeGuidesEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val siblingTints = rememberSettingsSiblingIconTints(categories.size + 1)
     val donateVisual = rememberSettingsEntryVisual(SettingsSearchTarget.DONATE)
     SettingsCardGroup {
         categories.forEachIndexed { index, category ->
             val visual = rememberSettingsEntryVisual(category.searchTarget)
+            val defaultSubtitle = stringResource(category.subtitleResource())
+            val dynamicSubtitle = if (!recipeGuidesEnabled) {
+                defaultSubtitle
+            } else {
+                when (category) {
+                    SettingsRootCategory.APPEARANCE_THEME -> resolveAppearanceCategoryHighlightSubtitle(
+                        uiStyleLabel = if (uiStyle == com.android.purebilibili.core.theme.AppUiStyle.MIUIX) "Miuix" else "Material 3",
+                        liquidGlassEnabled = themeConfig.liquidGlassEnabled,
+                        dynamicColorEnabled = dynamicColorEnabled,
+                        amoledDarkEnabled = darkThemeStyle == com.android.purebilibili.feature.settings.DarkThemeStyle.AMOLED,
+                    )
+                    SettingsRootCategory.ANIMATION_HAPTICS -> resolveAnimationCategoryHighlightSubtitle(
+                        hapticEnabled = themeConfig.hapticFeedbackEnabled,
+                        enabledSceneCount = com.android.purebilibili.core.ui.AppHapticScene.entries.count(themeConfig.hapticSettings::isEnabled),
+                        totalSceneCount = com.android.purebilibili.core.ui.AppHapticScene.entries.size,
+                        fallbackSubtitle = defaultSubtitle,
+                    )
+                    SettingsRootCategory.PLAYBACK_QUALITY -> resolvePlaybackCategoryHighlightSubtitle(
+                        sleepFadeEnabled = sleepFadeEnabled,
+                        sleepFadeDurationSec = sleepFadeDurationSec,
+                        loudnessEnabled = loudnessEnabled,
+                        autoPlayEnabled = autoPlayEnabled,
+                        fallbackSubtitle = defaultSubtitle,
+                    )
+                    else -> defaultSubtitle
+                }
+            }
             SettingsCategoryContainerOrigin(
                 category = category,
                 first = index == 0,
                 onClick = { onCategoryClick(category) },
-            ) { open ->
+            ) { contentModifier, open ->
                 SettingsRootCategoryRow(
                     title = stringResource(category.titleResource()),
-                    subtitle = stringResource(category.subtitleResource()),
+                    subtitle = dynamicSubtitle,
                     iconColorKey = category.title,
                     icon = visual.icon,
                     iconPainter = visual.iconResId?.let { painterResource(id = it) },
                     iconTint = siblingTints[index],
                     iconSizeDp = visual.iconSizeDp,
                     onClick = open,
+                    contentModifier = contentModifier,
                 )
             }
             SettingsAdaptiveDivider()
         }
-        SettingsRootCategoryRow(
-            title = settingsDestinationCopy(SettingsSearchTarget.DONATE).title,
-            subtitle = settingsDestinationCopy(SettingsSearchTarget.DONATE).summary,
-            icon = donateVisual.icon,
-            iconPainter = donateVisual.iconResId?.let { painterResource(id = it) },
-            iconTint = siblingTints.last(),
-            iconSizeDp = donateVisual.iconSizeDp,
-            onClick = onDonateClick,
-        )
+        DonationDialogOrigin {
+            SettingsRootCategoryRow(
+                title = settingsDestinationCopy(SettingsSearchTarget.DONATE).title,
+                subtitle = settingsDestinationCopy(SettingsSearchTarget.DONATE).summary,
+                icon = donateVisual.icon,
+                iconPainter = donateVisual.iconResId?.let { painterResource(id = it) },
+                iconTint = siblingTints.last(),
+                iconSizeDp = donateVisual.iconSizeDp,
+                onClick = onDonateClick,
+            )
+        }
     }
 }
 
-/** 捕获单行自己的绘制；材质、字体和按压反馈仍由原设置行负责。 */
+/** 登记条目到详情页的共享边界。 */
 @Composable
 private fun SettingsCategoryContainerOrigin(
     category: SettingsRootCategory,
     first: Boolean,
     onClick: () -> Unit,
-    content: @Composable (() -> Unit) -> Unit,
+    content: @Composable (Modifier, () -> Unit) -> Unit,
 ) {
-    val sources = LocalSettingsContainerSources.current
-    val owner = LocalSettingsContainerOwner.current
-    if (sources == null || owner == null) {
-        content(onClick)
-        return
-    }
-    val target = resolveSettingsCategoryNavKey(category)
-    val anchor = remember(category, sources, owner) {
-        sources.sources[target]?.takeIf { it.owner == owner }?.anchor ?: SettingsContainerAnchor()
-    }
-    val layer = androidx.compose.ui.graphics.rememberGraphicsLayer()
-    val roundedGroup = LocalAppUiStyle.current == AppUiStyle.MIUIX
-    // 首页 MD3 使用平铺分组；Miuix 沿用卡片在各玻璃状态下的实际底色。
-    val color = if (roundedGroup) {
-        com.android.purebilibili.core.ui.components.adaptivePreferenceGroupContainerColor()
-    } else AppSurfaceTokens.groupedListContainer()
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val groupRadius = rememberAdaptiveListVisualCapabilities().componentSpec.groupCornerRadiusDp
-    val topRadius = if (first && roundedGroup) with(density) { groupRadius.dp.toPx() } else 0f
-    SideEffect {
-        // 深层子页可能让来源行退出组合；重建后将同一导航来源重新绑定到新图层。
-        sources.sources[target]?.takeIf { it.anchor === anchor }?.layer = layer
-    }
-    DisposableEffect(anchor) {
-        onDispose { anchor.detach() }
-    }
-    Box(Modifier.fillMaxWidth()
-        .onGloballyPositioned(anchor::update)
-        .drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            anchor.recorded = true
-            if (sources.sources[target]?.takeIf { it.anchor === anchor }?.returnInFlight?.invoke() != true) {
-                drawLayer(layer)
-            }
-        }
-    ) {
-        content {
-            sources.capture(target, owner, anchor, layer, color, topRadius, 0f)
-            onClick()
-        }
-    }
+    SettingsNavigationContainerOrigin(
+        target = resolveSettingsCategoryNavKey(category),
+        onClick = onClick,
+        first = first,
+        last = false,
+        flatGroup = LocalAppUiStyle.current != AppUiStyle.MIUIX,
+        content = content,
+    )
 }
 
 @Composable
@@ -331,6 +358,7 @@ private fun SettingsRootCategoryRow(
     iconSizeDp: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentModifier: Modifier = Modifier,
 ) {
     val visualSpec = resolveSettingsVisualSpec()
     val effectiveIconTint = rememberAdaptivePreferenceIconContainerColor(iconTint)
@@ -339,6 +367,8 @@ private fun SettingsRootCategoryRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
+            // 按压反馈留在原列表，只有行内容进入共享叠层。
+            .then(contentModifier)
             .padding(
                 horizontal = 16.dp,
                 vertical = visualSpec.categoryRowVerticalPadding,
@@ -384,7 +414,7 @@ private fun SettingsRootCategoryRow(
             )
         }
         AppIcon(
-            imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_right_24),
+            imageVector = rememberSettingsVector(R.drawable.ph_caret_right_24, R.drawable.ms_keyboard_arrow_right_24),
             contentDescription = null,
             tint = AppContentColors.secondaryText().copy(alpha = 0.55f),
             modifier = Modifier.size(14.dp),
@@ -444,9 +474,10 @@ internal fun SettingsRootCategoryEntranceSection(
 internal fun SettingsRootCategoryContent(
     category: SettingsRootCategory,
     actions: SettingsRootCategoryActions,
-    state: SettingsRootCategoryState
+    state: SettingsRootCategoryState,
+    onAboutHeaderAppearanceClick: () -> Unit = {},
+    onAboutHeroHeightChanged: (Int) -> Unit = {},
 ) {
-    val nearbyHandoff = com.android.purebilibili.feature.nearby.LocalNearbyHandoff.current
     val resolvedCategory = canonicalSettingsRootCategory(category)
     Column {
         when (resolvedCategory) {
@@ -454,7 +485,8 @@ internal fun SettingsRootCategoryContent(
             SettingsRootCategory.COMMENTS_CONTENT,
             SettingsRootCategory.MESSAGE_NOTIFICATION,
             SettingsRootCategory.VIDEO_DECODER,
-            SettingsRootCategory.GLASS_ADVANCED -> Unit
+            SettingsRootCategory.GLASS_ADVANCED,
+            SettingsRootCategory.ANIMATION_HAPTICS -> Unit
             SettingsRootCategory.PLAYER_DIAGNOSTICS -> {
                 SettingsDetailGroup(title = "应用日志") {
                     DiagnosticsSection(
@@ -471,7 +503,7 @@ internal fun SettingsRootCategoryContent(
             }
             SettingsRootCategory.APPEARANCE_THEME -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "外观与主题") {
+                    SettingsDetailGroup(title = "显示样式") {
                         SettingsDetailEntrySection(
                             entries = listOf(
                                 SettingsDetailEntry(
@@ -490,21 +522,7 @@ internal fun SettingsRootCategoryContent(
                 }
             }
             SettingsRootCategory.PLAYBACK_QUALITY -> {
-                // 分类入口直跳播放器与画质页；此页仅保留搜索叶子结果落地的分组。
-                if (com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED) {
-                    SettingsRootCategoryEntranceSection {
-                        SettingsDetailGroup(title = "跨设备播放") {
-                            SettingsDetailEntrySection(entries = listOf(
-                                SettingsDetailEntry(
-                                    target = SettingsSearchTarget.NEARBY_HANDOFF,
-                                    title = settingsDestinationCopy(SettingsSearchTarget.NEARBY_HANDOFF).title,
-                                    value = settingsDestinationCopy(SettingsSearchTarget.NEARBY_HANDOFF).summary,
-                                    onClick = { nearbyHandoff?.openDevices?.invoke() },
-                                ),
-                            ))
-                        }
-                    }
-                }
+                // 分类入口直跳播放器与画质页，跨设备播放（设备接力）唯一入口位于 PlaybackSettingsScreen。
             }
             SettingsRootCategory.HOME_RECOMMENDATION -> {
                 // 推荐流与动态条目统一在「首页与推荐」页的「推荐与动态」分组渲染,
@@ -547,44 +565,27 @@ internal fun SettingsRootCategoryContent(
                         )
                     }
                 }
-                SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "交互与动效") {
-                        SettingsDetailEntrySection(
-                            entries = listOf(
-                                SettingsDetailEntry(
-                                    target = SettingsSearchTarget.ANIMATION,
-                                    title = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).title,
-                                    value = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).summary,
-                                    openFocus = SettingsSceneDetailFocus(
-                                        SettingsSearchTarget.ANIMATION,
-                                        SettingsSearchFocusIds.ANIMATION_START,
-                                    ),
-                                    onClick = actions.onAnimationClick,
-                                ),
-                            ),
-                        )
-                    }
-                }
             }
             SettingsRootCategory.PRIVACY_PERMISSION -> {
                 SettingsRootCategoryEntranceSection {
-                    // 分组名描述内容范围,不复读分类名,避免"隐私与权限里还有隐私与权限"。
-                    SettingsDetailGroup(title = "历史记录与权限") {
-                        PrivacySection(
-                            privacyModeEnabled = state.privacyModeEnabled,
-                            searchSuggestionsEnabled = state.searchSuggestionsEnabled,
-                            privacyContentAuthenticationEnabled = state.privacyContentAuthenticationEnabled,
-                            onPrivacyModeChange = actions.onPrivacyModeChange,
-                            onSearchSuggestionsChange = actions.onSearchSuggestionsChange,
-                            onPrivacyContentAuthenticationChange = actions.onPrivacyContentAuthenticationChange,
-                            onPermissionClick = actions.onPermissionClick,
-                            onSpacePrivacyClick = actions.onSpacePrivacyClick,
-                            onLoginActivityClick = actions.onLoginActivityClick,
-                            onMessageNotificationClick = actions.onMessageNotificationClick,
-                            onBlockedListClick = actions.onBlockedListClick,
-                            onCommentFraudHistoryClick = actions.onCommentFraudHistoryClick // [New]
-                        )
-                    }
+                    PrivacySection(
+                        privacyModeEnabled = state.privacyModeEnabled,
+                        searchSuggestionsEnabled = state.searchSuggestionsEnabled,
+                        privacyContentAuthenticationEnabled = state.privacyContentAuthenticationEnabled,
+                        crashTrackingEnabled = state.crashTrackingEnabled,
+                        analyticsEnabled = state.analyticsEnabled,
+                        onPrivacyModeChange = actions.onPrivacyModeChange,
+                        onSearchSuggestionsChange = actions.onSearchSuggestionsChange,
+                        onPrivacyContentAuthenticationChange = actions.onPrivacyContentAuthenticationChange,
+                        onCrashTrackingChange = actions.onCrashTrackingChange,
+                        onAnalyticsChange = actions.onAnalyticsChange,
+                        onPermissionClick = actions.onPermissionClick,
+                        onSpacePrivacyClick = actions.onSpacePrivacyClick,
+                        onLoginActivityClick = actions.onLoginActivityClick,
+                        onMessageNotificationClick = actions.onMessageNotificationClick,
+                        onBlockedListClick = actions.onBlockedListClick,
+                        onCommentFraudHistoryClick = actions.onCommentFraudHistoryClick
+                    )
                 }
             }
             SettingsRootCategory.STORAGE_BACKUP -> {
@@ -631,24 +632,6 @@ internal fun SettingsRootCategoryContent(
                                         SettingsSearchFocusIds.APPEARANCE_THEME,
                                     ),
                                     onClick = actions.onAppearanceClick
-                                )
-                            )
-                        )
-                    }
-                }
-                SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "动效") {
-                        SettingsDetailEntrySection(
-                            entries = listOf(
-                                SettingsDetailEntry(
-                                    target = SettingsSearchTarget.ANIMATION,
-                                    title = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).title,
-                                    value = settingsDestinationCopy(SettingsSearchTarget.ANIMATION).summary,
-                                    openFocus = SettingsSceneDetailFocus(
-                                        SettingsSearchTarget.ANIMATION,
-                                        SettingsSearchFocusIds.ANIMATION_START,
-                                    ),
-                                    onClick = actions.onAnimationClick
                                 )
                             )
                         )
@@ -792,114 +775,39 @@ internal fun SettingsRootCategoryContent(
                     }
                 }
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "隐私与安全") {
-                        PrivacySection(
-                            privacyModeEnabled = state.privacyModeEnabled,
-                            searchSuggestionsEnabled = state.searchSuggestionsEnabled,
-                            privacyContentAuthenticationEnabled = state.privacyContentAuthenticationEnabled,
-                            onPrivacyModeChange = actions.onPrivacyModeChange,
-                            onSearchSuggestionsChange = actions.onSearchSuggestionsChange,
-                            onPrivacyContentAuthenticationChange = actions.onPrivacyContentAuthenticationChange,
-                            onPermissionClick = actions.onPermissionClick,
-                            onSpacePrivacyClick = actions.onSpacePrivacyClick,
-                            onLoginActivityClick = actions.onLoginActivityClick,
-                            onMessageNotificationClick = actions.onMessageNotificationClick,
-                            onBlockedListClick = actions.onBlockedListClick,
-                            onCommentFraudHistoryClick = actions.onCommentFraudHistoryClick // [New]
-                        )
-                    }
+                    PrivacySection(
+                        privacyModeEnabled = state.privacyModeEnabled,
+                        searchSuggestionsEnabled = state.searchSuggestionsEnabled,
+                        privacyContentAuthenticationEnabled = state.privacyContentAuthenticationEnabled,
+                        crashTrackingEnabled = state.crashTrackingEnabled,
+                        analyticsEnabled = state.analyticsEnabled,
+                        onPrivacyModeChange = actions.onPrivacyModeChange,
+                        onSearchSuggestionsChange = actions.onSearchSuggestionsChange,
+                        onPrivacyContentAuthenticationChange = actions.onPrivacyContentAuthenticationChange,
+                        onCrashTrackingChange = actions.onCrashTrackingChange,
+                        onAnalyticsChange = actions.onAnalyticsChange,
+                        onPermissionClick = actions.onPermissionClick,
+                        onSpacePrivacyClick = actions.onSpacePrivacyClick,
+                        onLoginActivityClick = actions.onLoginActivityClick,
+                        onMessageNotificationClick = actions.onMessageNotificationClick,
+                        onBlockedListClick = actions.onBlockedListClick,
+                        onCommentFraudHistoryClick = actions.onCommentFraudHistoryClick
+                    )
                 }
             }
             SettingsRootCategory.SYSTEM_ABOUT -> {
+                SettingsAboutCategoryContent(
+                    actions = actions,
+                    state = state,
+                    onHeaderAppearanceClick = onAboutHeaderAppearanceClick,
+                    onHeroHeightChanged = onAboutHeroHeightChanged,
+                )
+            }
+            SettingsRootCategory.GAMEPAD_CONTROL -> {
                 SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "问题排查") {
-                        DiagnosticsSection(
-                            crashTrackingEnabled = state.crashTrackingEnabled,
-                            analyticsEnabled = state.analyticsEnabled,
-                            enhancedDiagnosticLoggingEnabled = state.enhancedDiagnosticLoggingEnabled,
-                            onCrashTrackingChange = actions.onCrashTrackingChange,
-                            onAnalyticsChange = actions.onAnalyticsChange,
-                            onEnhancedDiagnosticLoggingChange = actions.onEnhancedDiagnosticLoggingChange,
-                            onExportLogsClick = actions.onExportLogsClick,
-                        )
-                        SettingsAdaptiveDivider()
-                        SettingsDetailEntrySection(
-                            entries = listOf(
-                                SettingsDetailEntry(
-                                    target = SettingsSearchTarget.DIAGNOSTICS,
-                                    title = "播放器诊断",
-                                    value = "出现黑屏、卡顿或画质切换失败时用于排查问题",
-                                    openFocus = SettingsSceneDetailFocus(
-                                        SettingsSearchTarget.PLAYBACK,
-                                        SettingsSearchFocusIds.PLAYBACK_DEBUG,
-                                    ),
-                                    onClick = actions.onPlaybackClick,
-                                ),
-                            ),
-                        )
-                    }
-                }
-                SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "帮助与工具") {
-                        SupportToolsSection(
-                            onTipsClick = actions.onTipsClick,
-                            onOpenLinksClick = actions.onOpenLinksClick,
-                        )
-                    }
-                }
-                SettingsRootCategoryEntranceSection {
-                    SettingsDetailGroup(title = "应用信息") {
-                        var showUserAgreement by remember { mutableStateOf(false) }
-                        SettingClickableItem(
-                            icon = rememberMaterialSymbol(R.drawable.ms_gavel_24),
-                            title = "用户协议与隐私政策",
-                            value = "查看全文",
-                            onClick = { showUserAgreement = true },
-                        )
-                        SettingsAdaptiveDivider()
-                        if (showUserAgreement) {
-                            com.android.purebilibili.feature.agreement.UserAgreementReviewDialog(
-                                onDismiss = { showUserAgreement = false },
-                            )
-                        }
-                        AboutSection(
-                            versionName = state.versionName,
-                            appIconKey = state.appIcon,
-                            easterEggEnabled = state.easterEggEnabled,
-                            onLicenseClick = actions.onLicenseClick,
-                            onGithubClick = actions.onGithubClick,
-                            onVerificationClick = actions.onVerificationClick,
-                            onBuildSourceClick = actions.onBuildSourceClick,
-                            onBuildFingerprintClick = actions.onBuildFingerprintClick,
-                            onCheckUpdateClick = actions.onCheckUpdateClick,
-                            onViewReleaseNotesClick = actions.onViewReleaseNotesClick,
-                            autoCheckUpdateEnabled = state.autoCheckUpdateEnabled,
-                            onAutoCheckUpdateChange = actions.onAutoCheckUpdateChange,
-                            appUpdateChannel = state.appUpdateChannel,
-                            onAppUpdateChannelChange = actions.onAppUpdateChannelChange,
-                            onVersionClick = actions.onVersionClick,
-                            onReplayOnboardingClick = actions.onReplayOnboardingClick,
-                            onEasterEggChange = actions.onEasterEggChange,
-                            updateStatusText = state.updateStatusText,
-                            isCheckingUpdate = state.isCheckingUpdate,
-                            verificationLabel = state.verificationLabel,
-                            verificationSubtitle = state.verificationSubtitle,
-                            buildSourceValue = state.buildSourceValue,
-                            buildSourceSubtitle = state.buildSourceSubtitle,
-                            buildFingerprintValue = state.buildFingerprintValue,
-                            buildFingerprintCopyValue = state.buildFingerprintCopyValue,
-                            buildFingerprintSubtitle = state.buildFingerprintSubtitle,
-                            versionClickCount = state.versionClickCount,
-                            versionClickThreshold = state.versionClickThreshold
-                        )
-                    }
-                }
-                SettingsRootCategoryEntranceSection {
-                    ReleaseChannelPinnedCard(
-                        onGithubClick = actions.onGithubClick,
-                        onTelegramClick = actions.onTelegramClick,
-                        onTelegramGroupClick = actions.onTelegramGroupClick,
-                        onDisclaimerClick = actions.onDisclaimerClick
+                    com.android.purebilibili.feature.settings.GamepadControlSettingsBody(
+                        showMasterSwitch = true,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
             }
@@ -908,13 +816,157 @@ internal fun SettingsRootCategoryContent(
 }
 
 @Composable
+private fun SettingsAboutCategoryContent(
+    actions: SettingsRootCategoryActions,
+    state: SettingsRootCategoryState,
+    onHeaderAppearanceClick: () -> Unit,
+    onHeroHeightChanged: (Int) -> Unit,
+) {
+    val performance: @Composable () -> Unit = {
+        SettingsRootCategoryEntranceSection {
+            SettingsDetailGroup(title = com.android.purebilibili.core.performance.PERFORMANCE_CAPTURE_SECTION_TITLE) {
+                PerformanceCaptureSection(
+                    onOpenMemory = actions.onProcessMemoryClick,
+                    onOpenHistory = actions.onPerformanceHistoryClick,
+                )
+            }
+        }
+    }
+    val diagnostics: @Composable () -> Unit = {
+        SettingsRootCategoryEntranceSection {
+            SettingsDetailGroup(title = "问题排查") {
+                DiagnosticsSection(
+                    crashTrackingEnabled = state.crashTrackingEnabled,
+                    analyticsEnabled = state.analyticsEnabled,
+                    enhancedDiagnosticLoggingEnabled = state.enhancedDiagnosticLoggingEnabled,
+                    onCrashTrackingChange = actions.onCrashTrackingChange,
+                    onAnalyticsChange = actions.onAnalyticsChange,
+                    onEnhancedDiagnosticLoggingChange = actions.onEnhancedDiagnosticLoggingChange,
+                    onExportLogsClick = actions.onExportLogsClick,
+                )
+                if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else {
+                    SettingsAdaptiveDivider()
+                }
+                SettingsDetailEntrySection(
+                    entries = listOf(
+                        SettingsDetailEntry(
+                            target = SettingsSearchTarget.DIAGNOSTICS,
+                            title = "播放器诊断",
+                            value = "出现黑屏、卡顿或画质切换失败时用于排查问题",
+                            openFocus = SettingsSceneDetailFocus(
+                                SettingsSearchTarget.PLAYBACK,
+                                SettingsSearchFocusIds.PLAYBACK_DEBUG,
+                            ),
+                            onClick = actions.onPlaybackClick,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+    val help: @Composable () -> Unit = {
+        SettingsRootCategoryEntranceSection {
+            SettingsDetailGroup(title = "帮助与工具") {
+                SupportToolsSection(
+                    onTipsClick = actions.onTipsClick,
+                    onKeyboardShortcutsClick = actions.onKeyboardShortcutsClick,
+                    onOpenLinksClick = actions.onOpenLinksClick,
+                )
+            }
+        }
+    }
+    val about: @Composable () -> Unit = {
+        AboutSection(
+            versionName = state.versionName,
+            appIconKey = state.appIcon,
+            easterEggEnabled = state.easterEggEnabled,
+            onLicenseClick = actions.onLicenseClick,
+            onGithubClick = actions.onGithubClick,
+            onVerificationClick = actions.onVerificationClick,
+            onBuildSourceClick = actions.onBuildSourceClick,
+            onBuildFingerprintClick = actions.onBuildFingerprintClick,
+            onCheckUpdateClick = actions.onCheckUpdateClick,
+            onViewReleaseNotesClick = actions.onViewReleaseNotesClick,
+            autoCheckUpdateEnabled = state.autoCheckUpdateEnabled,
+            onAutoCheckUpdateChange = actions.onAutoCheckUpdateChange,
+            appUpdateChannel = state.appUpdateChannel,
+            onAppUpdateChannelChange = actions.onAppUpdateChannelChange,
+            onVersionClick = actions.onVersionClick,
+            onReplayOnboardingClick = actions.onReplayOnboardingClick,
+            onEasterEggChange = actions.onEasterEggChange,
+            updateStatusText = state.updateStatusText,
+            isCheckingUpdate = state.isCheckingUpdate,
+            verificationLabel = state.verificationLabel,
+            verificationSubtitle = state.verificationSubtitle,
+            buildSourceValue = state.buildSourceValue,
+            buildSourceSubtitle = state.buildSourceSubtitle,
+            buildFingerprintValue = state.buildFingerprintValue,
+            buildFingerprintCopyValue = state.buildFingerprintCopyValue,
+            buildFingerprintSubtitle = state.buildFingerprintSubtitle,
+            versionClickCount = state.versionClickCount,
+            versionClickThreshold = state.versionClickThreshold,
+            onMiuixHeroHeightChanged = onHeroHeightChanged,
+            afterOverview = {
+                AboutCommunitySection(
+                    onTelegramClick = actions.onTelegramClick,
+                    onTelegramGroupClick = actions.onTelegramGroupClick,
+                    onDisclaimerClick = actions.onDisclaimerClick,
+                )
+            },
+        )
+    }
+    val agreement: @Composable () -> Unit = {
+        var showUserAgreement by remember { mutableStateOf(false) }
+        SettingClickableItem(
+            icon = rememberSettingsVector(R.drawable.ph_scales_24, R.drawable.ms_gavel_24),
+            title = "用户协议与隐私政策",
+            value = "查看全文",
+            onClick = { showUserAgreement = true },
+        )
+        if (showUserAgreement) {
+            com.android.purebilibili.feature.agreement.UserAgreementReviewDialog(
+                onDismiss = { showUserAgreement = false },
+            )
+        }
+    }
+    val pageContent: @Composable (() -> Unit) -> Unit = { onHeaderAppearanceClick ->
+        about()
+        help()
+        SettingsDetailGroup(title = "协议与隐私") {
+            SettingsCardGroup { agreement() }
+        }
+        diagnostics()
+        performance()
+        SettingsDetailGroup(title = "页面外观") {
+            SettingsCardGroup {
+                SettingClickableItem(
+                    icon = rememberSettingsSemanticIcon(
+                        if (LocalAppUiStyle.current == AppUiStyle.MIUIX) SettingsIconRole.APPEARANCE
+                        else SettingsIconRole.ABOUT_CARD_SHAPE,
+                    ),
+                    title = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) "自定义背景" else "自定义卡片形状",
+                    subtitle = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) "调整关于页渐变与柔光" else "调整关于页卡片的四角形状",
+                    onClick = onHeaderAppearanceClick,
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+    pageContent(onHeaderAppearanceClick)
+}
+
+@Composable
 fun SupportToolsSection(
     onTipsClick: () -> Unit,
+    onKeyboardShortcutsClick: () -> Unit,
     onOpenLinksClick: () -> Unit,
 ) {
     val tipsVisual = rememberSettingsEntryVisual(SettingsSearchTarget.TIPS)
+    val keyboardShortcutsVisual = rememberSettingsEntryVisual(SettingsSearchTarget.KEYBOARD_SHORTCUTS)
     val openLinksVisual = rememberSettingsEntryVisual(SettingsSearchTarget.OPEN_LINKS)
-    val siblingTints = rememberSettingsSiblingIconTints(2, paletteOffset = 1)
+    val siblingTints = rememberSettingsSiblingIconTints(3, paletteOffset = 1)
 
     SettingsCardGroup {
         SettingClickableItem(
@@ -927,12 +979,21 @@ fun SupportToolsSection(
         )
         SettingsAdaptiveDivider()
         SettingClickableItem(
+            icon = keyboardShortcutsVisual.icon,
+            iconPainter = keyboardShortcutsVisual.iconResId?.let { painterResource(id = it) },
+            title = settingsDestinationCopy(SettingsSearchTarget.KEYBOARD_SHORTCUTS).title,
+            subtitle = settingsDestinationCopy(SettingsSearchTarget.KEYBOARD_SHORTCUTS).summary,
+            onClick = onKeyboardShortcutsClick,
+            iconTint = siblingTints[1]
+        )
+        SettingsAdaptiveDivider()
+        SettingClickableItem(
             icon = openLinksVisual.icon,
             iconPainter = openLinksVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.OPEN_LINKS).title,
             value = settingsDestinationCopy(SettingsSearchTarget.OPEN_LINKS).summary,
             onClick = onOpenLinksClick,
-            iconTint = siblingTints[1]
+            iconTint = siblingTints[2]
         )
     }
 }
@@ -945,7 +1006,7 @@ fun ReleaseChannelPinnedCard(
     onDisclaimerClick: () -> Unit
 ) {
     val disclaimerTint = rememberAdaptivePreferenceIconTint(AppContentColors.accent())
-    val releaseChannelIcon = rememberAppShareIcon()
+    val releaseChannelIcon = rememberSettingsVector(R.drawable.ph_share_network_24) { rememberAppShareIcon() }
     AppCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1070,7 +1131,7 @@ fun FeedApiSection(
     val visibilityIcon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_TAB_VISIBILITY)
     val previewTextIcon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_PREVIEW_TEXT)
     val imageLayoutIcon = rememberSettingsSemanticIcon(SettingsIconRole.GRID_COLUMNS)
-    val topBarCollapseIcon = rememberSettingsSemanticIcon(SettingsIconRole.NAVIGATION)
+    val topBarCollapseIcon = rememberSettingsSemanticIcon(SettingsIconRole.HEADER_COLLAPSE)
     val commentPreviewIcon = rememberSettingsSemanticIcon(SettingsIconRole.INTERACTION_COMMENT)
     SettingsCardGroup {
         SettingsSingleChoicePreference(
@@ -1302,45 +1363,19 @@ private fun FeedDynamicTabVisibilityItem(
 
 
 @Composable
-fun PrivacySection(
-    privacyModeEnabled: Boolean,
-    searchSuggestionsEnabled: Boolean,
-    privacyContentAuthenticationEnabled: Boolean,
-    onPrivacyModeChange: (Boolean) -> Unit,
-    onSearchSuggestionsChange: (Boolean) -> Unit,
-    onPrivacyContentAuthenticationChange: (Boolean) -> Unit,
-    onPermissionClick: () -> Unit,
-    onSpacePrivacyClick: () -> Unit,
-    onLoginActivityClick: () -> Unit,
-    onMessageNotificationClick: () -> Unit,
-    onBlockedListClick: () -> Unit, // [New]
-    onCommentFraudHistoryClick: () -> Unit // [New]
-) {
+internal fun SearchLandingPreferencesSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val searchHintEnabled by remember(context) {
         com.android.purebilibili.core.store.SearchHintSettingsStore.isEnabled(context)
     }.collectAsStateWithLifecycle(initialValue = true)
-    val personalRecapEnabled by remember(context) {
-        SettingsManager.getSubscriptionRecapEnabled(context)
-    }.collectAsStateWithLifecycle(initialValue = false)
-    val siblingTints = rememberSettingsSiblingIconTints(4, paletteOffset = 4)
-    val permissionVisual = rememberSettingsEntryVisual(SettingsSearchTarget.PERMISSION)
-    val spacePrivacyVisual = rememberSettingsEntryVisual(SettingsSearchTarget.SPACE_PRIVACY)
-    val loginActivityVisual = rememberSettingsEntryVisual(SettingsSearchTarget.LOGIN_ACTIVITY)
-    val messageNotificationVisual =
-        rememberSettingsEntryVisual(SettingsSearchTarget.MESSAGE_NOTIFICATION)
-    val blockedListVisual = rememberSettingsEntryVisual(SettingsSearchTarget.BLOCKED_LIST)
-    val historyIcon = rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_HISTORY)
-    val searchRecommendationIcon = rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_SEARCH_RECOMMENDATION)
-    val personalRecapIcon = rememberSettingsSemanticIcon(SettingsIconRole.PERSONAL_RECAP)
-    val contentAuthenticationIcon = rememberSettingsSemanticIcon(
-        SettingsIconRole.PRIVACY_CONTENT_AUTHENTICATION,
-    )
-
+    val searchSuggestionsEnabled by remember(context) {
+        SettingsManager.getSearchSuggestionsEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val showHotControl by SettingsManager.getSearchLandingSectionVisible(context, 0).collectAsStateWithLifecycle(initialValue = true)
     val showHistoryControl by SettingsManager.getSearchLandingSectionVisible(context, 1).collectAsStateWithLifecycle(initialValue = true)
     val showDiscoverControl by SettingsManager.getSearchLandingSectionVisible(context, 2).collectAsStateWithLifecycle(initialValue = true)
+    val searchRecommendationIcon = rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_SEARCH_RECOMMENDATION)
 
     SettingsCardGroup {
         listOf(
@@ -1375,96 +1410,354 @@ fun PrivacySection(
                     com.android.purebilibili.core.store.SearchHintSettingsStore.setEnabled(context, enabled)
                 }
             },
-            iconTint = siblingTints[0],
+            iconTint = AppContentColors.secondaryText(),
         )
         SettingsAdaptiveDivider()
-
         SettingsItemAnchor("privacy.search_suggestions_enabled") {
             SettingSwitchItem(
                 icon = searchRecommendationIcon,
                 title = settingItemTitle("privacy.search_suggestions_enabled"),
                 subtitle = "开启时使用官方搜索推荐；关闭后改用公开热搜词",
                 checked = searchSuggestionsEnabled,
-                onCheckedChange = onSearchSuggestionsChange,
-                iconTint = siblingTints[0],
+                onCheckedChange = { enabled ->
+                    scope.launch { SettingsManager.setSearchSuggestionsEnabled(context, enabled) }
+                },
+                iconTint = AppContentColors.secondaryText(),
             )
         }
-        SettingsAdaptiveDivider()
-        SettingsItemAnchor("privacy.privacy_mode_enabled") {
-            SettingSwitchItem(
-                icon = historyIcon,
-                title = settingItemTitle("privacy.privacy_mode_enabled"),
-                subtitle = "开启后不再新增播放和搜索历史，已有记录不会被删除",
-                checked = privacyModeEnabled,
-                onCheckedChange = onPrivacyModeChange,
-                iconTint = siblingTints[0]
-            )
-        }
-        SettingsAdaptiveDivider()
+    }
+}
+
+@Composable
+internal fun NetworkProxySection() {
+    val context = LocalContext.current
+    val siblingTints = rememberSettingsSiblingIconTints(2, paletteOffset = 2)
+    val proxySettings by NetworkProxyStore.settings.collectAsStateWithLifecycle(
+        initialValue = NetworkProxyStore.getSync(context)
+    )
+    var showProxyDialog by remember { mutableStateOf(false) }
+
+    SettingsCardGroup {
         SettingSwitchItem(
-            icon = personalRecapIcon,
-            title = "我的回顾",
-            subtitle = "在历史页显示阅读与观看统计、趋势图和最近爱看的 UP 主",
-            checked = personalRecapEnabled,
+            icon = rememberSettingsVector(R.drawable.ph_tree_structure_24, R.drawable.ms_lan_24),
+            title = "网络代理",
+            subtitle = formatAppHttpProxySummary(proxySettings) +
+                "（作用于应用内网络请求；视频播放始终直连）",
+            checked = proxySettings.enabled,
             onCheckedChange = { enabled ->
-                scope.launch { SettingsManager.setSubscriptionRecapEnabled(context, enabled) }
+                if (enabled && !isAppHttpProxyConfigured(proxySettings)) {
+                    showProxyDialog = true
+                } else {
+                    NetworkProxyStore.save(context, proxySettings.copy(enabled = enabled))
+                }
             },
             iconTint = siblingTints[0],
         )
         SettingsAdaptiveDivider()
-        SettingsItemAnchor("privacy.privacy_content_authentication_enabled") {
+        SettingClickableItem(
+            icon = rememberSettingsVector(R.drawable.ph_graph_24, R.drawable.ms_hub_24),
+            title = "代理地址",
+            value = formatAppHttpProxyEndpoint(proxySettings),
+            subtitle = "配置代理主机与端口，例如 127.0.0.1 和 7890",
+            onClick = { showProxyDialog = true },
+            iconTint = siblingTints[1],
+        )
+    }
+
+    if (showProxyDialog) {
+        NetworkProxyEditDialog(
+            initial = proxySettings,
+            onDismiss = { showProxyDialog = false },
+            onConfirm = { next ->
+                NetworkProxyStore.save(context, next)
+                showProxyDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+internal fun TelemetryConsentSection(
+    crashTrackingEnabled: Boolean,
+    analyticsEnabled: Boolean,
+    onCrashTrackingChange: (Boolean) -> Unit,
+    onAnalyticsChange: (Boolean) -> Unit,
+) {
+    val siblingTints = rememberSettingsSiblingIconTints(4, paletteOffset = 5)
+    val globalTelemetryEnabled = resolveGlobalTelemetryEnabled(
+        crashTrackingEnabled = crashTrackingEnabled,
+        analyticsEnabled = analyticsEnabled,
+    )
+    var showDisclosureDialog by remember { mutableStateOf(false) }
+
+    SettingsCardGroup {
+        SettingsItemAnchor(TELEMETRY_GLOBAL_SETTING_ID) {
             SettingSwitchItem(
-                icon = contentAuthenticationIcon,
-                title = settingItemTitle("privacy.privacy_content_authentication_enabled"),
-                subtitle = "进入收藏、历史等页面前使用指纹、人脸或锁屏密码确认身份",
-                checked = privacyContentAuthenticationEnabled,
-                onCheckedChange = onPrivacyContentAuthenticationChange,
-                iconTint = siblingTints[1]
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.TELEMETRY_PRIVACY),
+                title = "遥测与数据收集",
+                subtitle = resolveGlobalTelemetrySubtitle(
+                    crashTrackingEnabled = crashTrackingEnabled,
+                    analyticsEnabled = analyticsEnabled,
+                ),
+                checked = globalTelemetryEnabled,
+                onCheckedChange = { enabled ->
+                    onCrashTrackingChange(enabled)
+                    onAnalyticsChange(enabled)
+                },
+                iconTint = siblingTints[0],
+            )
+        }
+        SettingsAdaptiveDivider()
+        SettingsItemAnchor("diagnostics.crash_tracking_enabled") {
+            SettingSwitchItem(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.CRASH_TRACKING),
+                title = settingItemTitle("diagnostics.crash_tracking_enabled"),
+                subtitle = "收集设备型号、系统版本与崩溃堆栈，用于定位闪退问题；可随时关闭",
+                checked = crashTrackingEnabled,
+                onCheckedChange = onCrashTrackingChange,
+                iconTint = siblingTints[1],
+            )
+        }
+        SettingsAdaptiveDivider()
+        SettingsItemAnchor("diagnostics.analytics_enabled") {
+            SettingSwitchItem(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.ANALYTICS),
+                title = settingItemTitle("diagnostics.analytics_enabled"),
+                subtitle = "收集匿名日活、页面类型与基础功能次数，不含账号或观看内容；可随时关闭",
+                checked = analyticsEnabled,
+                onCheckedChange = onAnalyticsChange,
+                iconTint = siblingTints[2],
             )
         }
         SettingsAdaptiveDivider()
         SettingClickableItem(
-            icon = spacePrivacyVisual.icon,
-            iconPainter = spacePrivacyVisual.iconResId?.let { painterResource(id = it) },
-            title = settingsDestinationCopy(SettingsSearchTarget.SPACE_PRIVACY).title,
-            subtitle = settingsDestinationCopy(SettingsSearchTarget.SPACE_PRIVACY).summary,
-            onClick = onSpacePrivacyClick,
-            iconTint = spacePrivacyVisual.iconTint,
+            icon = rememberSettingsVector(R.drawable.ph_info_24, R.drawable.ms_info_24),
+            title = "收集的信息说明",
+            subtitle = "查看具体收集哪些信息、绝不收集的内容以及关闭方式",
+            onClick = { showDisclosureDialog = true },
+            iconTint = siblingTints[3],
         )
-        SettingsAdaptiveDivider()
-        SettingClickableItem(
-            icon = loginActivityVisual.icon,
-            iconPainter = loginActivityVisual.iconResId?.let { painterResource(id = it) },
-            title = settingsDestinationCopy(SettingsSearchTarget.LOGIN_ACTIVITY).title,
-            subtitle = settingsDestinationCopy(SettingsSearchTarget.LOGIN_ACTIVITY).summary,
-            onClick = onLoginActivityClick,
-            iconTint = loginActivityVisual.iconTint,
+    }
+
+    if (showDisclosureDialog) {
+        val scrollState = rememberScrollState()
+        AppAlertDialog(
+            onDismissRequest = { showDisclosureDialog = false },
+            title = { AppText("遥测与数据收集说明", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TELEMETRY_DISCLOSURE_SECTIONS.forEach { section ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AppText(
+                                text = section.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppContentColors.primaryText(),
+                            )
+                            section.items.forEach { line ->
+                                AppText(
+                                    text = "• $line",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                AppDialogAction(onClick = { showDisclosureDialog = false }) {
+                    AppText("知道了")
+                }
+            },
+            dismissButton = if (globalTelemetryEnabled) {
+                {
+                    AppDialogAction(
+                        onClick = {
+                            onCrashTrackingChange(false)
+                            onAnalyticsChange(false)
+                            showDisclosureDialog = false
+                        },
+                    ) {
+                        AppText("关闭全部遥测")
+                    }
+                }
+            } else {
+                null
+            },
         )
-        SettingsAdaptiveDivider()
-        SettingClickableItem(
-            icon = permissionVisual.icon,
-            iconPainter = permissionVisual.iconResId?.let { painterResource(id = it) },
-            title = settingsDestinationCopy(SettingsSearchTarget.PERMISSION).title,
-            onClick = onPermissionClick,
-            iconTint = siblingTints[2]
+    }
+}
+
+@Composable
+fun PrivacySection(
+    privacyModeEnabled: Boolean,
+    searchSuggestionsEnabled: Boolean,
+    privacyContentAuthenticationEnabled: Boolean,
+    crashTrackingEnabled: Boolean = false,
+    analyticsEnabled: Boolean = false,
+    onPrivacyModeChange: (Boolean) -> Unit,
+    onSearchSuggestionsChange: (Boolean) -> Unit,
+    onPrivacyContentAuthenticationChange: (Boolean) -> Unit,
+    onCrashTrackingChange: (Boolean) -> Unit = {},
+    onAnalyticsChange: (Boolean) -> Unit = {},
+    onPermissionClick: () -> Unit,
+    onSpacePrivacyClick: () -> Unit,
+    onLoginActivityClick: () -> Unit,
+    onMessageNotificationClick: () -> Unit,
+    onBlockedListClick: () -> Unit,
+    onCommentFraudHistoryClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val linkPreviewEnabled by remember(context) {
+        SettingsManager.getLinkPreviewEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val personalRecapEnabled by remember(context) {
+        SettingsManager.getSubscriptionRecapEnabled(context)
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val siblingTints = rememberSettingsSiblingIconTints(4, paletteOffset = 4)
+    val permissionVisual = rememberSettingsEntryVisual(SettingsSearchTarget.PERMISSION)
+    val spacePrivacyVisual = rememberSettingsEntryVisual(SettingsSearchTarget.SPACE_PRIVACY)
+    val loginActivityVisual = rememberSettingsEntryVisual(SettingsSearchTarget.LOGIN_ACTIVITY)
+    val messageNotificationVisual =
+        rememberSettingsEntryVisual(SettingsSearchTarget.MESSAGE_NOTIFICATION)
+    val blockedListVisual = rememberSettingsEntryVisual(SettingsSearchTarget.BLOCKED_LIST)
+    val historyIcon = rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_HISTORY)
+    val personalRecapIcon = rememberSettingsSemanticIcon(SettingsIconRole.PERSONAL_RECAP)
+    val contentAuthenticationIcon = rememberSettingsSemanticIcon(
+        SettingsIconRole.PRIVACY_CONTENT_AUTHENTICATION,
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsDetailGroup(title = "历史与隐私") {
+        SettingsCardGroup {
+            SettingsItemAnchor("privacy.privacy_mode_enabled") {
+                SettingSwitchItem(
+                    icon = historyIcon,
+                    title = settingItemTitle("privacy.privacy_mode_enabled"),
+                    subtitle = "开启后不再新增播放和搜索历史，已有记录不会被删除",
+                    checked = privacyModeEnabled,
+                    onCheckedChange = onPrivacyModeChange,
+                    iconTint = siblingTints[0]
+                )
+            }
+            SettingsAdaptiveDivider()
+            SettingsItemAnchor("privacy.privacy_content_authentication_enabled") {
+                SettingSwitchItem(
+                    icon = contentAuthenticationIcon,
+                    title = settingItemTitle("privacy.privacy_content_authentication_enabled"),
+                    subtitle = "进入收藏、历史等页面前使用指纹、人脸或锁屏密码确认身份",
+                    checked = privacyContentAuthenticationEnabled,
+                    onCheckedChange = onPrivacyContentAuthenticationChange,
+                    iconTint = siblingTints[1]
+                )
+            }
+            SettingsAdaptiveDivider()
+            SettingSwitchItem(
+                icon = personalRecapIcon,
+                title = stringResource(R.string.history_activity_stats),
+                subtitle = "在历史页显示阅读与观看统计、趋势图和最近爱看的 UP 主",
+                checked = personalRecapEnabled,
+                onCheckedChange = { enabled ->
+                    scope.launch { SettingsManager.setSubscriptionRecapEnabled(context, enabled) }
+                },
+                iconTint = siblingTints[0],
+            )
+            SettingsAdaptiveDivider()
+            SettingsItemAnchor("privacy.link_preview_enabled") {
+                SettingSwitchItem(
+                    icon = rememberSettingsSemanticIcon(SettingsIconRole.OPEN_LINKS),
+                    title = settingItemTitle("privacy.link_preview_enabled"),
+                    subtitle = settingSearchDescription("privacy.link_preview_enabled"),
+                    checked = linkPreviewEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch { SettingsManager.setLinkPreviewEnabled(context, enabled) }
+                    },
+                    iconTint = siblingTints[0],
+                )
+            }
+        }
+    }
+
+    SettingsDetailGroup(title = "账号与通知") {
+        SettingsCardGroup {
+            SettingClickableItem(
+                icon = messageNotificationVisual.icon,
+                iconPainter = messageNotificationVisual.iconResId?.let { painterResource(id = it) },
+                title = settingsDestinationCopy(SettingsSearchTarget.MESSAGE_NOTIFICATION).title,
+                subtitle = settingsDestinationCopy(SettingsSearchTarget.MESSAGE_NOTIFICATION).summary,
+                onClick = onMessageNotificationClick,
+                iconTint = messageNotificationVisual.iconTint,
+            )
+            SettingsAdaptiveDivider()
+            SettingClickableItem(
+                icon = spacePrivacyVisual.icon,
+                iconPainter = spacePrivacyVisual.iconResId?.let { painterResource(id = it) },
+                title = settingsDestinationCopy(SettingsSearchTarget.SPACE_PRIVACY).title,
+                subtitle = settingsDestinationCopy(SettingsSearchTarget.SPACE_PRIVACY).summary,
+                onClick = onSpacePrivacyClick,
+                iconTint = spacePrivacyVisual.iconTint,
+            )
+            SettingsAdaptiveDivider()
+            SettingClickableItem(
+                icon = loginActivityVisual.icon,
+                iconPainter = loginActivityVisual.iconResId?.let { painterResource(id = it) },
+                title = settingsDestinationCopy(SettingsSearchTarget.LOGIN_ACTIVITY).title,
+                subtitle = settingsDestinationCopy(SettingsSearchTarget.LOGIN_ACTIVITY).summary,
+                onClick = onLoginActivityClick,
+                iconTint = loginActivityVisual.iconTint,
+            )
+        }
+    }
+
+    SettingsDetailGroup(title = "权限与屏蔽") {
+        SettingsCardGroup {
+            SettingClickableItem(
+                icon = permissionVisual.icon,
+                iconPainter = permissionVisual.iconResId?.let { painterResource(id = it) },
+                title = settingsDestinationCopy(SettingsSearchTarget.PERMISSION).title,
+                onClick = onPermissionClick,
+                iconTint = siblingTints[2]
+            )
+            SettingsAdaptiveDivider()
+            SettingClickableItem(
+                icon = blockedListVisual.icon,
+                iconPainter = blockedListVisual.iconResId?.let { painterResource(id = it) },
+                title = settingsDestinationCopy(SettingsSearchTarget.BLOCKED_LIST).title,
+                value = settingsDestinationCopy(SettingsSearchTarget.BLOCKED_LIST).summary,
+                onClick = onBlockedListClick,
+                iconTint = siblingTints[3]
+            )
+            SettingsAdaptiveDivider()
+            SettingClickableItem(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.COMMENT_CHECK_HISTORY),
+                title = "评论检查记录",
+                value = "查看已发评论及其显示状态",
+                onClick = onCommentFraudHistoryClick,
+                iconTint = AppContentColors.secondaryText()
+            )
+        }
+    }
+
+    SettingsDetailGroup(title = "遥测与数据收集") {
+        TelemetryConsentSection(
+            crashTrackingEnabled = crashTrackingEnabled,
+            analyticsEnabled = analyticsEnabled,
+            onCrashTrackingChange = onCrashTrackingChange,
+            onAnalyticsChange = onAnalyticsChange,
         )
-        SettingsAdaptiveDivider()
-        SettingClickableItem(
-            icon = blockedListVisual.icon,
-            iconPainter = blockedListVisual.iconResId?.let { painterResource(id = it) },
-            title = settingsDestinationCopy(SettingsSearchTarget.BLOCKED_LIST).title,
-            value = settingsDestinationCopy(SettingsSearchTarget.BLOCKED_LIST).summary,
-            onClick = onBlockedListClick,
-            iconTint = siblingTints[3]
-        )
-        SettingsAdaptiveDivider()
-        SettingClickableItem(
-            icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_24),
-            title = "评论检查记录",
-            value = "查看已发评论及其显示状态",
-            onClick = onCommentFraudHistoryClick,
-            iconTint = AppContentColors.secondaryText()
-        )
+    }
+
+        SettingsDetailGroup(title = "网络代理") {
+            NetworkProxySection()
+        }
     }
 }
 
@@ -1499,7 +1792,7 @@ fun DataStorageSection(
             icon = settingsShareVisual.icon,
             iconPainter = settingsShareVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.SETTINGS_SHARE).title,
-            value = settingsDestinationCopy(SettingsSearchTarget.SETTINGS_SHARE).summary,
+            subtitle = settingsDestinationCopy(SettingsSearchTarget.SETTINGS_SHARE).summary,
             onClick = onSettingsShareClick,
             iconTint = siblingTints[0]
         )
@@ -1509,7 +1802,7 @@ fun DataStorageSection(
             icon = webDavVisual.icon,
             iconPainter = webDavVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.WEBDAV_BACKUP).title,
-            value = settingsDestinationCopy(SettingsSearchTarget.WEBDAV_BACKUP).summary,
+            subtitle = settingsDestinationCopy(SettingsSearchTarget.WEBDAV_BACKUP).summary,
             onClick = onWebDavBackupClick,
             iconTint = siblingTints[1]
         )
@@ -1528,7 +1821,7 @@ fun DataStorageSection(
             icon = imageSavePathVisual.icon,
             iconPainter = imageSavePathVisual.iconResId?.let { painterResource(id = it) },
             title = settingsDestinationCopy(SettingsSearchTarget.IMAGE_SAVE_PATH).title,
-            value = if (customImageSavePath != null) "已选择目录" else "默认",
+            value = if (customImageSavePath != null) "自定义" else "默认",
             onClick = onImageSavePathClick,
             iconTint = siblingTints[3],
             showChevron = showExplicitActionChevron
@@ -1601,82 +1894,30 @@ private fun DiagnosticsSection(
     onEnhancedDiagnosticLoggingChange: (Boolean) -> Unit,
     onExportLogsClick: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val siblingTints = rememberSettingsSiblingIconTints(6, paletteOffset = 5)
+    val siblingTints = rememberSettingsSiblingIconTints(2, paletteOffset = 5)
     val exportLogsVisual = rememberSettingsEntryVisual(SettingsSearchTarget.EXPORT_LOGS)
     val useMd3ExportLogsDescription = LocalAppUiStyle.current == AppUiStyle.MATERIAL3
     val exportLogsDescription = "默认导出崩溃摘要，详细错误记录需另选"
-    val proxySettings by NetworkProxyStore.settings.collectAsStateWithLifecycle(
-        initialValue = NetworkProxyStore.getSync(context)
-    )
-    var showProxyDialog by remember { mutableStateOf(false) }
     var showEnhancedDiagnosticConsent by remember { mutableStateOf(false) }
 
     SettingsCardGroup {
-        SettingsItemAnchor("diagnostics.crash_tracking_enabled") {
-            SettingSwitchItem(
-                icon = rememberSettingsSemanticIcon(SettingsIconRole.CRASH_TRACKING),
-                title = settingItemTitle("diagnostics.crash_tracking_enabled"),
-                subtitle = "记录崩溃和严重故障信息，帮助定位问题；默认开启",
-                checked = crashTrackingEnabled,
-                onCheckedChange = onCrashTrackingChange,
-                iconTint = siblingTints[0],
-            )
-        }
-        SettingsAdaptiveDivider()
-        SettingsItemAnchor("diagnostics.analytics_enabled") {
-            SettingSwitchItem(
-                icon = rememberSettingsSemanticIcon(SettingsIconRole.ANALYTICS),
-                title = settingItemTitle("diagnostics.analytics_enabled"),
-                subtitle = "匿名统计每日活跃和基础功能使用情况，不包含账号内容；默认开启",
-                checked = analyticsEnabled,
-                onCheckedChange = onAnalyticsChange,
-                iconTint = siblingTints[1],
-            )
-        }
-        SettingsAdaptiveDivider()
         SettingsItemAnchor("diagnostics.enhanced_diagnostic_logging_enabled") {
             SettingSwitchItem(
-                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_pest_control_24),
+                icon = rememberSettingsVector(R.drawable.ph_bug_beetle_24, R.drawable.ms_pest_control_24),
                 title = settingItemTitle("diagnostics.enhanced_diagnostic_logging_enabled"),
                 subtitle = if (enhancedDiagnosticLoggingEnabled) {
-                    "记录详细运行信息；关闭后清除，基础错误日志保留"
+                    "仅保存在本地，记录详细运行信息；关闭后清除，基础错误日志保留"
                 } else {
-                    "记录更多排查信息，隐藏账号凭据与观看内容"
+                    "仅保存在本地，记录更多排查信息，隐藏账号凭据与观看内容"
                 },
                 checked = enhancedDiagnosticLoggingEnabled,
                 onCheckedChange = { enabled ->
                     if (enabled) showEnhancedDiagnosticConsent = true
                     else onEnhancedDiagnosticLoggingChange(false)
                 },
-                iconTint = siblingTints[2],
+                iconTint = siblingTints[0],
             )
         }
-        SettingsAdaptiveDivider()
-        SettingSwitchItem(
-            icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_lan_24),
-            title = "网络代理",
-            subtitle = formatAppHttpProxySummary(proxySettings) +
-                "（作用于应用内网络请求；视频播放始终直连）",
-            checked = proxySettings.enabled,
-            onCheckedChange = { enabled ->
-                if (enabled && !isAppHttpProxyConfigured(proxySettings)) {
-                    showProxyDialog = true
-                } else {
-                    NetworkProxyStore.save(context, proxySettings.copy(enabled = enabled))
-                }
-            },
-            iconTint = siblingTints[3],
-        )
-        SettingsAdaptiveDivider()
-        SettingClickableItem(
-            icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_hub_24),
-            title = "代理地址",
-            value = formatAppHttpProxyEndpoint(proxySettings),
-            subtitle = "填写“主机:端口”，例如 127.0.0.1:7890",
-            onClick = { showProxyDialog = true },
-            iconTint = siblingTints[4],
-        )
         SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = exportLogsVisual.icon,
@@ -1685,18 +1926,7 @@ private fun DiagnosticsSection(
             subtitle = exportLogsDescription.takeIf { useMd3ExportLogsDescription },
             value = exportLogsDescription.takeUnless { useMd3ExportLogsDescription },
             onClick = onExportLogsClick,
-            iconTint = siblingTints[5],
-        )
-    }
-
-    if (showProxyDialog) {
-        NetworkProxyEditDialog(
-            initial = proxySettings,
-            onDismiss = { showProxyDialog = false },
-            onConfirm = { next ->
-                NetworkProxyStore.save(context, next)
-                showProxyDialog = false
-            },
+            iconTint = siblingTints[1],
         )
     }
 
@@ -1914,12 +2144,15 @@ fun AboutSection(
     buildFingerprintCopyValue: String = "未读取",
     buildFingerprintSubtitle: String = "尚未读取安装包 SHA-256",
     versionClickCount: Int = 0,
-    versionClickThreshold: Int = EasterEggs.VERSION_EASTER_EGG_THRESHOLD
+    versionClickThreshold: Int = EasterEggs.VERSION_EASTER_EGG_THRESHOLD,
+    onMiuixHeroHeightChanged: (Int) -> Unit = {},
+    afterOverview: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val appIconAppearance by SettingsManager.getAppIconAppearance(context)
+    val initialIconAppearance = remember(context) { SettingsManager.getAppIconAppearanceSync(context) }
+    val appIconAppearance by remember(context) { SettingsManager.getAppIconAppearance(context) }
         .collectAsStateWithLifecycle(
-            initialValue = SettingsManager.getAppIconAppearanceSync(context)
+            initialValue = initialIconAppearance
         )
     val appIconRes = remember(appIconKey, appIconAppearance) {
         resolveIconOptionPreviewRes(appIconKey, appIconAppearance)
@@ -1933,14 +2166,13 @@ fun AboutSection(
     }
     var detailDialogContent by remember { mutableStateOf<AppBuildInfoDialogContent?>(null) }
     val easterEggTint = rememberSettingsEntryTint(AppSemanticAccentRole.TERTIARY, AppContentColors.warning())
-    val updateSiblingTints = rememberSettingsSiblingIconTints(5, paletteOffset = 3)
+    val updateSiblingTints = rememberSettingsSiblingIconTints(8, paletteOffset = 3)
     val licensesVisual = rememberSettingsEntryVisual(SettingsSearchTarget.OPEN_SOURCE_LICENSES)
     val openSourceHomeVisual = rememberSettingsEntryVisual(SettingsSearchTarget.OPEN_SOURCE_HOME)
     val checkUpdateVisual = rememberSettingsEntryVisual(SettingsSearchTarget.CHECK_UPDATE)
     val releaseNotesVisual = rememberSettingsEntryVisual(SettingsSearchTarget.VIEW_RELEASE_NOTES)
     val replayOnboardingVisual = rememberSettingsEntryVisual(SettingsSearchTarget.REPLAY_ONBOARDING)
     val notificationIcon = rememberSettingsSemanticIcon(SettingsIconRole.AUTO_CHECK_UPDATE)
-    val infoIcon = rememberSettingsSemanticIcon(SettingsIconRole.APP_VERSION)
     val sparklesIcon = rememberSettingsSemanticIcon(SettingsIconRole.EASTER_EGG)
     val verificationIcon = rememberSettingsSemanticIcon(SettingsIconRole.BUILD_VERIFICATION)
     val buildSourceIcon = rememberSettingsSemanticIcon(SettingsIconRole.BUILD_SOURCE)
@@ -1948,28 +2180,10 @@ fun AboutSection(
 
     val safeThreshold = versionClickThreshold.coerceAtLeast(1)
     val normalizedClickCount = versionClickCount.coerceAtLeast(0)
-    val versionProgress = normalizedClickCount.coerceAtMost(safeThreshold).toFloat() / safeThreshold
-    val versionIconTint = animateColorAsState(
-        targetValue = when {
-            normalizedClickCount >= safeThreshold -> AppContentColors.success()
-            versionProgress >= 0.85f -> AppContentColors.warning()
-            versionProgress >= 0.5f -> AppContentColors.warning()
-            normalizedClickCount > 0 -> AppContentColors.accent()
-            else -> AppContentColors.accent()
-        },
-        label = "versionIconTint"
-    ).value
     val versionHint = when {
         normalizedClickCount <= 0 -> null
         normalizedClickCount >= safeThreshold -> "彩蛋已解锁"
         else -> "还差 ${safeThreshold - normalizedClickCount} 次"
-    }
-    val versionValue = buildString {
-        append("v$versionName")
-        versionHint?.let {
-            append(" · ")
-            append(it)
-        }
     }
 
     detailDialogContent?.let { dialogContent ->
@@ -2019,11 +2233,27 @@ fun AboutSection(
         )
     }
 
-    AboutProjectOverviewCard(
-        versionName = versionName,
-        appIconRes = appIconRes,
-    )
+    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+        MiuixAboutOverview(
+            versionName = versionName,
+            appIconRes = appIconRes,
+            versionHint = versionHint,
+            onVersionClick = onVersionClick,
+            modifier = Modifier.fillMaxWidth(),
+            onHeroHeightChanged = onMiuixHeroHeightChanged,
+        )
+    } else {
+        MaterialAboutOverview(
+            versionName = versionName,
+            appIconRes = appIconRes,
+            versionHint = versionHint,
+            onVersionClick = onVersionClick,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     Spacer(modifier = Modifier.height(12.dp))
+
+    afterOverview?.invoke()
 
     SettingsSectionTitle(title = "来源与验证")
     SettingsCardGroup {
@@ -2105,7 +2335,8 @@ fun AboutSection(
         SettingClickableItem(
             icon = sparklesIcon,
             title = "本次更新",
-            subtitle = "了解新功能，先预览再决定是否体验",
+            subtitle = "随时重复查看当前版本更新要点，一键前往对应区域",
+            value = "v$versionName",
             onClick = { showUpdateHighlights = true },
             iconTint = AppContentColors.accent(),
         )
@@ -2148,25 +2379,21 @@ fun AboutSection(
                 )
             },
             selectedValue = appUpdateChannel,
-            icon = checkUpdateVisual.icon,
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.UPDATE_CHANNEL),
             iconTint = updateSiblingTints[4],
             onSelectionChange = onAppUpdateChannelChange
+        )
+        SettingsAdaptiveDivider()
+        AppUpdateMirrorPreferences(
+            switchIconTint = updateSiblingTints[5],
+            sourceIconTint = updateSiblingTints[6],
+            addressIconTint = updateSiblingTints[7],
         )
     }
     Spacer(modifier = Modifier.height(12.dp))
 
     SettingsSectionTitle(title = "使用与反馈")
     SettingsCardGroup {
-        SettingClickableItem(
-            icon = infoIcon,
-            title = "版本",
-            value = versionValue,
-            onClick = onVersionClick,
-            iconTint = versionIconTint,
-            enableCopy = true,
-            onCopyRequest = rememberClipboardCopyHandler(),
-        )
-        SettingsAdaptiveDivider()
         SettingClickableItem(
             icon = replayOnboardingVisual.icon,
             iconPainter = replayOnboardingVisual.iconResId?.let { painterResource(id = it) },
@@ -2186,6 +2413,69 @@ fun AboutSection(
                 iconTint = easterEggTint
             )
         }
+    }
+}
+
+@Composable
+private fun AppUpdateMirrorPreferences(
+    switchIconTint: Color,
+    sourceIconTint: Color,
+    addressIconTint: Color,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val preference = rememberAppUpdateMirrorPreference()
+    var editCustomMirror by rememberSaveable { mutableStateOf(false) }
+    SettingsItemAnchor("help.github_mirror_enabled") {
+        SettingSwitchItem(
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.UPDATE_MIRROR_ENABLED),
+            title = settingItemTitle("help.github_mirror_enabled"),
+            subtitle = resolveGithubMirrorEnabledSubtitle(preference.enabled),
+            checked = preference.enabled,
+            onCheckedChange = { enabled ->
+                scope.launch { SettingsManager.setAppUpdateMirrorEnabled(context, enabled) }
+            },
+            iconTint = switchIconTint,
+        )
+    }
+    if (preference.enabled) {
+        SettingsAdaptiveDivider()
+        SettingsSingleChoicePreference(
+            title = "镜像源",
+            options = AppUpdateMirror.entries.map { mirror ->
+                com.android.purebilibili.core.ui.components.AppSegmentOption(value = mirror, label = mirror.label)
+            },
+            selectedValue = preference.source,
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.UPDATE_MIRROR),
+            iconTint = sourceIconTint,
+            onSelectionChange = { mirror ->
+                if (mirror == AppUpdateMirror.CUSTOM && preference.customPrefix.isEmpty()) {
+                    editCustomMirror = true
+                } else {
+                    scope.launch { SettingsManager.setAppUpdateMirror(context, mirror) }
+                }
+            },
+        )
+        if (preference.source == AppUpdateMirror.CUSTOM) {
+            SettingsAdaptiveDivider()
+            SettingClickableItem(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.UPDATE_MIRROR_ADDRESS),
+                title = "自定义源地址",
+                subtitle = preference.customPrefix.takeIf(String::isNotEmpty) ?: "点击填写 HTTPS 镜像前缀",
+                iconTint = addressIconTint,
+                onClick = { editCustomMirror = true },
+            )
+        }
+    }
+    if (editCustomMirror) {
+        AppUpdateCustomMirrorDialog(
+            initialPrefix = preference.customPrefix,
+            onConfirm = { prefix ->
+                editCustomMirror = false
+                scope.launch { SettingsManager.setAppUpdateCustomMirror(context, prefix, useAsDefault = true) }
+            },
+            onDismiss = { editCustomMirror = false },
+        )
     }
 }
 
@@ -2218,7 +2508,7 @@ internal val AboutDevelopers = listOf(
         avatarUrl = "https://avatars.githubusercontent.com/u/223883074?v=4"
     ),
     AboutDeveloper("Chenx Dust", "chenx-dust", R.drawable.avatar_chenx_dust),
-    AboutDeveloper("usontong", "usontong", R.drawable.avatar_usontong),
+    AboutDeveloper("usontong", "UsonTong", R.drawable.avatar_usontong),
     AboutDeveloper("Leko", "lekoOwO", R.drawable.avatar_lekoowo),
     AboutDeveloper("TanakaLun", "TanakaLun", R.drawable.avatar_tanakalun),
     AboutDeveloper("Matt Van Horn", "mvanhorn", R.drawable.avatar_mvanhorn),
@@ -2282,116 +2572,42 @@ internal val AboutDevelopers = listOf(
         name = "bugrsix",
         githubLogin = "bugrsix",
         avatarUrl = "https://avatars.githubusercontent.com/u/104134191?v=4"
-    )
-)
-
-private val AboutSlogans = listOf(
-    """
-    删繁留简见初心,
-    精雕细磨显匠心。
-    弹幕浓淡随手调,
-    原生丝滑不染尘。
-    """.trimIndent(),
-    """
-    广告退场方显净,
-    不扰清欢伴此心。
-    隐私自留不上传,
-    一屏干净任你行。
-    """.trimIndent(),
-    """
-    弱水三千凡君取,
-    繁简去留只凭心。
-    插件添之随所愿,
-    本体常净似初晨。
-    """.trimIndent()
+    ),
+    AboutDeveloper(
+        name = "longdaydream40",
+        githubLogin = "longdaydream40",
+        avatarUrl = "https://avatars.githubusercontent.com/u/216629344?v=4"
+    ),
+    AboutDeveloper(
+        name = "Aralc7",
+        githubLogin = "Aralc7",
+        avatarUrl = "https://avatars.githubusercontent.com/u/212843035?v=4"
+    ),
+    AboutDeveloper(
+        name = "Des1d3rium",
+        githubLogin = "Des1d3rium",
+        avatarUrl = "https://avatars.githubusercontent.com/u/43518696?v=4"
+    ),
+    AboutDeveloper(
+        name = "DSQsqblxhq",
+        githubLogin = "DSQsqblxhq",
+        avatarUrl = "https://avatars.githubusercontent.com/u/104306833?v=4"
+    ),
+    AboutDeveloper(
+        name = "Roroca-1",
+        githubLogin = "Roroca-1",
+        avatarUrl = "https://avatars.githubusercontent.com/u/81666000?v=4"
+    ),
 )
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun AboutProjectOverviewCard(
-    versionName: String,
-    appIconRes: Int,
-    developers: List<AboutDeveloper> = AboutDevelopers
-) {
-    val slogan = remember { AboutSlogans.random() }
-    AppCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = AppCardShape.Semantic(ContainerLevel.Dialog),
-        colors = AppCardDefaults.colors(
-            containerColor = AppSurfaceTokens.cardContainer()
-        )
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = appIconRes,
-                    contentDescription = "BiliPai 图标",
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                )
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText(
-                        text = "BiliPai",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = AppContentColors.primaryText()
-                    )
-                    AppText(
-                        text = "v$versionName",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Row {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .heightIn(min = 76.dp)
-                        .clip(CircleShape)
-                        .background(AppContentColors.accent().copy(alpha = 0.28f))
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                AppText(
-                    text = slogan,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppContentColors.secondaryText(),
-
-                )
-            }
-            Spacer(modifier = Modifier.height(22.dp))
-            AppText(
-                text = "开发者",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = AppContentColors.secondaryText()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                developers.forEach { developer ->
-                    AboutDeveloperItem(developer = developer)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutDeveloperItem(
-    developer: AboutDeveloper
+internal fun AboutDeveloperItem(
+    developer: AboutDeveloper,
+    modifier: Modifier = Modifier,
 ) {
     val uriHandler = LocalUriHandler.current
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(76.dp)
             .clip(AppShapes.container(ContainerLevel.Chip))
             .clickable { uriHandler.openUri(developer.profileUrl) }

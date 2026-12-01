@@ -2,12 +2,17 @@
 package com.android.purebilibili.core.network
 
 import android.content.Context
+import com.android.purebilibili.core.network.policy.isHdSignedHomeFeedRequest
 import com.android.purebilibili.core.network.policy.shouldEnableTrustAllCertificates
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.store.AccountSessionStore
 import com.android.purebilibili.core.store.StoredAccountSession
 import com.android.purebilibili.data.model.response.*
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,11 +40,9 @@ const val BANGUMI_PLAY_URL_PATH = "pgc/player/web/v2/playurl"
 const val BANGUMI_PLAY_URL_LEGACY_PATH = "pgc/player/web/playurl"
 const val FORCE_COOKIE_HEADER = "X-BiliPai-Force-Cookie"
 
-//  合并模式 App 半边身份头取值 — 对齐 PiliNara 原版 app 端点请求头
-//  (原版 fp_local/fp_remote 使用同一组固定值, session_id 为固定占位)
-private const val MERGED_APP_FEED_FP =
+private const val HOME_FEED_FP =
     "1111111111111111111111111111111111111111111111111111111111111111"
-private const val MERGED_APP_FEED_SESSION_ID = "11111111"
+private const val HOME_FEED_SESSION_ID = "11111111"
 
 fun applyForcedCookieHeader(request: okhttp3.Request): okhttp3.Request {
     val forcedCookie = request.header(FORCE_COOKIE_HEADER) ?: return request
@@ -209,6 +212,14 @@ interface BilibiliApi {
 
     @GET("x/web-interface/nav")
     suspend fun getNavInfo(): NavResponse
+
+    @POST("https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket")
+    suspend fun getWebTicket(
+        @Query("key_id") keyId: String,
+        @Query("hexsign") hexsign: String,
+        @Query("context[ts]") timestamp: Long,
+        @Query("csrf") csrf: String,
+    ): WebTicketResponse
 
     @GET("x/web-interface/nav/stat")
     suspend fun getNavStat(): NavStatResponse
@@ -390,7 +401,9 @@ interface BilibiliApi {
         @retrofit2.http.Field("title") title: String,
         @retrofit2.http.Field("intro") intro: String = "",
         @retrofit2.http.Field("privacy") privacy: Int = 0, // 0:公开, 1:私密
-        @retrofit2.http.Field("csrf") csrf: String
+        @retrofit2.http.Field("cover") cover: String = "",
+        @retrofit2.http.Field("csrf") csrf: String,
+        @retrofit2.http.Tag accountSession: AccountCookieSession? = null,
     ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
@@ -525,6 +538,7 @@ interface BilibiliApi {
     suspend fun favoriteOpusAction(
         @Query("csrf") csrf: String,
         @retrofit2.http.Body body: kotlinx.serialization.json.JsonObject,
+        @retrofit2.http.Tag accountSession: AccountCookieSession? = null,
     ): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
@@ -570,8 +584,7 @@ interface BilibiliApi {
     @GET("https://app.bilibili.com/x/v2/feed/index")
     suspend fun getMobileFeed(@QueryMap params: Map<String, String>, @retrofit2.http.Tag accountSession: AccountCookieSession? = null): MobileFeedResponse
 
-    //  合并模式 App 半边专用: 参数已按 BiliPai/BiliPai 规范 percent-encode 后签名,
-    //  用 encoded=true 原样发送, 避免 Retrofit 二次编码导致签名不一致(-403/-400)
+    // 保留签名使用的百分号编码，避免 Retrofit 二次编码。
     @GET("https://app.bilibili.com/x/v2/feed/index")
     suspend fun getMobileFeedEncoded(
         @QueryMap(encoded = true) params: @JvmSuppressWildcards Map<String, String>,
@@ -660,6 +673,9 @@ interface BilibiliApi {
     @GET("https://api.live.bilibili.com/room/v1/Area/getList")
     suspend fun getLiveAreaList(): LiveAreaListResponse
 
+    @GET("https://api.live.bilibili.com/room/v1/Area/getList")
+    suspend fun getLiveAreaNavigation(@QueryMap params: Map<String, String>): LiveAreaNavigationResponse
+
     @GET("https://api.live.bilibili.com/xlive/app-interface/v2/second/get_fav_tag")
     suspend fun getLiveFavoriteTagsRaw(@QueryMap params: Map<String, String>): okhttp3.ResponseBody
 
@@ -685,6 +701,11 @@ interface BilibiliApi {
 
     @GET("https://api.live.bilibili.com/xlive/app-interface/v2/index/feedback")
     suspend fun submitLiveFeedFeedback(@QueryMap params: Map<String, String>): SimpleApiResponse
+
+    @GET("https://api.live.bilibili.com/xlive/app-interface/v2/search_live")
+    suspend fun searchLiveApp(
+        @QueryMap params: Map<String, String>,
+    ): com.android.purebilibili.data.model.response.LiveAppSearchResponse
 
     // BiliPai-aligned app second-area list (supports new_tags sort chips)
     @GET("https://api.live.bilibili.com/xlive/app-interface/v2/second/getList")
@@ -828,6 +849,33 @@ interface BilibiliApi {
     suspend fun getLiveInfoByUser(
         @QueryMap params: Map<String, String>
     ): ResponseBody
+
+    @GET("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/user_medal_info")
+    suspend fun getLiveRoomMedal(
+        @Query("uid") userId: Long,
+        @Query("up_uid") anchorId: Long,
+    ): ResponseBody
+
+    @GET("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/panel")
+    suspend fun getLiveMedalPanel(
+        @Query("page") page: Int,
+        @Query("page_size") pageSize: Int = 20,
+    ): ResponseBody
+
+    @FormUrlEncoded
+    @POST("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/wear")
+    suspend fun wearLiveMedal(@FieldMap fields: Map<String, String>): SimpleApiResponse
+
+    @FormUrlEncoded
+    @POST("https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/take_off")
+    suspend fun takeOffLiveMedal(@FieldMap fields: Map<String, String>): SimpleApiResponse
+
+    @GET("https://api.live.bilibili.com/xlive/web-ucenter/v1/labs/ConfigPlugs")
+    suspend fun getLiveMedalVisibility(): ResponseBody
+
+    @FormUrlEncoded
+    @POST("https://api.live.bilibili.com/xlive/web-ucenter/v1/labs/EditPlugs")
+    suspend fun updateLiveMedalVisibility(@FieldMap fields: Map<String, String>): SimpleApiResponse
 
     @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("https://api.live.bilibili.com/liveact/user_silent")
@@ -1076,23 +1124,6 @@ interface BilibiliApi {
         @Query("oid") oid: Long,
         @Query("pid") pid: Long
     ): ResponseBody
-
-    // [新增] 同步弹幕个人配置（账号云同步）
-    @retrofit2.http.FormUrlEncoded
-    @retrofit2.http.POST("x/v2/dm/web/config")
-    suspend fun updateDanmakuWebConfig(
-        @retrofit2.http.Field("dm_switch") dmSwitch: String,
-        @retrofit2.http.Field("blockscroll") blockScroll: String,
-        @retrofit2.http.Field("blocktop") blockTop: String,
-        @retrofit2.http.Field("blockbottom") blockBottom: String,
-        @retrofit2.http.Field("blockcolor") blockColor: String,
-        @retrofit2.http.Field("blockspecial") blockSpecial: String,
-        @retrofit2.http.Field("opacity") opacity: Float,
-        @retrofit2.http.Field("dmarea") dmArea: Int,
-        @retrofit2.http.Field("speedplus") speedPlus: Float,
-        @retrofit2.http.Field("fontsize") fontSize: Float,
-        @retrofit2.http.Field("csrf") csrf: String
-    ): SimpleApiResponse
     
     // [新增] 发送弹幕
     @retrofit2.http.FormUrlEncoded
@@ -1244,7 +1275,16 @@ interface BilibiliApi {
         @Query("type") type: Int = 1,
         @Query("root") root: Long, // 根评论 ID (rpid)
         @Query("pn") pn: Int,     // 页码
-        @Query("ps") ps: Int = 20 // 每页数量
+        @Query("ps") ps: Int = 20, // 每页数量
+        @Query("sort") sort: Int? = null,
+    ): ReplyResponse
+
+    // 单条评论；root 参数是待查询评论自身的 rpid，不一定是楼层根评论。
+    @GET("x/v2/reply/detail")
+    suspend fun getReplyDetail(
+        @Query("oid") oid: Long,
+        @Query("type") type: Int,
+        @Query("root") replyId: Long,
     ): ReplyResponse
 
     @GET("x/v2/reply/count")
@@ -1515,7 +1555,7 @@ interface BilibiliApi {
         @retrofit2.http.Field("access_key") accessKey: String? = null
     ): SimpleApiResponse
     
-    //  [新增] 投币
+    //  [新增] 投币（Web 端点；风控严格，第三方客户端常返回"非法访问"，仅作无 App token 时的回退）
     @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("x/web-interface/coin/add")
     suspend fun coinVideo(
@@ -1523,6 +1563,20 @@ interface BilibiliApi {
         @retrofit2.http.Field("multiply") multiply: Int,       // 投币数量 1 或 2
         @retrofit2.http.Field("select_like") selectLike: Int,  // 1=同时点赞, 0=不点赞
         @retrofit2.http.Field("csrf") csrf: String
+    ): SimpleApiResponse
+
+    //  投币（App 端点；access_key + appkey/ts/sign 鉴权，第三方客户端可用路径）
+    @retrofit2.http.Headers("Referer: https://www.bilibili.com")
+    @retrofit2.http.FormUrlEncoded
+    @retrofit2.http.POST("https://app.bilibili.com/x/v2/view/coin/add")
+    suspend fun coinVideoApp(
+        @retrofit2.http.Field("aid") aid: String,
+        @retrofit2.http.Field("multiply") multiply: String,       // 投币数量 1 或 2
+        @retrofit2.http.Field("select_like") selectLike: String,  // 1=同时点赞, 0=不点赞
+        @retrofit2.http.Field("access_key") accessKey: String,
+        @retrofit2.http.Field("appkey") appkey: String,
+        @retrofit2.http.Field("ts") ts: String,
+        @retrofit2.http.Field("sign") sign: String
     ): SimpleApiResponse
     
     //  [新增] 查询已投币数
@@ -2114,14 +2168,10 @@ interface DynamicApi {
         @retrofit2.http.Field("csrf") csrf: String
     ): DynamicCreateReserveResponse
 
-    @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("x/dynamic/feed/reserve/click")
     suspend fun clickDynamicReserve(
         @Query("csrf") csrf: String,
-        @retrofit2.http.Field("reserve_id") reserveId: Long,
-        @retrofit2.http.Field("cur_btn_status") currentButtonStatus: Int,
-        @retrofit2.http.Field("dynamic_id_str") dynamicId: String,
-        @retrofit2.http.Field("reserve_total") reserveTotal: Long,
+        @retrofit2.http.Body body: DynamicReserveClickRequest,
     ): com.android.purebilibili.data.model.response.DynamicReserveClickResponse
 
     //  发布纯文本动态（multipart form，type=4 表示纯文本）
@@ -3219,10 +3269,94 @@ object NetworkModule {
     private var playbackAccountApi: BilibiliApi? = null
     private var playbackAccountBangumiApi: BangumiApi? = null
 
+    private val dnsNetworkCallbackRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val firstDnsNetworkAvailable = CompletableDeferred<Boolean>()
+    private val dnsNetworkMonitorScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+
+    private val homeWarmupHosts = listOf(
+        "api.bilibili.com",
+        "i0.hdslb.com",
+        "i1.hdslb.com",
+        "app.bilibili.com",
+    )
+
     fun init(context: Context, config: CoreNetworkConfig = CoreNetworkConfig()) {
         CoreNetworkRuntime.config = config
         appContext = context.applicationContext
         com.android.purebilibili.core.store.NetworkProxyStore.init(context.applicationContext)
+        com.android.purebilibili.core.store.GithubMirrorStore.init(context.applicationContext)
+        registerDnsInvalidationOnNetworkChange(context.applicationContext)
+    }
+
+    private fun registerDnsInvalidationOnNetworkChange(context: Context) {
+        if (!dnsNetworkCallbackRegistered.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        // 放到后台 IO 线程注册默认网络回调，避免冷启动主线程执行 ConnectivityManager Binder IPC，
+        // 也不做额外 activeNetwork 同步查询。
+        dnsNetworkMonitorScope.launch {
+            val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            if (manager == null) {
+                firstDnsNetworkAvailable.complete(false)
+                return@launch
+            }
+            val tracker = NetworkDnsInvalidationTracker()
+            runCatching {
+                manager.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) {
+                        if (tracker.onAvailable(network.toString())) {
+                            clearAppDnsCache()
+                        }
+                        firstDnsNetworkAvailable.complete(true)
+                    }
+
+                    override fun onLost(network: android.net.Network) {
+                        if (tracker.onLost(network.toString())) {
+                            clearAppDnsCache()
+                        }
+                    }
+
+                    override fun onLinkPropertiesChanged(
+                        network: android.net.Network,
+                        linkProperties: android.net.LinkProperties,
+                    ) {
+                        val privateDnsActive = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                            linkProperties.isPrivateDnsActive
+                        } else {
+                            false
+                        }
+                        val privateDnsServerName = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                            linkProperties.privateDnsServerName
+                        } else {
+                            null
+                        }
+                        val signature = buildNetworkDnsSignature(
+                            dnsServerAddresses = linkProperties.dnsServers.map { it.hostAddress.orEmpty() },
+                            isPrivateDnsActive = privateDnsActive,
+                            privateDnsServerName = privateDnsServerName,
+                        )
+                        if (tracker.onLinkPropertiesChanged(network.toString(), signature)) {
+                            clearAppDnsCache()
+                        }
+                    }
+                })
+            }.onFailure {
+                firstDnsNetworkAvailable.complete(false)
+                CoreDataLog.w("ApiClient", "Unable to register the default network callback", it)
+            }
+        }
+    }
+
+    /** 冷启动异步预解析高频 B 站域名，减少首屏接口与封面首次建连 DNS 阻塞。 */
+    suspend fun prewarmHomeHosts() = coroutineScope {
+        if (!firstDnsNetworkAvailable.await()) return@coroutineScope
+        val dns = okHttpClient.dns
+        homeWarmupHosts.forEach { host ->
+            launch(Dispatchers.IO) {
+                runCatching { dns.lookup(host) }
+            }
+        }
     }
 
     fun clearRuntimeCookies() {
@@ -3230,9 +3364,23 @@ object NetworkModule {
     }
 
     /**
+     * 账号切换或退出登录时清空共享 HTTP 磁盘缓存，防止 URL 键缓存跨账号回放私有响应；
+     * 若客户端尚未初始化则直接清理缓存目录，避免在单元测试或冷启动早期触发初始化。
+     */
+    fun evictHttpCache(context: Context? = appContext) {
+        if (okHttpClientInitialized) {
+            runCatching { okHttpClient.cache?.evictAll() }
+            return
+        }
+        val dir = context?.applicationContext?.let { java.io.File(it.cacheDir, "okhttp_cache") } ?: return
+        runCatching { if (dir.exists()) dir.deleteRecursively() }
+    }
+
+    /**
      * 后台或内存整理时主动释放空闲的 TCP / TLS 连接与底层 Socket 缓冲区。
      */
     fun evictIdleConnections() {
+        clearAppDnsCache()
         runCatching {
             okHttpClient.connectionPool.evictAll()
         }
@@ -3311,6 +3459,7 @@ object NetworkModule {
      */
     private fun buildPlaybackAccountClientsLocked(account: StoredAccountSession, key: String) {
         val client = okHttpClient.newBuilder()
+            .cache(null)
             .cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .addInterceptor { chain ->
                 chain.proceed(bindPlaybackAccountCookieSession(chain.request(), account))
@@ -3398,8 +3547,14 @@ object NetworkModule {
     private fun resolveHttpCacheDirectory(name: String): java.io.File? =
         appContext?.let { java.io.File(it.cacheDir, name) }
 
+    @Volatile
+    private var okHttpClientInitialized = false
+
     val okHttpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
+            // 连接恢复由 OkHttp 处理，避免超时后再次完整重放请求。
+            .eventListenerFactory { NetworkFailureEventListener() }
+            .addInterceptor(ResponseCompressionInterceptor)
             .protocols(resolveSharedNetworkProtocols())
             .proxySelector(buildAppProxySelector())
             //  [新增] 超时配置，提高网络稳定性
@@ -3524,14 +3679,13 @@ object NetworkModule {
 
                 val androidHdLoginAppKeyHeader = resolveAndroidHdLoginAppKeyHeader(url.encodedPath)
                 val loginBuvid = original.header("X-BiliPai-Login-Buvid")
-                //  合并模式 App 半边(匿名 android_hd 取流)同样需要 HD 身份头(UA/app-key/buvid),
-                //  仅当请求带 mobi_app=android_hd 时命中, 不影响原 TV 取流(mobi_app=android)
-                val isHdFeedRequest = url.encodedPath == "/x/v2/feed/index" &&
-                    url.queryParameter("mobi_app") == "android_hd"
-                val isAndroidHdLoginEndpoint = androidHdLoginAppKeyHeader != null || isHdFeedRequest
+                val isHdFeedRequest = isHdSignedHomeFeedRequest(
+                    url.host, url.encodedPath, url.queryParameter("mobi_app"),
+                )
+                val usesHdUserAgent = androidHdLoginAppKeyHeader != null || isHdFeedRequest
                 val isSpaceAppRequest = url.host == "app.bilibili.com" &&
                     (url.encodedPath == "/x/v2/space" || url.encodedPath == "/x/v2/space/likearc")
-                val isAppBiliEndpoint = url.host == "app.bilibili.com" || isAndroidHdLoginEndpoint
+                val isAppBiliEndpoint = url.host == "app.bilibili.com" || androidHdLoginAppKeyHeader != null
                 val explicitReferer = original.header("Referer")
                 val explicitUserAgent = original.header("User-Agent")
                 val useBilibiliHeaders = usesDefaultBilibiliHeaders(url.host)
@@ -3540,7 +3694,7 @@ object NetworkModule {
                         "User-Agent",
                         when {
                             !explicitUserAgent.isNullOrBlank() -> explicitUserAgent
-                            isAndroidHdLoginEndpoint -> "Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2"
+                            usesHdUserAgent -> "Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2"
                             url.host == "app.bilibili.com" -> "Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2"
                             else -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                         }
@@ -3548,9 +3702,9 @@ object NetworkModule {
                 if (useBilibiliHeaders && !isAppBiliEndpoint && explicitReferer.isNullOrBlank()) {
                     builder.header("Origin", origin) //  动态 Origin 头
                 }
-                if (androidHdLoginAppKeyHeader != null || isHdFeedRequest) {
+                if (androidHdLoginAppKeyHeader != null) {
                     builder
-                        .header("app-key", androidHdLoginAppKeyHeader ?: "android_hd")
+                        .header("app-key", androidHdLoginAppKeyHeader)
                         .header("buvid", loginBuvid ?: TokenManager.buvid3Cache.orEmpty())
                         .removeHeader("X-BiliPai-Login-Buvid")
                         .header("bili-http-engine", "cronet")
@@ -3569,14 +3723,21 @@ object NetworkModule {
                         .header("x-bili-aurora-zone", "sh001")
                 }
                 if (isHdFeedRequest) {
-                    //  合并模式 App 半边: 补齐 PiliNara 原版 app 端点身份头
-                    //  (该端点由 CookieJar 剥离 cookie, 身份完全由此处请求头承担)
+                    val account = original.tag(AccountCookieSession::class.java)?.seed
+                    val mid = account?.get("DedeUserID")
                     builder
-                        .header("fp_local", MERGED_APP_FEED_FP)
-                        .header("fp_remote", MERGED_APP_FEED_FP)
-                        .header("session_id", MERGED_APP_FEED_SESSION_ID)
-                        .header("x-bili-aurora-eid", "")
-                        .header("x-bili-aurora-zone", "")
+                        .header("app-key", "android64")
+                        .header("buvid", account?.get("buvid3") ?: TokenManager.buvid3Cache.orEmpty())
+                        .header("fp_local", HOME_FEED_FP)
+                        .header("fp_remote", HOME_FEED_FP)
+                        .header("session_id", HOME_FEED_SESSION_ID)
+                        .header("env", "prod")
+                        .header("bili-http-engine", "cronet")
+                        .header("x-bili-trace-id", "11111111111111111111111111111111:1111111111111111:0:0")
+                        .header("x-bili-aurora-eid", mid?.let(::encodeBiliAuroraEid).orEmpty())
+                        .header("x-bili-aurora-zone", "sh001")
+                    if (mid != null) builder.header("x-bili-mid", mid)
+                    if (explicitReferer.isNullOrBlank()) builder.header("Referer", "https://www.bilibili.com")
                 }
                 if (androidHdLoginAppKeyHeader != null) {
                     // Match PiliPlus LoginHttp.headers exactly for Passport App requests.
@@ -3628,8 +3789,10 @@ object NetworkModule {
                 }
             }
             // 最终网络请求与响应固定使用同一账号的完整 Cookie 集合。
+            .addInterceptor(GithubMirrorInterceptor())
             .addNetworkInterceptor(AccountCookieInterceptor())
             .build()
+            .also { okHttpClientInitialized = true }
     }
 
     val playbackOkHttpClient: OkHttpClient by lazy {
@@ -3640,6 +3803,8 @@ object NetworkModule {
     // 当登录用户遭遇风控 (-351) 时，可以尝试以游客身份获取视频
     val guestOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .eventListenerFactory { NetworkFailureEventListener() }
+            .addInterceptor(ResponseCompressionInterceptor)
             // Guest requests use the same platform ECH support without debug IP fallback.
             .dns(buildAppDns(allowHardcodedIpFallback = false))
             .protocols(resolveSharedNetworkProtocols())

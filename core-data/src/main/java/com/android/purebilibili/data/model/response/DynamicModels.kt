@@ -1092,8 +1092,18 @@ data class DynamicVipInfo(
 @Serializable
 data class DecorateInfo(
     val card_url: String = "", // 装扮卡片 URL
-    val name: String = ""
+    val name: String = "",
+    val fan: DynamicDecorationFan? = null,
 )
+
+@Serializable
+data class DynamicDecorationFan(
+    val color: String? = null,
+    val num_str: String? = null,
+    val num_desc: String? = null,
+) {
+    val displayNumber: String get() = num_str?.takeIf { it.isNotBlank() } ?: num_desc.orEmpty()
+}
 
 // --- 内容模块 ---
 @Serializable
@@ -1166,6 +1176,14 @@ data class DynamicAdditionalReserve(
     val stype: Int = 0,
     @Serializable(with = FlexibleLongSerializer::class)
     val up_mid: Long = 0
+)
+
+@Serializable
+data class DynamicReserveClickRequest(
+    val reserve_id: Long,
+    val cur_btn_status: Int,
+    val dynamic_id_str: String,
+    val reserve_total: Long,
 )
 
 @Serializable
@@ -1279,12 +1297,13 @@ data class DynamicCardButtonStyle(
 
 /**
  * 动态卡片按钮文案。信息流 additional 与详情 opus link_card 共用同一套取值规则：
- * 已/未选中文案优先，其次回落到跳转文案，避免同一个按钮在两个入口显示两种文字。
+ * 跳转文案优先，否则按预约状态选择文案，避免已开播的跳转按钮仍显示“已预约”。
  */
 fun resolveDynamicCardButtonText(button: DynamicCardButton?): String {
     if (button == null) return ""
+    button.jump_style?.text?.takeIf { it.isNotBlank() }?.let { return it }
     val stateText = if (button.status == button.type) button.check?.text else button.uncheck?.text
-    return stateText.orEmpty().ifBlank { button.jump_style?.text.orEmpty() }
+    return stateText.orEmpty()
 }
 
 @Serializable
@@ -1628,7 +1647,15 @@ data class ArticleMajor(
 data class DynamicStatModule(
     val comment: StatItem = StatItem(),
     val forward: StatItem = StatItem(),
-    val like: StatItem = StatItem()
+    val like: StatItem = StatItem(),
+    val favorite: DynamicFavoriteStat? = null,
+)
+
+@Serializable
+data class DynamicFavoriteStat(
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val status: Boolean = false,
+    val hidden: Boolean = false,
 )
 
 @Serializable

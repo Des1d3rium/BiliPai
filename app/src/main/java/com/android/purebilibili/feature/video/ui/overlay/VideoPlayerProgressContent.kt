@@ -14,11 +14,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -57,8 +59,11 @@ internal fun PlayerControlProgressBar(
     currentChapterProvider: () -> String?,
     onChapterClick: () -> Unit,
     modifier: Modifier = Modifier,
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     seekAreaHeight: Dp? = null,
     verticalHeightScale: Float = 1f,
+    horizontalSeekOnly: Boolean = false,
 ) {
     val progress = progressProvider()
     VideoProgressBar(
@@ -78,11 +83,14 @@ internal fun PlayerControlProgressBar(
         viewPoints = viewPoints,
         sponsorMarkers = sponsorMarkers,
         pbpRidgeSamples = pbpRidgeSamples,
+        abLoopPointAMs = abLoopPointAMs,
+        abLoopPointBMs = abLoopPointBMs,
         currentChapter = currentChapterProvider(),
         onChapterClick = onChapterClick,
         modifier = modifier,
         seekAreaHeight = seekAreaHeight,
         verticalHeightScale = verticalHeightScale,
+        horizontalSeekOnly = horizontalSeekOnly,
     )
 }
 
@@ -93,6 +101,7 @@ internal fun PlayerControlViewPointSegments(
     onSeek: (Long) -> Unit,
     spacing: Dp,
     modifier: Modifier = Modifier,
+    positionProvider: (() -> Long)? = null,
     interactive: Boolean = true,
 ) {
     if (viewPoints.isEmpty()) return
@@ -102,6 +111,7 @@ internal fun PlayerControlViewPointSegments(
         viewPoints = viewPoints,
         durationMs = progress.duration,
         currentPositionMs = progress.current,
+        positionProvider = positionProvider,
         onSeek = onSeek,
         modifier = modifier,
         interactive = interactive,
@@ -114,17 +124,42 @@ internal fun ProgressTimeText(
     positionProvider: () -> Long,
     durationProvider: () -> Long,
     modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
 ) {
     val seconds by remember(positionProvider) { derivedStateOf { positionProvider() / 1000L } }
     val durationSeconds by remember(durationProvider) { derivedStateOf { durationProvider() / 1000L } }
     val duration = FormatUtils.formatDuration(durationSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-    val style = TextStyle(fontSize = 10.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
+    val style = TextStyle(
+        fontSize = if (singleLine) 11.sp else 10.sp,
+        lineHeight = if (singleLine) 16.sp else 12.sp,
+        fontWeight = FontWeight.Medium,
+        fontFamily = FontFamily.Default,
+        fontFeatureSettings = "tnum",
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    )
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val width = remember(duration, measurer, density) {
-        with(density) { measurer.measure(duration, style).size.width.toDp() }
+    val width = remember(duration, measurer, density, singleLine) {
+        val template = if (singleLine) "$duration / $duration" else duration
+        with(density) { measurer.measure(template, style).size.width.toDp() }
     }
-    Column(modifier.width(width), horizontalAlignment = Alignment.End) {
+    if (singleLine) {
+        AppText(
+            text = "${FormatUtils.formatDuration(seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())} / $duration",
+            color = Color.White,
+            style = style,
+            modifier = modifier.width(width),
+            maxLines = 1,
+            softWrap = false,
+            tapToCopyEnabled = false,
+        )
+        return
+    }
+    Column(
+        modifier = modifier.width(width),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.Center,
+    ) {
         AppText(
             text = FormatUtils.formatDuration(seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()),
             color = Color.White, style = style, textAlign = TextAlign.End,

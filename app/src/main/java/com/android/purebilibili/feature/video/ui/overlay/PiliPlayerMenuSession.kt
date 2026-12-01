@@ -2,13 +2,13 @@
 
 package com.android.purebilibili.feature.video.ui.overlay
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.media.audiofx.LoudnessEnhancer
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import com.android.purebilibili.core.ui.AppAlertDialog as AlertDialog
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField as OutlinedTextField
 import com.android.purebilibili.core.ui.components.AppText as Text
@@ -16,8 +16,11 @@ import com.android.purebilibili.core.ui.components.AppTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.android.purebilibili.core.ui.AppModalBottomSheet
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
@@ -28,6 +31,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.player.PiliPlayerMenuStore
+import com.android.purebilibili.feature.plugin.CdnSpeedTest
+import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.applyPlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.buildPlaybackCdnCandidates
 import com.android.purebilibili.feature.video.ui.pager.buildPortraitCachedMediaSourceFactory
 import com.android.purebilibili.feature.web.WebViewScreen
 import kotlinx.coroutines.launch
@@ -79,6 +86,10 @@ data class PiliPlayerMenuSession(
     val playerVolume: Float,
     val onPlayerVolumeChange: ((Float) -> Unit)?,
     val playerVolumeUnavailableReason: String?,
+    val audioEffectPreset: com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset =
+        com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset.OFF,
+    val onAudioEffectPresetChange: ((com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset) -> Unit)? = null,
+    val spatialAudioBadge: String? = null,
     val isBackgroundPlaybackEnabled: Boolean,
     val onBackgroundPlaybackChange: (Boolean) -> Unit,
     val onWatchLater: (() -> Unit)?,
@@ -86,8 +97,8 @@ data class PiliPlayerMenuSession(
     val onDownloadVideo: (() -> Unit)?,
     val sleepTimerMinutes: Int?,
     val onSleepTimerChange: (Int?) -> Unit,
-    val sleepWaitForVideoEnd: Boolean,
-    val onSleepWaitForVideoEndChange: (Boolean) -> Unit,
+    val sleepWaitForCurrentVideoEnd: Boolean,
+    val onSleepWaitForCurrentVideoEndChange: (Boolean) -> Unit,
     val sleepExitApp: Boolean,
     val onSleepExitAppChange: (Boolean) -> Unit,
     val cdnServiceLabels: List<String>,
@@ -113,6 +124,7 @@ internal fun resolveAudioEffectControlAvailability(
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun rememberPiliPlayerMenuSession(
     player: ExoPlayer?,
@@ -123,11 +135,21 @@ fun rememberPiliPlayerMenuSession(
     videoUrl: String,
     audioUrl: String,
     actions: PiliPlayerMenuActions = PiliPlayerMenuActions(),
+    volumeControlsVisible: Boolean = false,
 ): PiliPlayerMenuSession {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val amplification by remember(context) { PiliPlayerMenuStore.amplification(context) }
         .collectAsStateWithLifecycle(initialValue = 1f)
+    val audioEffectPreset by remember(context) { PiliPlayerMenuStore.audioEffectPreset(context) }
+        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset.OFF)
+    val spatialAudioStatus by remember(context) {
+        com.android.purebilibili.core.player.audio.SpatialAudioStatusMonitor.observe(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            com.android.purebilibili.core.player.audio.SpatialAudioStatusMonitor.snapshot(context)
+        }
+    )
     val savedBackgroundEnabled by remember(context) { SettingsManager.getBackgroundPlaybackEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = SettingsManager.getBackgroundPlaybackEnabledSync(context))
     val backgroundManager = remember(context) { com.android.purebilibili.feature.video.player.MiniPlayerManager.getInstance(context) }
@@ -137,22 +159,28 @@ fun rememberPiliPlayerMenuSession(
     val backgroundSession = com.android.purebilibili.feature.video.player.rememberPlayerBackgroundPlaybackSession(player, backgroundKey)
     val backgroundOverride by backgroundSession.selection.collectAsStateWithLifecycle()
     val backgroundEnabled = backgroundOverride ?: savedBackgroundEnabled
-    val waitForEnd by remember(context) { PiliPlayerMenuStore.sleepWaitForEnd(context) }
-        .collectAsStateWithLifecycle<Boolean?>(initialValue = null)
     val exitApp by remember(context) { PiliPlayerMenuStore.sleepExitApp(context) }
         .collectAsStateWithLifecycle<Boolean?>(initialValue = null)
     val currentIdentity by rememberUpdatedState(bvid to cid)
     var volumeAvailable by remember(player) { mutableStateOf(false) }
+    var dspPresetAvailable by remember(player) { mutableStateOf(false) }
     var volumeFailure by remember(player) { mutableStateOf<String?>("音频会话尚未就绪") }
-    var gainEffect by remember(player) { mutableStateOf<LoudnessEnhancer?>(null) }
+    val audioEffectController = remember(player) {
+        com.android.purebilibili.core.player.audio.PlayerAudioEffectController { availability ->
+            volumeAvailable = availability.volumeGainAvailable
+            dspPresetAvailable = availability.dspPresetAvailable
+            volumeFailure = availability.unavailableReason
+        }
+    }
     var playingVideoCodec by remember(player) {
         mutableStateOf(player?.currentTracks?.let(::resolvePiliSelectedVideoCodec))
     }
     val currentAmplification by rememberUpdatedState(amplification)
+    val currentAudioEffectPreset by rememberUpdatedState(audioEffectPreset)
     val storedCdnService by remember(context) { PiliPlayerMenuStore.cdnService(context) }
-        .collectAsStateWithLifecycle(initialValue = "BASE")
+        .collectAsStateWithLifecycle(initialValue = PiliCdnService.AUTO.name)
     val cdnService = remember(storedCdnService) {
-        PiliCdnService.entries.firstOrNull { it.name == storedCdnService } ?: PiliCdnService.BASE
+        PiliCdnService.entries.firstOrNull { it.name == storedCdnService } ?: PiliCdnService.AUTO
     }
     val cdnLabels = remember { PiliCdnService.entries.map { it.label } }
     val sourceKey = remember(videoUrl) { runCatching { java.net.URI(videoUrl).rawPath }.getOrNull().orEmpty() }
@@ -165,64 +193,44 @@ fun rememberPiliPlayerMenuSession(
     }
     fun applyCdn(service: PiliCdnService) {
         if (originalVideos.isEmpty() || currentIdentity.first != bvid || currentIdentity.second != cid) return
-        val video = selectPiliCdnUrl(originalVideos, service)
-        val audio = if (originalAudios.isEmpty()) "" else selectPiliCdnUrl(originalAudios, service)
+        val (video, audio) = if (service == PiliCdnService.AUTO) {
+            val selected = applyPlaybackCdnPreference(
+                candidates = buildPlaybackCdnCandidates(originalVideos, originalAudios),
+                preference = PlaybackCdnPreference.AUTO,
+                measuredPreference = CdnSpeedTest.recommendedPreference(),
+            ).first()
+            selected.videoUrl to (selected.audioUrl ?: originalAudios.firstOrNull().orEmpty())
+        } else {
+            selectPiliCdnUrl(originalVideos, service) to
+                if (originalAudios.isEmpty()) "" else selectPiliCdnUrl(originalAudios, service)
+        }
         if (video == videoUrl && audio == audioUrl) return
         val replacement = actions.onReplacePlaybackSources
         if (replacement != null) replacement(bvid, cid, video, audio)
         else if (player != null) replacePiliPlayerSources(context, player, video, audio)
     }
-    LaunchedEffect(player, bvid, cid, sourceKey, audioSourceKey, cdnService) {
-        if (cdnService != PiliCdnService.BASE) {
-            runCatching { applyCdn(cdnService) }.onFailure {
-                Toast.makeText(context, it.message ?: "CDN 地址替换失败", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+    // 起播选线由加载链路完成，菜单挂载不再替换播放源、重复 prepare。
+    // 只有用户主动选择线路时才调用 applyCdn。
 
-    DisposableEffect(player) {
-        fun releaseGainEffect() {
-            val oldEffect = gainEffect
-            gainEffect = null
-            if (oldEffect != null) {
-                runCatching { oldEffect.setControlStatusListener(null) }
-                runCatching { oldEffect.release() }
-            }
-        }
+    // 100% 且原声直出时不需要音效实例；打开设置或启用任意硬件预设/增益时绑定 DSP 效果器。
+    val needsGainEffect = volumeControlsVisible ||
+        amplification > 1f ||
+        audioEffectPreset != com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset.OFF
+    DisposableEffect(player, needsGainEffect) {
         fun bind(sessionId: Int) {
-            releaseGainEffect()
-            volumeAvailable = false
-            volumeFailure = "音频会话尚未就绪"
-            if (sessionId <= 0) return
-            runCatching {
-                LoudnessEnhancer(sessionId).also { effect ->
-                    try {
-                        effect.setTargetGain(playerAmplificationMillibels(currentAmplification))
-                        effect.enabled = true
-                        check(effect.enabled && effect.hasControl()) { "音频增强效果不可用" }
-                        gainEffect = effect
-                        effect.setControlStatusListener { _, granted ->
-                            val available = resolveAudioEffectControlAvailability(
-                                currentEffect = gainEffect,
-                                callbackEffect = effect,
-                                granted = granted,
-                                readEnabled = { effect.enabled },
-                            ) ?: return@setControlStatusListener
-                            if (gainEffect !== effect) return@setControlStatusListener
-                            volumeAvailable = available
-                            volumeFailure = if (volumeAvailable) null else "播放器音频增强控制权已被其他音效占用"
-                        }
-                    } catch (error: RuntimeException) {
-                        if (gainEffect === effect) gainEffect = null
-                        runCatching { effect.setControlStatusListener(null) }
-                        runCatching { effect.release() }
-                        throw error
-                    }
-                }
-            }.onSuccess {
-                volumeAvailable = runCatching { it.enabled && it.hasControl() }.getOrDefault(false)
-                volumeFailure = if (volumeAvailable) null else "播放器音频增强控制权已被其他音效占用"
-            }.onFailure { volumeFailure = "此设备的音频会话不支持播放器音量增强" }
+            if (!needsGainEffect || sessionId <= 0) {
+                audioEffectController.release()
+                volumeAvailable = false
+                dspPresetAvailable = false
+                volumeFailure = "音频会话尚未就绪"
+                return
+            }
+            audioEffectController.bindOrUpdate(
+                sessionId = sessionId,
+                preset = currentAudioEffectPreset,
+                amplification = currentAmplification,
+                forceAttach = volumeControlsVisible,
+            )
         }
         val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) = bind(audioSessionId)
@@ -234,16 +242,19 @@ fun rememberPiliPlayerMenuSession(
         bind(player?.audioSessionId ?: 0)
         onDispose {
             player?.removeListener(listener)
-            releaseGainEffect()
+            audioEffectController.release()
         }
     }
-    LaunchedEffect(gainEffect, amplification) {
-        gainEffect?.let { effect ->
-            runCatching { effect.setTargetGain(playerAmplificationMillibels(amplification)) }
-                .onFailure {
-                    volumeAvailable = false
-                    volumeFailure = "音频增强已不可用，请重新准备播放"
-                }
+    LaunchedEffect(player, audioEffectController, amplification, audioEffectPreset, needsGainEffect) {
+        if (!needsGainEffect) return@LaunchedEffect
+        val sessionId = player?.audioSessionId ?: 0
+        if (sessionId > 0) {
+            audioEffectController.bindOrUpdate(
+                sessionId = sessionId,
+                preset = audioEffectPreset,
+                amplification = amplification,
+                forceAttach = volumeControlsVisible,
+            )
         }
     }
 
@@ -254,10 +265,15 @@ fun rememberPiliPlayerMenuSession(
     val sleepTimer = remember(player, context) { player?.let { PiliPlayerSleepTimer.forPlayer(it, context) } }
     val timerMinutes by remember(sleepTimer) {
         sleepTimer?.minutes ?: kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
-    }.collectAsStateWithLifecycle(initialValue = null)
+    }.collectAsStateWithLifecycle()
+    val waitForCurrentEnd by remember(sleepTimer) {
+        sleepTimer?.waitingForCurrentVideoEnd ?: kotlinx.coroutines.flow.MutableStateFlow(false)
+    }.collectAsStateWithLifecycle()
+    val timerActivity = remember(context) { context.findPiliActivity() }
+    LaunchedEffect(sleepTimer, timerActivity) {
+        sleepTimer?.attachActivity(timerActivity)
+    }
     SideEffect {
-        sleepTimer?.attachActivity(context.findPiliActivity())
-        waitForEnd?.let { sleepTimer?.waitForEnd = it }
         exitApp?.let { sleepTimer?.exitApp = it }
     }
 
@@ -269,8 +285,12 @@ fun rememberPiliPlayerMenuSession(
             text = {
                 Column {
                     Text(title)
-                    OutlinedTextField(editedVideo, { editedVideo = it }, label = { Text("VIDEO URL") })
-                    OutlinedTextField(editedAudio, { editedAudio = it }, label = { Text("AUDIO URL（可留空）") })
+                    com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                        OutlinedTextField(editedVideo, { editedVideo = it }, label = { Text("VIDEO URL") })
+                    }
+                    com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                        OutlinedTextField(editedAudio, { editedAudio = it }, label = { Text("AUDIO URL（可留空）") })
+                    }
                 }
             },
             confirmButton = {
@@ -281,7 +301,7 @@ fun rememberPiliPlayerMenuSession(
                         if (replacement != null) replacement(identity.first, identity.second, editedVideo.trim(), editedAudio.trim())
                         else if (player != null) replacePiliPlayerSources(context, player, editedVideo.trim(), editedAudio.trim())
                     }.onSuccess { editUrls = false }.onFailure {
-                        Toast.makeText(context, it.message ?: "播放地址替换失败", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, it.toUserFriendlyMessage("播放地址替换失败"), Toast.LENGTH_LONG).show()
                     }
                 }) { Text("应用") }
             },
@@ -289,9 +309,20 @@ fun rememberPiliPlayerMenuSession(
         )
     }
     if (showReport) {
-        Dialog(onDismissRequest = { showReport = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-                WebViewScreen(url = "https://www.bilibili.com/appeal/?avid=$aid", title = "举报视频", onBack = { showReport = false })
+        val reportHeight = LocalConfiguration.current.screenHeightDp.dp * 0.9f
+        AppModalBottomSheet(
+            onDismissRequest = { showReport = false },
+            useWindowPredictiveBack = true,
+            dragHandle = null,
+        ) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.fillMaxWidth().heightIn(max = reportHeight),
+            ) {
+                WebViewScreen(
+                    url = "https://www.bilibili.com/appeal/?avid=$aid",
+                    title = "举报视频",
+                    onBack = { showReport = false },
+                )
             }
         }
     }
@@ -303,6 +334,11 @@ fun rememberPiliPlayerMenuSession(
             scope.launch { PiliPlayerMenuStore.setAmplification(context, normalizePlayerAmplification(value)) }
         }) else null,
         playerVolumeUnavailableReason = volumeFailure,
+        audioEffectPreset = audioEffectPreset,
+        onAudioEffectPresetChange = if (dspPresetAvailable) ({ preset ->
+            scope.launch { PiliPlayerMenuStore.setAudioEffectPreset(context, preset) }
+        }) else null,
+        spatialAudioBadge = spatialAudioStatus.formatBadge(),
         isBackgroundPlaybackEnabled = backgroundEnabled,
         onBackgroundPlaybackChange = { value ->
             backgroundSession.select(value)
@@ -316,10 +352,22 @@ fun rememberPiliPlayerMenuSession(
             if (sleepTimer != null) sleepTimer.setTimer(minutes)
             else Toast.makeText(context, "尚无活动播放器", Toast.LENGTH_SHORT).show()
         },
-        sleepWaitForVideoEnd = waitForEnd ?: sleepTimer?.waitForEnd ?: false,
-        onSleepWaitForVideoEndChange = { value -> scope.launch { PiliPlayerMenuStore.setSleepWaitForEnd(context, value) } },
+        sleepWaitForCurrentVideoEnd = waitForCurrentEnd,
+        onSleepWaitForCurrentVideoEndChange = { enabled ->
+            if (sleepTimer == null) {
+                Toast.makeText(context, "尚无活动播放器", Toast.LENGTH_SHORT).show()
+            } else if (enabled) {
+                sleepTimer.exitApp = exitApp ?: false
+                sleepTimer.waitForCurrentVideoEnd()
+            } else {
+                sleepTimer.setTimer(null)
+            }
+        },
         sleepExitApp = exitApp ?: sleepTimer?.exitApp ?: false,
-        onSleepExitAppChange = { value -> scope.launch { PiliPlayerMenuStore.setSleepExitApp(context, value) } },
+        onSleepExitAppChange = { value ->
+            sleepTimer?.exitApp = value
+            scope.launch { PiliPlayerMenuStore.setSleepExitApp(context, value) }
+        },
         cdnServiceLabels = cdnLabels,
         currentCdnServiceIndex = cdnService.ordinal,
         onCdnServiceSelected = if (player != null || actions.onReplacePlaybackSources != null) ({ index ->
@@ -327,7 +375,7 @@ fun rememberPiliPlayerMenuSession(
                 runCatching { applyCdn(selected) }.onSuccess {
                     scope.launch { PiliPlayerMenuStore.setCdnService(context, selected.name) }
                 }.onFailure {
-                    Toast.makeText(context, it.message ?: "CDN 地址替换失败", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, it.toUserFriendlyMessage("CDN 地址替换失败"), Toast.LENGTH_LONG).show()
                 }
             }
         }) else null,

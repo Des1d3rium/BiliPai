@@ -4,6 +4,7 @@ package com.android.purebilibili.feature.home.components
 import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
+import androidx.compose.foundation.text.handwriting.handwritingDetector
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -63,7 +64,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -134,7 +135,7 @@ import kotlin.math.sign
 import com.android.purebilibili.core.ui.components.KeepLazyTabSelectionVisible
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.foundation.combinedClickable // [Added]
+import com.android.purebilibili.core.ui.components.appCombinedClickable // [Added]
 import java.io.File
 
 private const val IOS_TOP_TAB_CONTENT_PADDING_DP = 2f
@@ -795,12 +796,16 @@ internal fun performHomeTopBarTap(
 fun Modifier.premiumClickable(onClick: () -> Unit): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.92f else 1f,
         label = "scale"
     )
     this
-        .scale(scale)
+        .graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
         .appActionClickable(interactionSource = interactionSource, indication = null, onClick = onClick)
 }
 
@@ -893,6 +898,7 @@ fun FluidHomeTopBar(
                         .height(AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.ExtraSmall)
                         .clip(AppShapes.container(ContainerLevel.Pill))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .handwritingDetector { onSearchClick() }
                         .appActionClickable(
                             interactionSource = searchClickInteractionSource,
                             indication = null
@@ -910,17 +916,9 @@ fun FluidHomeTopBar(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AppIcon(
                                 Icons.Outlined.Search,
-                                null,
+                                "搜索",
                                 tint = AppContentColors.secondaryText().copy(0.5f),
                                 modifier = Modifier.size(AppSpacingTokens.Large + AppSpacingTokens.Micro)
-                            )
-                            Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
-                            AppText(
-                                text = "搜索视频、UP主...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                                color = AppContentColors.secondaryText(),
-                                maxLines = 1
                             )
                         }
                     }
@@ -976,6 +974,7 @@ internal fun resolveIosTopTabCapsuleContainerColor(
 /** Same full-strength shell lens as [FloatingBottomBar] (24dp / 24dp). */
 internal const val TOP_DOCK_SHELL_LENS_INTENSITY = 1f
 
+@Composable
 internal fun Modifier.homeTopBottomBarMatchedSurface(
     renderMode: HomeTopChromeRenderMode,
     shape: Shape,
@@ -992,7 +991,7 @@ internal fun Modifier.homeTopBottomBarMatchedSurface(
     isScrolling: Boolean = false,
     materialScrollProgress: Float = if (isScrolling) 1f else 0f,
     interactionState: com.android.purebilibili.core.ui.components.AppElasticPressState? = null,
-): Modifier = composed {
+): Modifier {
     val isGlassEnabled = renderMode == HomeTopChromeRenderMode.LIQUID_GLASS_BACKDROP ||
         renderMode == HomeTopChromeRenderMode.LIQUID_GLASS_HAZE
     val isBlurEnabled = renderMode != HomeTopChromeRenderMode.PLAIN
@@ -1014,7 +1013,7 @@ internal fun Modifier.homeTopBottomBarMatchedSurface(
         liquidGlassPreset = liquidGlassPreset,
         liquidGlassTuning = resolvedLiquidGlassTuning
     )
-    if (isGlassEnabled && miuixBackdrop != null) {
+    return if (isGlassEnabled && miuixBackdrop != null) {
         // BiliPai outer dock shell (same stack as bottom FloatingBottomBar).
         this.biliPaiFloatingDockShell(
             backdrop = miuixBackdrop,
@@ -1272,7 +1271,12 @@ private fun LightweightHomeTopTabs(
     }
     val glassTapSelectionActive = isLiquidGlassEnabled && glassTapTarget != null
     val visualSelectedIndex = glassTapTarget?.takeIf { isLiquidGlassEnabled } ?: pagerState?.tabSelectedPage ?: selectedIndex
-    KeepLazyTabSelectionVisible(listState, visualSelectedIndex)
+    KeepLazyTabSelectionVisible(
+        listState = listState,
+        selectedIndex = visualSelectedIndex,
+        focusPosition = currentPositionProvider,
+        continuousFollow = pagerScrollingProvider,
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1365,13 +1369,21 @@ private fun LightweightHomeTopTabs(
                 labelMode = normalizedLabelMode,
                 shellHeight = floatingDockHeight,
             )
+            val activeTypography = MaterialTheme.typography
+            val activeUiStyle = com.android.purebilibili.core.theme.LocalAppUiStyle.current
             val floatingLabelFontSize = resolveFloatingDockLabelFontSize(
                 showIcon = showIcon,
                 showText = showText,
                 fontScale = density.fontScale,
+                typography = activeTypography,
             )
-            // Native pure-text top tabs were visually undersized; enlarge this mode only.
-            val resolvedFloatingLabelFontSize = if (!isLiquidGlassEnabled && showText && !showIcon) {
+            // MD3 原生纯文字顶栏在未开玻璃时略小，仅对非 Miuix 保留 +2sp 补偿；Miuix 直接使用原生 headline2 字阶。
+            val resolvedFloatingLabelFontSize = if (
+                !isLiquidGlassEnabled &&
+                activeUiStyle != com.android.purebilibili.core.theme.AppUiStyle.MIUIX &&
+                showText &&
+                !showIcon
+            ) {
                 (floatingLabelFontSize.value + 2f).sp
             } else {
                 floatingLabelFontSize
@@ -1415,7 +1427,7 @@ private fun LightweightHomeTopTabs(
                     contentPaddingPx = with(density) { dockHorizontalPadding.toPx() },
                     focusPosition = currentPositionProvider,
                     continuousFollow = pagerScrollingProvider,
-                    centerSelection = false,
+                    centerSelection = true,
                 )
             }
             Box(
@@ -1486,10 +1498,12 @@ private fun LightweightHomeTopTabs(
             else -> md3ContentPadding
         }
         val textMeasurer = rememberTextMeasurer()
+        val fixedTabTypography = MaterialTheme.typography
         val md3ContentWidths = remember(
             categories,
             normalizedLabelMode,
             isLiquidGlassEnabled,
+            fixedTabTypography,
             density,
             textMeasurer,
         ) {
@@ -1499,7 +1513,10 @@ private fun LightweightHomeTopTabs(
                         textMeasurer.measure(
                             text = category,
                             style = TextStyle(
-                                fontSize = resolveTopTabLabelTextSizeSp(normalizedLabelMode).sp,
+                                fontSize = resolveTopTabLabelTextSizeSp(
+                                    labelMode = normalizedLabelMode,
+                                    typography = fixedTabTypography,
+                                ).sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             maxLines = 1
@@ -2094,10 +2111,13 @@ private fun LightweightHomeTopTabs(
                                         .background(topTabIndicatorCaptureSurfaceColor)
                                 }
                             }
-                            .then(topTabCaptureHighlight?.modifier ?: Modifier),
+                            .then(topTabCaptureHighlight?.backgroundModifier ?: Modifier),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Row(
+                            // 隐藏玻璃采样中，背景和触摸高光刷新只重放文字指令。
+                            // 不裁剪图标溢出；文字、图标及主题自身失效仍更新该层。
+                            modifier = Modifier.graphicsLayer { clip = false },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Start
                         ) {
@@ -2351,23 +2371,30 @@ private fun LightweightHomeTopTabs(
             }
 
             if (showPartitionAction) {
+                val partitionShape = RoundedCornerShape(actionButtonCorner)
+                val partitionControl = com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl(
+                    com.android.purebilibili.navigation3.BiliPaiNavKey.Partition,
+                    partitionShape,
+                    onPartitionClick,
+                )
                 Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
 
                 Box(
                     modifier = Modifier
                         .size(actionButtonSize)
+                        .then(partitionControl.modifier)
                         .then(
                             if (skinPlainStyle) {
                                 Modifier
                             } else {
-                                Modifier.clip(RoundedCornerShape(actionButtonCorner))
+                                Modifier.clip(partitionShape)
                             }
                         )
                         .appActionClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = LocalIndication.current
                         ) {
-                            performHomeTopBarTap(haptic = haptic, onClick = onPartitionClick)
+                            performHomeTopBarTap(haptic = haptic, onClick = partitionControl.onClick)
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -2564,7 +2591,11 @@ private fun BoxScope.LightweightTopTabIndicatorOverlay(
         // animation snapped to that position while they own motion, otherwise switching
         // back to the animated value can expose a second, delayed settle.
         animationSpec = if (shouldAnimateIosCapsule) {
-            iosTopTabCapsuleMotionSpec()
+            if (shouldUseLiquidGlassIndicator) {
+                glassTopTabCapsuleSpringSpec()
+            } else {
+                iosTopTabCapsuleMotionSpec()
+            }
         } else {
             snap()
         },
@@ -2619,6 +2650,8 @@ private fun BoxScope.LightweightTopTabIndicatorOverlay(
                 width = indicatorWidth,
                 height = dockIndicatorHeight,
                 dockHeight = rowHeight,
+                // 完整边缘色散只属于玻璃材质，原生指示器保留缝隙策略。
+                gapOnlyDispersion = !shouldUseLiquidGlassIndicator,
                 combinedBackdrop = indicatorCombinedBackdrop,
                 pressProgress = topTabLensProgress,
                 scaleX = indicatorScaleX,
@@ -2657,6 +2690,8 @@ private fun BoxScope.LightweightTopTabIndicatorOverlay(
                 width = md3LiquidCapsuleWidth,
                 height = dockIndicatorHeight,
                 dockHeight = rowHeight,
+                // 完整边缘色散只属于玻璃材质，原生指示器保留缝隙策略。
+                gapOnlyDispersion = !shouldUseLiquidGlassIndicator,
                 combinedBackdrop = indicatorCombinedBackdrop,
                 pressProgress = topTabLensProgress,
                 scaleX = indicatorScaleX,
@@ -2693,6 +2728,8 @@ private fun BoxScope.LightweightTopTabIndicatorOverlay(
                 width = md3LiquidCapsuleWidth,
                 height = dockIndicatorHeight,
                 dockHeight = rowHeight,
+                // 完整边缘色散只属于玻璃材质，原生指示器保留缝隙策略。
+                gapOnlyDispersion = !shouldUseLiquidGlassIndicator,
                 combinedBackdrop = indicatorCombinedBackdrop,
                 pressProgress = topTabLensProgress,
                 scaleX = indicatorScaleX,
@@ -3023,14 +3060,15 @@ private fun LightweightTopTabItem(
                     showIcon -> 1
                     else -> 2
                 }
+                val tabTypography = MaterialTheme.typography
                 AppText(
                     text = category,
                     modifier = Modifier.weight(1f, fill = false),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    fontSize = resolveTopTabLabelTextSizeSp(labelMode).sp,
-                    lineHeight = resolveTopTabLabelLineHeightSp(labelMode).sp,
+                    fontSize = resolveTopTabLabelTextSizeSp(labelMode, typography = tabTypography).sp,
+                    lineHeight = resolveTopTabLabelLineHeightSp(labelMode, typography = tabTypography).sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = contentColor
                 )
@@ -3546,7 +3584,7 @@ fun CategoryTabItem(
              .clip(AppShapes.container(ContainerLevel.Pill))
              .then(
                  if (isInteractive) {
-                     Modifier.combinedClickable(
+                     Modifier.appCombinedClickable(
                          interactionSource = remember { MutableInteractionSource() },
                          indication = null,
                          onClick = com.android.purebilibili.core.ui.components.appActionWithFeedback { onClick() },

@@ -5,7 +5,11 @@ import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import android.content.res.Configuration
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope.OverlayClip
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,19 +21,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.VerticalDivider
+import com.android.purebilibili.core.ui.components.AppHorizontalDivider
+import com.android.purebilibili.core.ui.components.AppVerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.TabletSecondaryDefaultTab
 import com.android.purebilibili.core.ui.AppSurfaceTokens
@@ -50,12 +63,20 @@ import com.android.purebilibili.feature.video.state.VideoPlayerState
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSection
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionActions
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionState
+import com.android.purebilibili.feature.video.ui.section.LocalStagePageBackdropOutlet
+import com.android.purebilibili.feature.video.ui.section.PlayerPageBackdropOutlet
 import com.android.purebilibili.feature.video.ui.section.resolveAllowLivePlayerSharedElementForMorph
 import com.android.purebilibili.feature.video.ui.section.resolveNavigationLiveSurfaceTextureEnabled
 import com.android.purebilibili.feature.video.viewmodel.CommentUiState
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
 import com.android.purebilibili.feature.video.viewmodel.VideoEngagementUiState
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
+import com.android.purebilibili.feature.video.share.VideoShareSheetHost
+import com.android.purebilibili.feature.video.share.buildVideoSharePayload
+import com.android.purebilibili.feature.video.ui.overlay.PLAYER_GLASS_VISIBILITY_DURATION_MS
+import com.android.purebilibili.feature.video.ui.overlay.PortraitEngagementRail
+import com.android.purebilibili.feature.video.ui.overlay.PlayerControlsBackdropHost
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -109,7 +130,9 @@ internal fun LargeScreenVideoLayout(
     predictiveBackCancelRecoveryGeneration: Int = 0,
     liveSurfaceCardTransitionEnabled: Boolean = true,
     isPlayerSurfaceReady: Boolean = true,
-    paneControlsEnabled: Boolean = true,
+    primaryContentReady: Boolean = true,
+    commentsContentReady: Boolean = true,
+    relatedContentReady: Boolean = true,
     videoAiSummaryEntryEnabled: Boolean = true,
     videoNoteEnabled: Boolean = true,
     videoNoteDefaultCollapsed: Boolean = true,
@@ -117,6 +140,7 @@ internal fun LargeScreenVideoLayout(
     externalQueueTitle: String = "播放列表",
     externalQueueContent: (@Composable () -> Unit)? = null,
     transitionChromeAlphaProvider: () -> Float = { 1f },
+    wallpaperCardBackingAlpha: (() -> Float)? = null,
 ) {
     val pageColor = AppSurfaceTokens.chromeBackground()
     // With a supplied transition host, backing pixels must move inside its media clip.
@@ -124,16 +148,29 @@ internal fun LargeScreenVideoLayout(
     val playerBackdropModifier = if (playerContent == null) {
         Modifier.background(Color.Black)
     } else Modifier
-    val danmakuChrome = rememberTabletDanmakuChromeState(danmakuManager)
-    val context = LocalContext.current
-    val secondaryDefaultTab by SettingsManager
-        .getTabletSecondaryDefaultTab(context)
-        .collectAsStateWithLifecycle(initialValue = TabletSecondaryDefaultTab.RELATED)
+        val danmakuChrome = rememberTabletDanmakuChromeState(danmakuManager)
+        val context = LocalContext.current
+        val secondaryDefaultTab by SettingsManager
+            .getTabletSecondaryDefaultTab(context)
+            .collectAsStateWithLifecycle(initialValue = TabletSecondaryDefaultTab.RELATED)
+        // 竖屏舞台（Split）里简介在侧栏 tab 中，互动操作固定在画面右缘的竖向 dock；
+        // 评论按钮把侧栏 pager 切到评论 tab，分享复用详情页的分享面板。
+        var requestedSideTabName by rememberSaveable(bvid) { mutableStateOf<String?>(null) }
+        var pendingStageVideoShare by remember { mutableStateOf<com.android.purebilibili.feature.video.share.VideoSharePayload?>(null) }
+        VideoShareSheetHost(
+            payload = pendingStageVideoShare,
+            onDismiss = { pendingStageVideoShare = null },
+        )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageColor),
+            .videoDetailBacking(pageColor, wallpaperCardBackingAlpha),
     ) {
+        // 舞台 dock 的播放页 backdrop 出口：VideoPlayerSection 采样门控变化时写回，
+        // dock 玻璃路径据此采样真实折射并随控制条显隐。
+        val stageBackdropOutlet = remember { PlayerPageBackdropOutlet() }
+        val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+        CompositionLocalProvider(LocalStagePageBackdropOutlet provides stageBackdropOutlet) {
         val windowWidthDp = maxWidth.value
         val windowHeightDp = maxHeight.value
         val metrics = remember(windowWidthDp, windowHeightDp, isVerticalVideo) {
@@ -144,14 +181,58 @@ internal fun LargeScreenVideoLayout(
                 enableVerticalExpand = true,
             )
         }
+        val companionPane = LocalVideoCompanionPane.current
+        val theaterModePreferred by SettingsManager
+            .getTabletTheaterModeEnabled(context)
+            .collectAsStateWithLifecycle(initialValue = false)
+        val theaterScope = rememberCoroutineScope()
+        var theaterSideCurtainOpen by rememberSaveable(bvid) { mutableStateOf(false) }
+        val canUseTheater = !companionPane && resolveLargeScreenTheaterAvailable(
+            windowWidthDp = windowWidthDp,
+            windowHeightDp = windowHeightDp,
+            mode = metrics.mode,
+        )
+        val isTheaterMode = canUseTheater && theaterModePreferred
+        LaunchedEffect(isTheaterMode) {
+            if (!isTheaterMode) theaterSideCurtainOpen = false
+        }
+        val theaterController = remember(canUseTheater, isTheaterMode, theaterModePreferred) {
+            if (!canUseTheater) {
+                null
+            } else {
+                TabletTheaterModeController(
+                    isActive = isTheaterMode,
+                    toggle = {
+                        theaterScope.launch {
+                            SettingsManager.setTabletTheaterModeEnabled(context, !theaterModePreferred)
+                        }
+                    },
+                )
+            }
+        }
+        com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+            enabled = isTheaterMode,
+        ) {
+            theaterController?.toggle()
+        }
+        val effectiveBackAction: () -> Unit = if (isTheaterMode) {
+            {
+                theaterController?.toggle()
+                Unit
+            }
+        } else {
+            onBack
+        }
         val applySideStatusBarPadding =
             metrics.mode != LargeScreenVideoLayoutMode.AlmostSquare
-        val showRelatedInIntro = resolveShowRelatedInIntro(metrics.mode)
-        val relatedTabFirst = resolveRelatedTabFirstInSecondary(
+        val detailRelatedVisible = rememberDetailRelatedVisibility().isVisible()
+        val showRelatedInIntro = resolveShowRelatedInIntro(metrics.mode) && detailRelatedVisible
+        val includeRelatedTab = resolveIncludeRelatedTabInSecondary(metrics.mode) && detailRelatedVisible
+        val relatedTabFirst = includeRelatedTab && resolveRelatedTabFirstInSecondary(
             mode = metrics.mode,
             defaultTab = secondaryDefaultTab,
         )
-        val includeRelatedTab = resolveIncludeRelatedTabInSecondary(metrics.mode)
+        val sideContentReady = if (relatedTabFirst) relatedContentReady else commentsContentReady
         val success = detailContentState ?: (uiState as? VideoPlaybackUiState.Success)
         val player: @Composable (Modifier) -> Unit = { modifier ->
             LargeScreenPlayerHost(
@@ -180,7 +261,7 @@ internal fun LargeScreenVideoLayout(
                 isPlayerSurfaceReady = isPlayerSurfaceReady,
                 playbackActions = playbackActions,
                 engagementActions = engagementActions,
-                onBack = onBack,
+                onBack = effectiveBackAction,
                 onHomeClick = onHomeClick,
                 onToggleFullscreen = onToggleFullscreen,
                 onPortraitFullscreen = onPortraitFullscreen,
@@ -190,87 +271,224 @@ internal fun LargeScreenVideoLayout(
                 onSecondCodecChange = onSecondCodecChange,
                 onAudioQualityChange = onAudioQualityChange,
                 onPlayModeClick = onPlayModeClick,
-                viewportWidthDpOverride = metrics.playerWidthDp.toInt(),
+                viewportWidthDpOverride = (if (isTheaterMode) {
+                    val curtain = if (theaterSideCurtainOpen) {
+                        metrics.sidePaneWidthDp.coerceIn(
+                            LARGE_SCREEN_VIDEO_MIN_SIDE_PANE_DP,
+                            LARGE_SCREEN_VIDEO_MAX_SIDE_PANE_DP,
+                        )
+                    } else 0f
+                    resolveTabletTheaterPlayerSizeDp(
+                        availableWidthDp = (windowWidthDp - curtain).coerceAtLeast(1f),
+                        screenHeightDp = windowHeightDp.toInt(),
+                        isTheaterMode = true,
+                        useTabletopLayout = false,
+                        policyMaxWidthDp = (windowWidthDp - curtain).coerceAtLeast(1f).toInt(),
+                    ).first
+                } else {
+                    metrics.playerWidthDp
+                }).toInt(),
             )
         }
         val intro: @Composable (Modifier) -> Unit = { modifier ->
-            if (success != null) {
-                TabletVideoInfoPane(
-                    currentPositionMsProvider = { playerState.player.currentPosition },
-                    success = success,
-                    engagementState = engagementState,
-                    downloadProgress = downloadProgress,
-                    playbackActions = playbackActions,
-                    engagementActions = engagementActions,
-                    onBgmClick = onBgmClick,
-                    onRelatedVideoClick = onRelatedVideoClick,
-                    onOpenBilibiliLink = onOpenBilibiliLink,
-                    danmakuEnabled = danmakuChrome.enabled,
-                    onDanmakuSendClick = playbackActions.showDanmakuSendDialog,
-                    onDanmakuToggle = danmakuChrome.onToggle,
-                    onOwnerUploadsClick = {
-                        success.info.owner.mid.takeIf { it > 0L }?.let(onUpClick)
-                    },
-                    videoAiSummaryEntryEnabled = videoAiSummaryEntryEnabled,
-                    videoNoteEnabled = videoNoteEnabled,
-                    videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
-                    modifier = modifier.videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                    showRelatedVideos = showRelatedInIntro,
-                    showSupportingInfo = metrics.mode == LargeScreenVideoLayoutMode.VerticalThreePane,
-                    onSearchKeywordClick = onSearchKeywordClick,
-                )
-            } else if (uiState is VideoPlaybackUiState.Loading) {
-                com.android.purebilibili.feature.video.ui.components.VideoDetailInfoPaneSkeleton(
-                    modifier = modifier.videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                )
-            }
-        }
-        val side: @Composable (Boolean) -> Unit = { includeIntro ->
-            Box(Modifier.fillMaxSize().videoDetailTransitionChrome(transitionChromeAlphaProvider)) {
+            VideoDetailSkeletonHandoff(
+                identity = bvid,
+                ready = success != null,
+                entryContentReady = primaryContentReady,
+                loading = success == null && uiState is VideoPlaybackUiState.Loading,
+                modifier = modifier.videoDetailTransitionChrome(transitionChromeAlphaProvider),
+                skeleton = {
+                    com.android.purebilibili.feature.video.ui.components.VideoDetailInfoPaneSkeleton(
+                        Modifier.fillMaxSize(),
+                    )
+                },
+            ) {
                 if (success != null) {
-                    TabletSecondaryContent(
+                    TabletVideoInfoPane(
+                        currentPositionMsProvider = { playerState.player.currentPosition },
                         success = success,
-                        commentStateHandle = commentStateHandle,
-                        subReplyStateHandle = subReplyStateHandle,
-                        playbackActions = playbackActions,
                         engagementState = engagementState,
+                        downloadProgress = downloadProgress,
+                        playbackActions = playbackActions,
                         engagementActions = engagementActions,
-                        commentActions = commentActions,
-                        playerState = playerState,
-                        onUpClick = onUpClick,
-                        paneMode = TabletSecondaryPaneMode.EXPANDED,
-                        onPaneModeChange = {},
+                        onBgmClick = onBgmClick,
                         onRelatedVideoClick = onRelatedVideoClick,
-                        onSearchKeywordClick = onSearchKeywordClick,
-                        showUpBadge = showUpBadge,
-                        showIdentityDecorations = commentMemberDecorationsEnabled,
                         onOpenBilibiliLink = onOpenBilibiliLink,
-                        externalQueueTitle = externalQueueTitle,
-                        externalQueueContent = externalQueueContent,
-                        requestedTabName = null,
-                        onRequestedTabConsumed = {},
                         danmakuEnabled = danmakuChrome.enabled,
                         onDanmakuSendClick = playbackActions.showDanmakuSendDialog,
                         onDanmakuToggle = danmakuChrome.onToggle,
-                        introContent = if (includeIntro) {
-                            { intro(Modifier.fillMaxSize()) }
-                        } else {
-                            null
+                        onOwnerUploadsClick = {
+                            success.info.owner.mid.takeIf { it > 0L }?.let(onUpClick)
                         },
-                        applyStatusBarPadding = applySideStatusBarPadding,
-                        includeRelatedTab = includeRelatedTab,
-                        includeOwnerUploadsTab = true,
-                        relatedTabFirst = relatedTabFirst,
-                    )
-                } else if (uiState is VideoPlaybackUiState.Loading) {
-                    com.android.purebilibili.feature.video.ui.components.VideoDetailSecondaryPaneSkeleton(
-                        showComments = !relatedTabFirst || !includeRelatedTab,
+                        onUpClick = onUpClick,
+                        videoAiSummaryEntryEnabled = videoAiSummaryEntryEnabled,
+                        videoNoteEnabled = videoNoteEnabled,
+                        videoNoteDefaultCollapsed = videoNoteDefaultCollapsed,
                         modifier = Modifier.fillMaxSize(),
-                        showIntro = includeIntro,
+                        showRelatedVideos = showRelatedInIntro,
+                        showSupportingInfo = metrics.mode == LargeScreenVideoLayoutMode.VerticalThreePane,
+                        onSearchKeywordClick = onSearchKeywordClick,
                     )
                 }
             }
         }
+        val side: @Composable (Boolean) -> Unit = { includeIntro ->
+            Box(Modifier.fillMaxSize().videoDetailTransitionChrome(transitionChromeAlphaProvider)) {
+                VideoDetailSkeletonHandoff(
+                    identity = bvid,
+                    ready = success != null,
+                    entryContentReady = sideContentReady,
+                    loading = success == null && uiState is VideoPlaybackUiState.Loading,
+                    modifier = Modifier.fillMaxSize(),
+                    skeleton = {
+                        com.android.purebilibili.feature.video.ui.components.VideoDetailSecondaryPaneSkeleton(
+                            showComments = !relatedTabFirst || !includeRelatedTab,
+                            modifier = Modifier.fillMaxSize(),
+                            showIntro = includeIntro,
+                        )
+                    },
+                ) {
+                    if (success != null) {
+                        TabletSecondaryContent(
+                            success = success,
+                            commentStateHandle = commentStateHandle,
+                            subReplyStateHandle = subReplyStateHandle,
+                            playbackActions = playbackActions,
+                            engagementState = engagementState,
+                            engagementActions = engagementActions,
+                            commentActions = commentActions,
+                            playerState = playerState,
+                            onUpClick = onUpClick,
+                            paneMode = TabletSecondaryPaneMode.EXPANDED,
+                            onPaneModeChange = {},
+                            onRelatedVideoClick = onRelatedVideoClick,
+                            onSearchKeywordClick = onSearchKeywordClick,
+                            showUpBadge = showUpBadge,
+                            showIdentityDecorations = commentMemberDecorationsEnabled,
+                            onOpenBilibiliLink = onOpenBilibiliLink,
+                            externalQueueTitle = externalQueueTitle,
+                            externalQueueContent = externalQueueContent,
+                            requestedTabName = requestedSideTabName,
+                            onRequestedTabConsumed = { requestedSideTabName = null },
+                            danmakuEnabled = danmakuChrome.enabled,
+                            onDanmakuSendClick = playbackActions.showDanmakuSendDialog,
+                            onDanmakuToggle = danmakuChrome.onToggle,
+                            introContent = if (includeIntro) {
+                                { intro(Modifier.fillMaxSize()) }
+                            } else {
+                                null
+                            },
+                            applyStatusBarPadding = applySideStatusBarPadding,
+                            includeRelatedTab = includeRelatedTab,
+                            includeOwnerUploadsTab = true,
+                            relatedTabFirst = relatedTabFirst,
+                        )
+                    }
+                }
+            }
+        }
+        CompositionLocalProvider(LocalTabletTheaterModeController provides theaterController) {
+        val sidePaneSurfaceColor = AppSurfaceTokens.surface()
+        val splitDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+        if (isTheaterMode) {
+            val curtainWidthDp = if (theaterSideCurtainOpen) {
+                metrics.sidePaneWidthDp.coerceIn(LARGE_SCREEN_VIDEO_MIN_SIDE_PANE_DP, LARGE_SCREEN_VIDEO_MAX_SIDE_PANE_DP)
+            } else {
+                0f
+            }
+            val stageColumnWidthDp = (windowWidthDp - curtainWidthDp).coerceAtLeast(1f)
+            val (theaterPlayerWidthDp, theaterPlayerHeightDp) = resolveTabletTheaterPlayerSizeDp(
+                availableWidthDp = stageColumnWidthDp,
+                screenHeightDp = windowHeightDp.toInt(),
+                isTheaterMode = true,
+                useTabletopLayout = false,
+                policyMaxWidthDp = stageColumnWidthDp.toInt(),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .statusBarsPadding(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        player(
+                            Modifier
+                                .width(theaterPlayerWidthDp.dp)
+                                .height(theaterPlayerHeightDp.dp)
+                                .then(playerBackdropModifier),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 1080.dp)
+                            .fillMaxWidth()
+                            .align(Alignment.CenterHorizontally)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        com.android.purebilibili.core.ui.components.AppSurface(
+                            onClick = { theaterSideCurtainOpen = !theaterSideCurtainOpen },
+                            shape = com.android.purebilibili.core.ui.AppShapes.container(
+                                com.android.purebilibili.core.ui.ContainerLevel.Pill,
+                            ),
+                            color = AppSurfaceTokens.surfaceContainer(),
+                        ) {
+                            com.android.purebilibili.core.ui.components.AppText(
+                                text = if (theaterSideCurtainOpen) "收起评论侧栏" else "展开评论侧栏",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = com.android.purebilibili.core.ui.AppContentColors.primaryText(),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                        com.android.purebilibili.core.ui.components.AppSurface(
+                            onClick = { theaterController?.toggle() },
+                            shape = com.android.purebilibili.core.ui.AppShapes.container(
+                                com.android.purebilibili.core.ui.ContainerLevel.Pill,
+                            ),
+                            color = AppSurfaceTokens.surfaceContainer(),
+                        ) {
+                            com.android.purebilibili.core.ui.components.AppText(
+                                text = "退出影院",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = com.android.purebilibili.core.ui.AppContentColors.secondaryText(),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    intro(
+                        Modifier
+                            .widthIn(max = 1080.dp)
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .align(Alignment.CenterHorizontally),
+                    )
+                }
+                if (theaterSideCurtainOpen) {
+                    AppVerticalDivider(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .videoDetailTransitionChrome(transitionChromeAlphaProvider),
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(curtainWidthDp.dp)
+                            .fillMaxHeight()
+                            .background(sidePaneSurfaceColor),
+                    ) {
+                        side(false)
+                    }
+                }
+            }
+        } else {
         when (metrics.mode) {
             LargeScreenVideoLayoutMode.VerticalThreePane -> {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -278,15 +496,16 @@ internal fun LargeScreenVideoLayout(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
                             .fillMaxHeight()
+                            .background(sidePaneSurfaceColor)
                             .statusBarsPadding(),
                     ) {
                         intro(Modifier.fillMaxSize())
                     }
-                    VerticalDivider(
+                    AppVerticalDivider(
                         modifier = Modifier.fillMaxHeight()
                             .videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        thickness = 1.dp,
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
                     )
                     player(
                         Modifier
@@ -294,16 +513,17 @@ internal fun LargeScreenVideoLayout(
                             .height(metrics.playerHeightDp.dp)
                             .then(playerBackdropModifier),
                     )
-                    VerticalDivider(
+                    AppVerticalDivider(
                         modifier = Modifier.fillMaxHeight()
                             .videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        thickness = 1.dp,
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
                     )
                     Column(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .background(sidePaneSurfaceColor),
                     ) {
                         side(false)
                     }
@@ -322,17 +542,77 @@ internal fun LargeScreenVideoLayout(
                                 .height(metrics.playerHeightDp.dp)
                                 .then(playerBackdropModifier),
                         )
+                        if (isVerticalVideo && success != null) {
+                            // 舞台层不在播放器控制宿主内，需显式接入控制玻璃环境与播放页 backdrop：
+                            // 玻璃开启时 dock 与控制条同起同落，退场淡出窗口内采样保持开启，
+                            // 全程真实折射；玻璃关闭为常驻原生四按钮，材质分支由 rail 自身处理。
+                            CompositionLocalProvider(
+                                com.android.purebilibili.feature.video.ui.overlay.LocalPlayerPageBackdrop provides
+                                    stageBackdropOutlet.backdrop,
+                            ) {
+                                // Row 嵌套作用域内必须显式限定顶层重载，避免误解析到 RowScope 扩展版本。
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = !liquidGlassEnabled || stageBackdropOutlet.visible,
+                                    enter = fadeIn(animationSpec = tween(PLAYER_GLASS_VISIBILITY_DURATION_MS)),
+                                    exit = fadeOut(animationSpec = tween(PLAYER_GLASS_VISIBILITY_DURATION_MS)),
+                                    modifier = Modifier.align(Alignment.CenterEnd),
+                                ) {
+                                    PlayerControlsBackdropHost(
+                                        enabled = true,
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    ) {
+                                        PortraitEngagementRail(
+                                    isLiked = engagementState.isLiked,
+                                    likeStatusKnown = engagementState.likeStatusKnown,
+                                    isCoined = engagementState.coinCount > 0,
+                                    isFavorited = engagementState.isFavorited,
+                                    likeCount = engagementState.likeCount
+                                        .takeIf { engagementState.likeStatusKnown }?.toLong(),
+                                    commentCount = success.info.stat.reply.toLong(),
+                                    coinCount = success.info.stat.coin.toLong(),
+                                    shareCount = success.info.stat.share.toLong(),
+                                    favoriteCount = engagementState.favoriteCount
+                                        .takeIf { engagementState.likeStatusKnown }?.toLong(),
+                                    onLike = engagementActions.toggleLike,
+                                    onTriple = engagementActions.doTripleAction,
+                                    onCoin = engagementActions.openCoinDialog,
+                                    onComment = if (sideContentReady) ({
+                                        requestedSideTabName = TabletSecondaryTab.COMMENTS.name
+                                    }) else null,
+                                    onFavorite = { engagementActions.onFavoriteAction(false) },
+                                    onQuickFavorite = { engagementActions.onFavoriteAction(true) },
+                                    onShare = {
+                                        pendingStageVideoShare = buildVideoSharePayload(
+                                            title = success.info.title,
+                                            bvid = success.info.bvid,
+                                            page = success.info.pages
+                                                .indexOfFirst { it.cid == success.info.cid }
+                                                .coerceAtLeast(0) + 1,
+                                            positionMs = playerState.player.currentPosition.coerceAtLeast(0L),
+                                            authorId = success.info.owner.mid,
+                                            coverUrl = success.info.pic,
+                                            upName = success.info.owner.name,
+                                            playCountText = com.android.purebilibili.core.util.FormatUtils
+                                                .formatStat(success.info.stat.view.toLong()),
+                                        )
+                                    },
+                                    )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    VerticalDivider(
+                    AppVerticalDivider(
                         modifier = Modifier.fillMaxHeight()
                             .videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        thickness = 1.dp,
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
                     )
                     Box(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .background(sidePaneSurfaceColor),
                     ) {
                         side(true)
                     }
@@ -346,6 +626,13 @@ internal fun LargeScreenVideoLayout(
                             .height(metrics.playerHeightDp.dp)
                             .then(playerBackdropModifier),
                     )
+                    AppHorizontalDivider(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .videoDetailTransitionChrome(transitionChromeAlphaProvider),
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -358,16 +645,17 @@ internal fun LargeScreenVideoLayout(
                         ) {
                             intro(Modifier.fillMaxSize())
                         }
-                        VerticalDivider(
+                        AppVerticalDivider(
                             modifier = Modifier.fillMaxHeight()
                                 .videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                            thickness = 1.dp,
+                            color = splitDividerColor,
+                            thickness = 0.5.dp,
                         )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .background(sidePaneSurfaceColor),
                         ) {
                             side(false)
                         }
@@ -397,53 +685,46 @@ internal fun LargeScreenVideoLayout(
                             }
                         }
                     }
-                    VerticalDivider(
+                    AppVerticalDivider(
                         modifier = Modifier.fillMaxHeight()
                             .videoDetailTransitionChrome(transitionChromeAlphaProvider),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        thickness = 1.dp,
+                        color = splitDividerColor,
+                        thickness = 0.5.dp,
                     )
                     Box(
                         modifier = Modifier
                             .width(metrics.sidePaneWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .background(sidePaneSurfaceColor),
                     ) {
                         side(!metrics.introBelowPlayer)
                     }
                 }
             }
             LargeScreenVideoLayoutMode.Phone -> {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    Column(
+                // 窄宽分栏瞬态退化为单列：上方播放器 + 下方含简介/评论/推荐的完整 Tab，不出现 0dp 侧栏。
+                Column(modifier = Modifier.fillMaxSize()) {
+                    player(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(metrics.playerHeightDp.dp)
+                            .then(playerBackdropModifier),
+                    )
+                    Box(
                         modifier = Modifier
-                            .width(metrics.playerWidthDp.dp)
-                            .fillMaxHeight(),
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(sidePaneSurfaceColor),
                     ) {
-                        player(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(metrics.playerHeightDp.dp)
-                                .then(playerBackdropModifier),
-                        )
-                        if (metrics.introBelowPlayer) {
-                            intro(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .width(metrics.sidePaneWidthDp.dp)
-                            .fillMaxHeight(),
-                    ) {
-                        side(!metrics.introBelowPlayer)
+                        side(true)
                     }
                 }
             }
         }
+        }
+        }
     }
+}
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -590,12 +871,14 @@ private fun LargeScreenPlayerHost(
                 actions = VideoPlayerSectionActions(
                     resolveNextWatch = playbackActions.resolveNextWatch,
                     playNextWatch = playbackActions.playNextWatch,
+                    onSavePostcardToNote = playbackActions.openVideoNoteWithPostcard,
                     onToggleFullscreen = onToggleFullscreen,
                     onQualityChange = playbackActions.changeQuality,
                     onBack = onBack,
                     onHomeClick = onHomeClick,
                     menuActions = playbackActions.menuActions,
                     onQuickFavorite = { engagementActions.onFavoriteAction(true) },
+                    onSendSameDanmaku = playbackActions.sendSameDanmaku,
                     onDoubleTapLike = engagementActions.toggleLike,
                     onToggleFollow = engagementActions.toggleFollow,
                     onFollow = engagementActions.followOwner,

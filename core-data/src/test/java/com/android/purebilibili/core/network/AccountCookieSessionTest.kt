@@ -10,6 +10,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -64,6 +65,7 @@ class AccountCookieSessionTest {
         val original = Request.Builder().url("https://api.bilibili.com/x/player/wbi/playurl")
             .tag(AccountCookieSession::class.java, main).build()
         val playback = bindPlaybackAccountCookieSession(original, vipAccount)
+        assertTrue(playback.cacheControl.noCache)
         val bound = playback.tag(AccountCookieSession::class.java)!!
         assertEquals(vipAccount.sessData, bound.sessData)
         assertTrue(vipAccount.isVip)
@@ -131,6 +133,29 @@ class AccountCookieSessionTest {
             assertEquals(null, sent.header("Cookie"))
             response(sent)
         }.close()
+    }
+
+    @Test
+    fun `expired or blank set-cookie response does not wipe stored bili_jct`() {
+        val account = session(31)
+        AccountCookieStore.replace(null, account, account.seed)
+        val request = Request.Builder().url("https://api.bilibili.com/x/v3/fav/folder/add")
+            .tag(AccountCookieSession::class.java, account).build()
+        intercept(request) { sent ->
+            response(sent, "bili_jct=; Max-Age=0; Domain=.bilibili.com; Path=/")
+        }.close()
+        assertEquals("csrf-31", AccountCookieStore.read(null, account)["bili_jct"])
+        assertEquals("csrf-31", AccountCookieStore.cachedCookie(account.sessData, "bili_jct"))
+    }
+
+    @Test
+    fun `grpc credential snapshot rejects mismatched expected sender mid`() {
+        assertFailsWith<IllegalStateException> {
+            com.android.purebilibili.core.network.grpc.BiliGrpcClient.snapshotAccountCredentials(
+                includeAccount = true,
+                expectedAccountMid = 999_999_999L,
+            )
+        }
     }
 
     private fun response(request: Request, cookie: String? = null): Response = Response.Builder()

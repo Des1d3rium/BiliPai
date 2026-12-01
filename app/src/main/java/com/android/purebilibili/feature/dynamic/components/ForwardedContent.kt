@@ -86,6 +86,7 @@ fun ForwardedContent(
     gifImageLoader: ImageLoader,
     defaultPreviewTextVisible: Boolean = true,
     collapseWebLinks: Boolean = false,
+    showWebLinkPreviews: Boolean = false,
     isDetail: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -253,6 +254,7 @@ fun ForwardedContent(
                 var bodyTextOverflow by remember(origDynamicId, desc, isDetail) { mutableStateOf(false) }
                 RichTextContent(
                     collapseWebLinks = collapseWebLinks,
+                    showWebLinkPreviews = showWebLinkPreviews && !resolveDynamicMenuCapabilities(orig, null).isPrivate,
                     desc = desc,
                     onUserClick = onUserClick,
                     onTopicClick = onTopicClick,
@@ -299,6 +301,7 @@ fun ForwardedContent(
             val bangumiTarget = resolveArchiveBangumiTarget(pgc)
             VideoCardLarge(
                 archive = pgc,
+                sourceIdentity = bangumiTarget?.let { "bangumi_${it.seasonId}" } ?: pgc.bvid,
                 publishTs = author?.pub_ts ?: 0L,
                 cornerBadgeText = "番剧",
                 onClick = { bangumiTarget?.let { onBangumiClick(it.seasonId, it.epId) } }
@@ -382,6 +385,7 @@ fun ForwardedContent(
             initialIndex = state.initialIndex,
             sourceRect = previewSourceAnchor?.rect,
             sourceRects = previewSourceAnchor?.galleryRects.orEmpty(),
+            sourceKey = previewSourceAnchor?.sourceKey,
             sourceCornerRadiusDp = previewSourceAnchor?.cornerRadiusDp
                 ?: resolveDrawGridCornerRadiusDp().toFloat(),
             textContent = previewTextContent,

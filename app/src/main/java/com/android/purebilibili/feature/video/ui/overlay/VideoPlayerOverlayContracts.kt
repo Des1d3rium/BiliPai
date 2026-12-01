@@ -1,14 +1,12 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
 import androidx.compose.runtime.State
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.media3.common.Player
 import com.android.purebilibili.core.store.DanmakuSettingsScope
 import com.android.purebilibili.core.store.DanmakuPanelWidthMode
 import com.android.purebilibili.core.store.PortraitDanmakuDisplayAreaMode
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncUiState
 import com.android.purebilibili.feature.video.ui.components.VideoAspectRatio
 import com.android.purebilibili.data.model.response.SponsorProgressMarker
 import com.android.purebilibili.data.model.response.ViewPoint
@@ -64,6 +62,8 @@ data class VideoPlayerOverlayState(
     val realResolution: String = "",
     val isQualitySwitching: Boolean = false,
     val isBuffering: Boolean = false,
+    /** section 起播加载层正在显示时，控制层不重复显示缓冲。 */
+    val startupLoadingActive: Boolean = false,
     /** 首帧是否已渲染。进场前的 BUFFERING 不应叠转圈：加载表达由封面承担。 */
     val hasRenderedFirstFrame: Boolean = true,
     /** 转场/返回动画期间抑制瞬时 overlay（缓冲圈等），与 section 的门控同语义。 */
@@ -83,6 +83,7 @@ data class VideoPlayerOverlayState(
     val danmakuFontScale: Float = 1.0f,
     val danmakuFontWeight: Int = 5,
     val danmakuSpeed: Float = 1.0f,
+    val danmakuTimeOffsetMs: Long = 0L,
     val danmakuDisplayArea: Float = 0.5f,
     val danmakuStrokeWidth: Float = 1.5f,
     val danmakuLineHeight: Float = 1.6f,
@@ -107,9 +108,6 @@ data class VideoPlayerOverlayState(
     val portraitDanmakuDisplayAreaMode: PortraitDanmakuDisplayAreaMode =
         PortraitDanmakuDisplayAreaMode.SCREEN_TOP,
     val danmakuSettingsScope: DanmakuSettingsScope = DanmakuSettingsScope.PORTRAIT,
-    val showDanmakuSyncSection: Boolean = false,
-    val danmakuCloudSyncEnabled: Boolean = true,
-    val danmakuSyncUiState: DanmakuCloudSyncUiState = DanmakuCloudSyncUiState(),
     val subtitleControlState: SubtitleControlUiState = SubtitleControlUiState(),
     val subtitleTracks: List<com.android.purebilibili.feature.video.subtitle.SubtitleTrackMeta> = emptyList(),
     val acquireNativeSubtitles: Boolean = false,
@@ -121,8 +119,11 @@ data class VideoPlayerOverlayState(
     val coverUrl: String = "",
     val videoSharePlayCountText: String = "",
     val sleepTimerMinutes: Int? = null,
+    val abLoopState: com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState =
+        com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState(),
     val isFlippedHorizontal: Boolean = false,
     val isFlippedVertical: Boolean = false,
+    val videoScale: Float = 1f,
     val isAudioOnly: Boolean = false,
     val currentCdnIndex: Int = 0,
     val cdnCount: Int = 1,
@@ -163,6 +164,8 @@ data class VideoPlayerOverlayState(
     val endDrawerReservedWidthProvider: () -> androidx.compose.ui.unit.Dp = { endDrawerReservedWidth },
     val relatedVideos: List<com.android.purebilibili.data.model.response.RelatedVideo> = emptyList(),
     val ugcSeason: com.android.purebilibili.data.model.response.UgcSeason? = null,
+    val aiSummary: com.android.purebilibili.data.model.response.AiSummaryData? = null,
+    val aiSummaryPrompt: com.android.purebilibili.feature.video.viewmodel.AiSummaryPromptState? = null,
     val isFollowed: Boolean = false,
     val followStatusKnown: Boolean = false,
     val isLiked: Boolean = false,
@@ -174,23 +177,23 @@ data class VideoPlayerOverlayState(
     val engagementCountsKnown: Boolean = false,
     val likeCount: Long = 0L,
     val favoriteCount: Long = 0L,
+    val totalCoinCount: Long = 0L,
+    val shareCount: Long = 0L,
     val coinCount: Int = 0,
     val pages: List<com.android.purebilibili.data.model.response.Page> = emptyList(),
     val currentPageIndex: Int = 0,
     val hasExternalPlaylist: Boolean = false,
     val drawerHazeState: HazeState? = null,
-    val statusBarAmbientFrame: State<ImageBitmap?>? = null,
     val statusBarBackdropHeight: androidx.compose.ui.unit.Dp = 0.dp,
-    // 播放器 surface 在窗口坐标中的实时矩形；状态栏模糊条据此做几何映射，
-    // 下滑缩小播放器时模糊内容跟随实际可见区域，而不是固定 Crop 整帧。
-    val ambientVideoBoundsInWindow: (() -> androidx.compose.ui.geometry.Rect?)? = null,
+    val moreMenuRequested: Boolean = false,
 )
 
 data class VideoPlayerOverlayActions(
-    val onToggleVisible: () -> Unit,
+    // 竖屏分页由画面手势管理显隐，传 null 时覆盖层不启动超时计时。
+    val onToggleVisible: (() -> Unit)?,
     val onQualitySelected: (Int) -> Unit,
     val onBack: () -> Unit,
-    val onLandscapeCommentClick: () -> Unit = {},
+    val onLandscapeCommentClick: (() -> Unit)? = null,
     val onHomeClick: () -> Unit = onBack,
     val onToggleFullscreen: () -> Unit,
     val onLockToggle: () -> Unit = {},
@@ -216,6 +219,8 @@ data class VideoPlayerOverlayActions(
     val onDanmakuFontScaleChange: (Float) -> Unit = {},
     val onDanmakuFontWeightChange: (Int) -> Unit = {},
     val onDanmakuSpeedChange: (Float) -> Unit = {},
+    val onDanmakuTimeOffsetMsChange: (Long) -> Unit = {},
+    val onExportDanmaku: ((com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat) -> Unit)? = null,
     val onDanmakuDisplayAreaChange: (Float) -> Unit = {},
     val onDanmakuStrokeWidthChange: (Float) -> Unit = {},
     val onDanmakuLineHeightChange: (Float) -> Unit = {},
@@ -238,8 +243,6 @@ data class VideoPlayerOverlayActions(
     val onDanmakuSmartOcclusionChange: (Boolean) -> Unit = {},
     val onDanmakuFullscreenPanelWidthModeChange: (DanmakuPanelWidthMode) -> Unit = {},
     val onPortraitDanmakuDisplayAreaModeChange: (PortraitDanmakuDisplayAreaMode) -> Unit = {},
-    val onDanmakuCloudSyncEnabledChange: (Boolean) -> Unit = {},
-    val onDanmakuSyncNowClick: () -> Unit = {},
     val subtitleControlCallbacks: SubtitleControlCallbacks = SubtitleControlCallbacks(),
     val onDoubleTapLike: () -> Unit = {},
     val onAspectRatioChange: (VideoAspectRatio) -> Unit = {},
@@ -247,8 +250,12 @@ data class VideoPlayerOverlayActions(
     val shareMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
     val onReloadVideo: () -> Unit = {},
     val onSleepTimerChange: (Int?) -> Unit = {},
+    val onSetAbLoopPointA: () -> Unit = {},
+    val onSetAbLoopPointB: () -> Unit = {},
+    val onClearAbLoop: () -> Unit = {},
     val onFlipHorizontal: () -> Unit = {},
     val onFlipVertical: () -> Unit = {},
+    val onVideoScaleChange: (Float) -> Unit = {},
     val onAudioOnlyToggle: () -> Unit = {},
     val onQualityChange: (Int) -> Unit = {},
     val onSwitchCdn: () -> Unit = {},
@@ -290,4 +297,9 @@ data class VideoPlayerOverlayActions(
     val onTripleAction: () -> Unit = {},
     val onQuickFavorite: () -> Unit = {},
     val onFloatingPanelVisibilityChange: (Boolean) -> Unit = {},
+    val onMoreMenuRequestConsumed: () -> Unit = {},
+    val moreMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
+    val onEnterCleanScreen: (() -> Unit)? = null,
+    val onOpenVideoDetails: (() -> Unit)? = null,
+    val onOpenAuthorPreview: (() -> Unit)? = null,
 )

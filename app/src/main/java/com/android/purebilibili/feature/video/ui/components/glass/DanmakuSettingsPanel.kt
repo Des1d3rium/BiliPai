@@ -16,11 +16,8 @@ import com.android.purebilibili.core.store.DanmakuPanelWidthMode
 import com.android.purebilibili.core.store.DanmakuSettingsScope
 import com.android.purebilibili.core.store.PortraitDanmakuDisplayAreaMode
 import com.android.purebilibili.feature.video.danmaku.DanmakuBlockRuleSections
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncStatus
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncUiState
 import com.android.purebilibili.feature.video.danmaku.DanmakuBlockRuleImportResult
 import com.android.purebilibili.feature.video.danmaku.parseDanmakuBlockRuleImport
-import com.android.purebilibili.feature.video.danmaku.resolveDanmakuCloudSyncToggleSubtitle
 import com.android.purebilibili.feature.video.danmaku.mergeDanmakuBlockRuleSections
 import com.android.purebilibili.feature.video.danmaku.normalizeDanmakuRegexManagerInput
 import com.android.purebilibili.feature.video.danmaku.normalizeDanmakuUserHashManagerInput
@@ -45,7 +42,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.filled.*
@@ -71,7 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.android.purebilibili.core.ui.AppPredictiveDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import java.io.IOException
@@ -167,20 +164,6 @@ internal fun resolveDanmakuSettingsPanelSurfaceColors(
             colorScheme.surfaceContainerLow
         }
     )
-}
-
-internal fun resolveDanmakuSyncStatusBadgeText(syncUiState: DanmakuCloudSyncUiState): String {
-    return when (syncUiState.status) {
-        DanmakuCloudSyncStatus.IDLE -> "未同步"
-        DanmakuCloudSyncStatus.PENDING -> "待同步"
-        DanmakuCloudSyncStatus.SYNCING -> "同步中"
-        DanmakuCloudSyncStatus.SUCCESS -> "已同步"
-        DanmakuCloudSyncStatus.FAILURE -> "同步失败"
-    }
-}
-
-internal fun shouldShowDanmakuSyncRetry(status: DanmakuCloudSyncStatus): Boolean {
-    return status == DanmakuCloudSyncStatus.FAILURE
 }
 
 internal fun resolveDanmakuBlockManagerSections(blockRulesRaw: String): DanmakuBlockRuleSections {
@@ -331,6 +314,9 @@ fun DanmakuSettingsPanel(
     showAdvancedSection: Boolean = false,
     fontWeight: Int = 5,
     speed: Float,
+    timeOffsetMs: Long = 0L,
+    onTimeOffsetMsChange: (Long) -> Unit = {},
+    onExportDanmaku: ((com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat) -> Unit)? = null,
     displayArea: Float = 0.5f,
     strokeWidth: Float = 1.5f,
     lineHeight: Float = 1.6f,
@@ -351,14 +337,11 @@ fun DanmakuSettingsPanel(
     hideInteractiveCommands: Boolean = false,
     showBlockRuleEditor: Boolean = false,
     showSmartOcclusionSection: Boolean = false,
-    showSyncSection: Boolean = false,
-    cloudSyncEnabled: Boolean = true,
     blockRulesRaw: String = "",
     smartOcclusion: Boolean = true,
     fullscreenWidthMode: DanmakuPanelWidthMode = DanmakuPanelWidthMode.THIRD,
     portraitDisplayAreaMode: PortraitDanmakuDisplayAreaMode =
         PortraitDanmakuDisplayAreaMode.SCREEN_TOP,
-    syncUiState: DanmakuCloudSyncUiState = DanmakuCloudSyncUiState(),
     onSliderPreview: ((DanmakuSliderParameter, Float) -> Unit)? = null,
     onOpacityChange: (Float) -> Unit,
     onFontScaleChange: (Float) -> Unit,
@@ -386,8 +369,6 @@ fun DanmakuSettingsPanel(
     onSmartOcclusionChange: (Boolean) -> Unit = {},
     onFullscreenWidthModeChange: (DanmakuPanelWidthMode) -> Unit = {},
     onPortraitDisplayAreaModeChange: (PortraitDanmakuDisplayAreaMode) -> Unit = {},
-    onCloudSyncEnabledChange: (Boolean) -> Unit = {},
-    onSyncNowClick: () -> Unit = {},
     onShowDanmakuPool: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -399,6 +380,9 @@ fun DanmakuSettingsPanel(
         showAdvancedSection = showAdvancedSection,
         fontWeight = fontWeight,
         speed = speed,
+        timeOffsetMs = timeOffsetMs,
+        onTimeOffsetMsChange = onTimeOffsetMsChange,
+        onExportDanmaku = onExportDanmaku,
         displayArea = displayArea,
         strokeWidth = strokeWidth,
         lineHeight = lineHeight,
@@ -419,13 +403,10 @@ fun DanmakuSettingsPanel(
         hideInteractiveCommands = hideInteractiveCommands,
         showBlockRuleEditor = showBlockRuleEditor,
         showSmartOcclusionSection = showSmartOcclusionSection,
-        showSyncSection = showSyncSection,
-        cloudSyncEnabled = cloudSyncEnabled,
         blockRulesRaw = blockRulesRaw,
         smartOcclusion = smartOcclusion,
         fullscreenWidthMode = fullscreenWidthMode,
         portraitDisplayAreaMode = portraitDisplayAreaMode,
-        syncUiState = syncUiState,
         onSliderPreview = onSliderPreview,
         onOpacityChange = onOpacityChange,
         onFontScaleChange = onFontScaleChange,
@@ -453,8 +434,6 @@ fun DanmakuSettingsPanel(
         onSmartOcclusionChange = onSmartOcclusionChange,
         onFullscreenWidthModeChange = onFullscreenWidthModeChange,
         onPortraitDisplayAreaModeChange = onPortraitDisplayAreaModeChange,
-        onCloudSyncEnabledChange = onCloudSyncEnabledChange,
-        onSyncNowClick = onSyncNowClick,
         onShowDanmakuPool = onShowDanmakuPool,
         onDismiss = onDismiss,
     )
@@ -900,6 +879,12 @@ private fun PortraitDanmakuDisplayAreaModeSelector(
                 text = "竖屏弹幕显示区域",
                 color = colors.titleColor,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            AppText(
+                text = currentMode.description,
+                color = colors.supportingColor,
+                style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(12.dp))
             Row(

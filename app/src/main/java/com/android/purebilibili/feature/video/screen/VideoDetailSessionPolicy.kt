@@ -331,9 +331,11 @@ internal fun shouldSwitchCollectionVideoInsideCurrentDetailPage(
     ugcSeason: UgcSeason?
 ): Boolean {
     val normalizedTargetBvid = targetBvid.trim()
-    if (normalizedTargetBvid.isBlank() || normalizedTargetBvid == currentBvid.trim()) {
+    if (normalizedTargetBvid.isBlank()) {
         return false
     }
+    // 合集内同一稿件的不同分 P 共用 BVID，也必须留在当前详情处理。
+    if (normalizedTargetBvid == currentBvid.trim()) return true
     return ugcSeason
         ?.sections
         .orEmpty()
@@ -373,14 +375,16 @@ internal data class VideoPlayerSectionTarget(
      * Shared-element identity for the player shell. Keep route-entry bvid stable during in-page
      * collection switches so SharedTransition does not rekey the live surface into a black hole.
      */
-    val sharedElementBvid: String
+    val sharedElementBvid: String,
+    val requestCid: Long,
 )
 
 internal fun resolveVideoPlayerSectionTarget(
     routeBvid: String,
     routeCoverUrl: String,
     currentBvid: String,
-    switchedCoverUrl: String = ""
+    switchedCoverUrl: String = "",
+    requestCid: Long = 0L,
 ): VideoPlayerSectionTarget {
     val normalizedCurrentBvid = currentBvid.trim()
     val normalizedRouteBvid = routeBvid.trim()
@@ -389,18 +393,15 @@ internal fun resolveVideoPlayerSectionTarget(
     val normalizedRouteCover = routeCoverUrl.trim()
     // 竖屏流滑到非路由片后，必须优先用该片封面；否则横屏过渡会闪路由首个视频封面。
     val resolvedCoverUrl = when {
-        resolvedBvid != normalizedRouteBvid && normalizedSwitchedCover.isNotEmpty() ->
-            normalizedSwitchedCover
-        resolvedBvid == normalizedRouteBvid && normalizedRouteCover.isNotEmpty() ->
-            normalizedRouteCover
-        normalizedSwitchedCover.isNotEmpty() -> normalizedSwitchedCover
+        resolvedBvid != normalizedRouteBvid -> normalizedSwitchedCover
         normalizedRouteCover.isNotEmpty() -> normalizedRouteCover
-        else -> ""
+        else -> normalizedSwitchedCover
     }
     val sharedElementBvid = normalizedRouteBvid.ifBlank { resolvedBvid }
     return VideoPlayerSectionTarget(
         bvid = resolvedBvid,
         entryCoverUrl = resolvedCoverUrl,
-        sharedElementBvid = sharedElementBvid
+        sharedElementBvid = sharedElementBvid,
+        requestCid = requestCid,
     )
 }

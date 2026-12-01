@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.home
 
+import androidx.compose.ui.layout.ContentScale
 import com.android.purebilibili.core.store.HomeFeedCardStyle
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,8 @@ class HomeFeedCardStylePolicyTest {
     @Test
     fun currentStyle_usesSixteenByNineFullCover() {
         val layout = resolveHomeFeedCardLayout(HomeFeedCardStyle.CURRENT)
+
+        assertEquals(ContentScale.Fit, resolveHomeFeedCoverContentScale(layout.coverAspectRatio))
 
         assertEquals(HOME_FEED_FULL_COVER_ASPECT_RATIO, layout.coverAspectRatio, 0.0001f)
         assertEquals(16f / 9f, resolveHomeFeedCoverAspectRatio(HomeFeedCardStyle.CURRENT), 0.0001f)
@@ -24,6 +27,8 @@ class HomeFeedCardStylePolicyTest {
     @Test
     fun officialStyle_usesFourByThreeLikeOfficialDualColumnFeed() {
         val layout = resolveHomeFeedCardLayout(HomeFeedCardStyle.OFFICIAL)
+
+        assertEquals(ContentScale.Crop, resolveHomeFeedCoverContentScale(layout.coverAspectRatio))
 
         // 4:3 列表框 + 居中 Crop（CDN 源 16:9 会裁左右）
         assertEquals(HOME_FEED_OFFICIAL_COVER_ASPECT_RATIO, layout.coverAspectRatio, 0.0001f)
@@ -40,6 +45,8 @@ class HomeFeedCardStylePolicyTest {
     fun biliPaiStyle_usesSixteenByTenBetweenFullAndTall() {
         val layout = resolveHomeFeedCardLayout(HomeFeedCardStyle.BILIPAI)
 
+        assertEquals(ContentScale.Crop, resolveHomeFeedCoverContentScale(layout.coverAspectRatio))
+
         assertEquals(HOME_FEED_BILIPAI_COVER_ASPECT_RATIO, layout.coverAspectRatio, 0.0001f)
         assertEquals(16f / 10f, resolveHomeFeedCoverAspectRatio(HomeFeedCardStyle.BILIPAI), 0.0001f)
         assertEquals(6, layout.outerPaddingDp)
@@ -48,7 +55,7 @@ class HomeFeedCardStylePolicyTest {
         assertEquals(8, layout.storyCardHorizontalPaddingDp)
         assertEquals(true, layout.compactMetadata)
         assertEquals("16:10", HomeFeedCardStyle.BILIPAI.label)
-        assertTrue(HomeFeedCardStyle.BILIPAI.subtitle.contains("信息流"))
+        assertTrue(HomeFeedCardStyle.BILIPAI.subtitle.contains("封面"))
         assertEquals(2, HomeFeedCardStyle.BILIPAI.value)
         assertEquals(HomeFeedCardStyle.BILIPAI, HomeFeedCardStyle.fromValue(2))
     }

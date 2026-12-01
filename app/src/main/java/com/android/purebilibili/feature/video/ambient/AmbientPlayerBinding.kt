@@ -4,13 +4,14 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import com.android.purebilibili.core.store.SettingsManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
-import top.yukonga.miuix.kmp.nav.core.LocalNavTransitionScope
+import com.android.purebilibili.core.ui.LocalVideoDetailNavigationTransitionScope
 
 internal val LocalAmbientPresentation = staticCompositionLocalOf<AmbientPresentation?> { null }
 internal val LocalAmbientController = staticCompositionLocalOf<AmbientFrameController?> { null }
@@ -32,13 +33,19 @@ internal fun BindPlayerAmbient(
     firstFrameReady: Boolean,
     statusBar: Boolean,
     diagnosticLogging: Boolean,
+    statusBarCollapseProgress: State<Float>? = null,
+    statusBarFrame: MutableState<ImageBitmap?>? = null,
 ) {
     val context = LocalContext.current
     val presentation = LocalAmbientPresentation.current ?: return
     val controller = LocalAmbientController.current ?: return
     val settings by SettingsManager.getVideoAmbientSettings(context).collectAsStateWithLifecycle(AmbientSettings())
     val environment = rememberAmbientEnvironment(settings.enabled || statusBar)
-    val navTransition = LocalNavTransitionScope.current
+    // 分栏和独立播放器不属于 NavDisplay entry；此时由页面可见性控制采集。
+    val navTransition = LocalVideoDetailNavigationTransitionScope.current
+    val navigationSettled = {
+        navTransition == null || (!navTransition.isRunning && kotlin.math.abs(navTransition.relativeDepth) <= 0.001f)
+    }
     var refresh by remember(player) { mutableIntStateOf(0) }
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var seekSettlesAt by remember(player) { mutableLongStateOf(0L) }
@@ -90,7 +97,13 @@ internal fun BindPlayerAmbient(
     val motionAllowed = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
         !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
     val visualActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
-    val surfaceObservationActive = visualActive && motionAllowed && foreground && !excluded && (glowAllowed || statusBar)
+    val statusBarExpanded = remember(statusBarCollapseProgress) {
+        derivedStateOf { (statusBarCollapseProgress?.value ?: 0f) <= 0f }
+    }
+    val statusBarSampling = statusBar && statusBarExpanded.value
+    val latestStatusBarSampling = rememberUpdatedState(statusBarSampling)
+    val surfaceObservationActive = visualActive && motionAllowed && foreground && !excluded &&
+        (glowAllowed || statusBarSampling)
     DisposableEffect(surface, surfaceObservationActive) {
         val texture = (surface as? TextureView)?.takeIf { surfaceObservationActive }
         val observer = texture?.viewTreeObserver
@@ -100,28 +113,46 @@ internal fun BindPlayerAmbient(
             true
         }
         observer?.addOnPreDrawListener(listener)
-        onDispose { if (observer?.isAlive == true) observer.removeOnPreDrawListener(listener) }
-    }
-    val recoveryReady = rememberUpdatedState {
-        visualActive && foreground && !excluded && !transitioning && !navTransition.isRunning &&
-            kotlin.math.abs(navTransition.relativeDepth) <= 0.001f
-    }
-    LaunchedEffect(player) {
-        snapshotFlow { recoveryReady.value() }.collect { ready ->
-            if (ready) {
-                refresh++
-                presentation.requiredRefresh = refresh
+        onDispose {
+            val activeObserver = if (observer?.isAlive == true) observer else texture?.viewTreeObserver
+            if (activeObserver?.isAlive == true) {
+                activeObserver.removeOnPreDrawListener(listener)
             }
         }
     }
-    val active = surfaceAvailable && visualActive && foreground && !excluded && !transitioning && firstFrameReady && (glowAllowed || statusBar)
+    LaunchedEffect(foreground, presentation, statusBarFrame) {
+        if (!foreground) {
+            presentation.clear()
+            statusBarFrame?.value = null
+        }
+    }
+    val recoveryReady = rememberUpdatedState {
+        visualActive && foreground && !excluded && !transitioning && navigationSettled()
+    }
+    LaunchedEffect(player) {
+        var wasReady = false
+        var wasStatusBarSampling = false
+        snapshotFlow { recoveryReady.value() to latestStatusBarSampling.value }.collect { (ready, sampling) ->
+            if (ready && !wasReady) {
+                refresh++
+                presentation.requiredRefresh = refresh
+            } else if (ready && sampling && !wasStatusBarSampling) {
+                // 恢复展开后，暂停中的视频也要按新尺寸取一帧。
+                refresh++
+            }
+            wasReady = ready
+            wasStatusBarSampling = sampling
+        }
+    }
+    val active = surfaceAvailable && visualActive && foreground && !excluded && !transitioning &&
+        firstFrameReady && (glowAllowed || statusBarSampling)
     LaunchedEffect(seekSettlesAt) {
         seekReady = false
         delay((seekSettlesAt - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         seekReady = true
     }
     val latestPolicy = rememberUpdatedState {
-        val moving = transitioning || navTransition.isRunning || kotlin.math.abs(navTransition.relativeDepth) > 0.001f
+        val moving = transitioning || !navigationSettled()
         AmbientRunPolicy(active && !moving && seekReady, glowAllowed, playing && motionAllowed,
             settings.powerSaving || environment.saving, refresh, diagnosticLogging)
     }
@@ -130,7 +161,7 @@ internal fun BindPlayerAmbient(
         presentation.claimBinding(bindingOwner)
         presentation.layoutEnabled = glowAllowed && !excluded
         presentation.visible = glowAllowed && active
-        presentation.visibilityGate = { !transitioning && !navTransition.isRunning && kotlin.math.abs(navTransition.relativeDepth) <= 0.001f }
+        presentation.visibilityGate = { !transitioning && navigationSettled() }
         presentation.videoBoundsInWindow = {
             surface?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }?.let {
                 it.getLocationInWindow(surfaceLocation)
@@ -144,12 +175,21 @@ internal fun BindPlayerAmbient(
         presentation.aspectRatio = width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1)
     }
     // Navigation progress is deliberately read inside the loop/draw provider, not high-frequency composition.
-    LaunchedEffect(controller, surface, identity, quality, width, height, surfaceGeneration, textureIdentity) {
+    LaunchedEffect(controller, surface, identity, quality, width, height, surfaceGeneration, textureIdentity, statusBarFrame) {
         controller.invalidate()
         // Visibility changes pause the loop through its policy, retaining the source and final
         // frame. Only a new surface/media session clears captured content.
         if (surface is SurfaceView || surface is TextureView) {
-            controller.run(ViewAmbientFrameSource(surface), width, height) { latestPolicy.value() }
+            controller.run(
+                ViewAmbientFrameSource(surface),
+                width,
+                height,
+                onFrame = statusBarFrame?.let { frame ->
+                    { sample: ImageBitmap? ->
+                        if (latestStatusBarSampling.value) frame.value = sample
+                    }
+                },
+            ) { latestPolicy.value() }
         }
     }
     DisposableEffect(presentation, controller, bindingOwner) {

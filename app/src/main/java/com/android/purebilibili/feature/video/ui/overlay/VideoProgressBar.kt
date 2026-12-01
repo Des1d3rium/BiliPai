@@ -7,6 +7,7 @@ import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -50,6 +52,7 @@ import com.android.purebilibili.feature.video.progress.PbpRidgeSample
 import com.android.purebilibili.feature.video.ui.components.SeekPreviewBubble
 import com.android.purebilibili.feature.video.ui.components.SeekPreviewBubblePlacement
 import com.android.purebilibili.feature.video.ui.components.SeekPreviewBubbleSimple
+import com.android.purebilibili.feature.video.ui.components.SeekPreviewFilmstrip
 import com.android.purebilibili.feature.video.ui.components.resolveSeekPreviewBubbleHeightDp
 import kotlin.math.roundToInt
 
@@ -73,26 +76,50 @@ fun VideoProgressBar(
     viewPoints: List<com.android.purebilibili.data.model.response.ViewPoint> = emptyList(),
     sponsorMarkers: List<SponsorProgressMarker> = emptyList(),
     pbpRidgeSamples: List<PbpRidgeSample> = emptyList(),
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     currentChapter: String? = null,
     onChapterClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     displayPositionProvider: (() -> Long)? = null,
     seekAreaHeight: Dp? = null,
     verticalHeightScale: Float = 1f,
+    horizontalSeekOnly: Boolean = false,
 ) {
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     var dragTargetPositionMs by remember { mutableLongStateOf(displayPositionMs.coerceAtLeast(0L)) }
+    var hoverPositionMs by remember { mutableLongStateOf(-1L) }
+    var isFineScrubbingActive by remember { mutableStateOf(false) }
+    var activeSnapLabel by remember { mutableStateOf<String?>(null) }
+    val scrubbingConfig = LocalVideoProgressScrubbingConfig.current
+    val currentScrubbingConfig by rememberUpdatedState(scrubbingConfig)
+    val snapPoints = remember(duration, viewPoints, pbpRidgeSamples) {
+        extractProgressSnapPoints(
+            durationMs = duration,
+            viewPoints = viewPoints,
+            pbpRidgeSamples = pbpRidgeSamples,
+        )
+    }
+    val currentSnapPoints by rememberUpdatedState(snapPoints)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnSeekStart by rememberUpdatedState(onSeekStart)
     val currentOnSeekDragStart by rememberUpdatedState(onSeekDragStart)
     val currentOnSeekDragUpdate by rememberUpdatedState(onSeekDragUpdate)
     val currentOnSeekDragCancel by rememberUpdatedState(onSeekDragCancel)
-    // 拖动进度条刻度触感：拖起轻振，跨过整秒时短振，快速滑动按 60ms 限频。
+    // 拖动进度条刻度触感：常规跨秒轻刻度，吸附章节/高能点/精细模式切换使用线性马达清晰刻度。
     val seekHaptic = rememberHapticFeedback(AppHapticScene.PLAYER_SEEK)
+    val seekRichHaptic = com.android.purebilibili.core.ui.rememberRichHapticFeedback(AppHapticScene.PLAYER_SEEK)
     val seekHapticPolicy = remember { SeekTickHapticPolicy() }
-    LaunchedEffect(displayPositionMs, isSeekScrubbing) {
+    LaunchedEffect(displayPositionMs, isSeekScrubbing, duration) {
         if (!isSeekScrubbing) {
             dragTargetPositionMs = displayPositionMs.coerceAtLeast(0L)
+            isFineScrubbingActive = false
+            activeSnapLabel = null
+        } else {
+            hoverPositionMs = -1L
+        }
+        if (duration <= 0L) {
+            hoverPositionMs = -1L
         }
     }
 
@@ -143,19 +170,29 @@ fun VideoProgressBar(
         if (currentChapter != null) layoutPolicy.baseHeightWithChapterDp.dp
         else layoutPolicy.baseHeightWithoutChapterDp.dp
     ) * verticalHeightScale
-    val previewImageHeightDp = if (videoshotData?.isValid == true) {
+    val isPointerHovering = !isSeekScrubbing && hoverPositionMs >= 0L && duration > 0L
+    val showSeekPreview = isSeekScrubbing || isPointerHovering
+    val previewPositionProvider: () -> Long = remember(isSeekScrubbing, activePositionProvider) {
+        { if (isSeekScrubbing) activePositionProvider() else hoverPositionMs.coerceAtLeast(0L) }
+    }
+    val previewImageHeightDp = if (showSeekPreview && videoshotData?.isValid == true) {
         resolveSeekPreviewBubbleHeightDp(
-            LocalConfiguration.current.screenWidthDp, LocalConfiguration.current.screenHeightDp,
+            screenWidthDp = LocalConfiguration.current.screenWidthDp,
+            containerHeightDp = LocalConfiguration.current.screenHeightDp,
         ).takeIf { it > 0 }
     } else null
-    val previewAreaHeightDp = if (isSeekScrubbing) {
+    val basePreviewAreaHeightDp = if (showSeekPreview) {
         resolveVideoProgressPreviewAreaHeightDp(
             layoutPolicy = layoutPolicy,
             hasChapter = currentChapter != null,
             previewImageHeightDp = previewImageHeightDp
         ).dp
     } else 0.dp
-    val thumbSizeDp = if (isSeekScrubbing) {
+    val previewAreaHeightDp = if (isSeekScrubbing && isFineScrubbingActive) {
+        val minFilmstripHeight = if (videoshotData?.isValid == true) 96.dp else 72.dp
+        maxOf(basePreviewAreaHeightDp, minFilmstripHeight)
+    } else basePreviewAreaHeightDp
+    val thumbSizeDp = if (showSeekPreview) {
         layoutPolicy.thumbDraggingSizeDp.dp
     } else {
         layoutPolicy.thumbIdleSizeDp.dp
@@ -173,24 +210,32 @@ fun VideoProgressBar(
             .fillMaxWidth()
             .height(baseHeightDp + previewAreaHeightDp)
     ) {
-        if (isSeekScrubbing) {
+        if (showSeekPreview) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(previewAreaHeightDp)
                     .padding(bottom = layoutPolicy.previewBottomPaddingDp.dp),
-                contentAlignment = Alignment.BottomStart
+                contentAlignment = if (isFineScrubbingActive) Alignment.BottomCenter else Alignment.BottomStart
             ) {
                 ProgressSeekPreview(
                     videoshotData = videoshotData,
-                    positionProvider = activePositionProvider,
+                    positionProvider = previewPositionProvider,
                     currentPosition = currentPosition,
                     duration = duration,
                     thumbCenterXPx = containerWidthPx * resolveProgressFraction(
-                        positionMs = activePositionProvider(),
+                        positionMs = previewPositionProvider(),
                         durationMs = duration
                     ),
-                    containerWidthPx = containerWidthPx
+                    containerWidthPx = containerWidthPx,
+                    fineScrubbingActive = isSeekScrubbing && isFineScrubbingActive,
+                    statusLabel = if (isPointerHovering) {
+                        "手写笔/指针悬停预览 · 点击跳转"
+                    } else {
+                        activeSnapLabel ?: if (!isFineScrubbingActive && scrubbingConfig.fineScrubbingEnabled && !horizontalSeekOnly) {
+                            "上滑进入精准时间轴"
+                        } else null
+                    },
                 )
 
             }
@@ -202,6 +247,41 @@ fun VideoProgressBar(
                 .height(baseHeightDp)
                 .testTag("player_progress_seek_area")
                 .onSizeChanged { containerWidthPx = it.width.toFloat() }
+                .pointerInput(duration, isSeekScrubbing) {
+                    if (duration <= 0L) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: continue
+                            val isStylusOrMouse =
+                                change.type == androidx.compose.ui.input.pointer.PointerType.Stylus ||
+                                    change.type == androidx.compose.ui.input.pointer.PointerType.Mouse
+                            val hoverAllowed = com.android.purebilibili.feature.video.annotation
+                                .shouldActivatePointerHoverPreview(
+                                    isStylusOrMouse = isStylusOrMouse,
+                                    isSeekScrubbing = isSeekScrubbing,
+                                    durationMs = duration,
+                                )
+                            when (event.type) {
+                                androidx.compose.ui.input.pointer.PointerEventType.Enter,
+                                androidx.compose.ui.input.pointer.PointerEventType.Move -> {
+                                    if (hoverAllowed && !change.pressed && size.width > 0) {
+                                        hoverPositionMs = resolveSeekPositionFromTouch(
+                                            touchX = change.position.x,
+                                            containerWidthPx = size.width.toFloat(),
+                                            durationMs = duration,
+                                        )
+                                    } else if (change.pressed) {
+                                        hoverPositionMs = -1L
+                                    }
+                                }
+                                androidx.compose.ui.input.pointer.PointerEventType.Exit -> {
+                                    hoverPositionMs = -1L
+                                }
+                            }
+                        }
+                    }
+                }
                 .then(
                     if (seekGestureHost == VideoProgressBarSeekGestureHost.SharedOuterContainer) {
                         Modifier
@@ -223,57 +303,149 @@ fun VideoProgressBar(
                                     currentOnSeek(targetPositionMs)
                                 }
                             }
-                            .pointerInput(duration) {
+                            .pointerInput(duration, horizontalSeekOnly) {
                                 var dragInProgress = false
                                 try {
                                     var dragStartPositionMs = displayPositionMs.coerceAtLeast(0L)
+                                    var originPositionMs = currentPosition.coerceAtLeast(0L)
                                     var latestDragPositionMs = dragStartPositionMs
-                                    detectDragGestures(
-                                        onDragStart = { offset ->
-                                            val targetPositionMs = resolveSeekPositionFromTouch(
-                                                touchX = offset.x,
-                                                containerWidthPx = size.width.toFloat(),
-                                                durationMs = duration
-                                            )
-                                            dragInProgress = true
-                                            dragStartPositionMs = targetPositionMs
-                                            latestDragPositionMs = targetPositionMs
-                                            dragTargetPositionMs = targetPositionMs
-                                            currentOnSeekStart()
-                                            currentOnSeekDragStart(targetPositionMs)
-                                            if (seekHapticPolicy.start(targetPositionMs, duration, SystemClock.uptimeMillis())) {
-                                                seekHaptic(HapticType.LIGHT)
+                                    var dragStartY = 0f
+                                    var fineActive = false
+                                    var fineAnchorPosMs = dragStartPositionMs
+                                    var fineAnchorTouchX = 0f
+                                    var hasLeftOrigin = false
+                                    var cancelledAtOrigin = false
+                                    var lastSnapKind = ProgressScrubSnapKind.NONE
+                                    var lastSnapPositionMs = -1L
+                                    val enterFinePx = FINE_SCRUB_ENTER_UPWARD_DP.dp.toPx()
+                                    val exitFinePx = FINE_SCRUB_EXIT_UPWARD_DP.dp.toPx()
+                                    val startDrag: (Offset) -> Unit = { offset ->
+                                        val targetPositionMs = resolveSeekPositionFromTouch(
+                                            touchX = offset.x,
+                                            containerWidthPx = size.width.toFloat(),
+                                            durationMs = duration
+                                        )
+                                        dragInProgress = true
+                                        originPositionMs = (displayPositionProvider?.invoke() ?: currentPosition).coerceAtLeast(0L)
+                                        dragStartPositionMs = targetPositionMs
+                                        latestDragPositionMs = targetPositionMs
+                                        dragTargetPositionMs = targetPositionMs
+                                        dragStartY = offset.y
+                                        fineActive = false
+                                        fineAnchorPosMs = targetPositionMs
+                                        fineAnchorTouchX = offset.x
+                                        hasLeftOrigin = hasLeftOriginThreshold(targetPositionMs, originPositionMs, duration)
+                                        cancelledAtOrigin = false
+                                        lastSnapKind = ProgressScrubSnapKind.NONE
+                                        lastSnapPositionMs = -1L
+                                        isFineScrubbingActive = false
+                                        activeSnapLabel = null
+                                        currentOnSeekStart()
+                                        currentOnSeekDragStart(targetPositionMs)
+                                        if (seekHapticPolicy.start(targetPositionMs, duration, SystemClock.uptimeMillis())) {
+                                            seekHaptic(HapticType.LIGHT)
+                                        }
+                                    }
+                                    val updateDrag: (PointerInputChange) -> Unit = { change ->
+                                        change.consume()
+                                        val cfg = currentScrubbingConfig
+                                        val upwardDragPx = dragStartY - change.position.y
+                                        val nextFineActive = resolveFineScrubbingActive(
+                                            currentlyActive = fineActive,
+                                            enabled = cfg.fineScrubbingEnabled && !horizontalSeekOnly,
+                                            upwardDragPx = upwardDragPx,
+                                            enterThresholdPx = enterFinePx,
+                                            exitThresholdPx = exitFinePx,
+                                        )
+                                        if (nextFineActive != fineActive) {
+                                            fineActive = nextFineActive
+                                            isFineScrubbingActive = nextFineActive
+                                            if (nextFineActive) {
+                                                fineAnchorPosMs = latestDragPositionMs
+                                                fineAnchorTouchX = change.position.x
+                                                seekRichHaptic(com.android.purebilibili.core.ui.AppRichHapticPattern.SEEK_SNAP)
                                             }
-                                        },
-                                        onDrag = { change, _ ->
-                                            change.consume()
-                                            val targetPositionMs = resolveSeekPositionFromTouch(
+                                        }
+                                        val rawTargetPositionMs = if (fineActive) {
+                                            resolveFineScrubPositionMs(
+                                                anchorPositionMs = fineAnchorPosMs,
+                                                anchorTouchX = fineAnchorTouchX,
+                                                currentTouchX = change.position.x,
+                                                containerWidthPx = size.width.toFloat(),
+                                                durationMs = duration,
+                                            )
+                                        } else {
+                                            resolveSeekPositionFromTouch(
                                                 touchX = change.position.x,
                                                 containerWidthPx = size.width.toFloat(),
                                                 durationMs = duration
                                             )
-                                            latestDragPositionMs = targetPositionMs
-                                            dragTargetPositionMs = targetPositionMs
-                                            currentOnSeekDragUpdate(targetPositionMs)
-                                            if (seekHapticPolicy.update(targetPositionMs, SystemClock.uptimeMillis())) {
-                                                seekHaptic(HapticType.GESTURE_STEP)
-                                            }
-                                        },
-                                        onDragEnd = {
+                                        }
+                                        if (!hasLeftOrigin && hasLeftOriginThreshold(rawTargetPositionMs, originPositionMs, duration)) {
+                                            hasLeftOrigin = true
+                                        }
+                                        val resolution = resolveProgressScrubTarget(
+                                            rawTargetPositionMs = rawTargetPositionMs,
+                                            originPositionMs = originPositionMs,
+                                            durationMs = duration,
+                                            hasLeftOrigin = hasLeftOrigin,
+                                            fineScrubbingActive = fineActive,
+                                            snapAndOriginCancelEnabled = cfg.snapAndOriginCancelEnabled,
+                                            snapPoints = currentSnapPoints,
+                                        )
+                                        val targetPositionMs = resolution.positionMs
+                                        cancelledAtOrigin = resolution.cancelledAtOrigin
+                                        activeSnapLabel = resolution.snapLabel
+                                        val enteredNewSnap = resolution.snapKind != ProgressScrubSnapKind.NONE &&
+                                            (resolution.snapKind != lastSnapKind || resolution.positionMs != lastSnapPositionMs)
+                                        lastSnapKind = resolution.snapKind
+                                        lastSnapPositionMs = resolution.positionMs
+                                        latestDragPositionMs = targetPositionMs
+                                        dragTargetPositionMs = targetPositionMs
+                                        currentOnSeekDragUpdate(targetPositionMs)
+                                        if (enteredNewSnap) {
+                                            seekRichHaptic(com.android.purebilibili.core.ui.AppRichHapticPattern.SEEK_SNAP)
+                                        } else if (seekHapticPolicy.update(targetPositionMs, SystemClock.uptimeMillis())) {
+                                            seekRichHaptic(com.android.purebilibili.core.ui.AppRichHapticPattern.SEEK_TICK)
+                                        }
+                                    }
+                                    val endDrag: () -> Unit = {
+                                        dragInProgress = false
+                                        isFineScrubbingActive = false
+                                        activeSnapLabel = null
+                                        if (cancelledAtOrigin) {
+                                            currentOnSeekDragCancel()
+                                        } else {
                                             val commitPositionMs = resolveSeekDragCommitPositionMs(
                                                 dragStartPositionMs = dragStartPositionMs,
                                                 latestDragPositionMs = latestDragPositionMs
                                             )
-                                            dragInProgress = false
                                             currentOnSeek(commitPositionMs)
-                                            seekHapticPolicy.finish()
-                                        },
-                                        onDragCancel = {
-                                            dragInProgress = false
-                                            currentOnSeekDragCancel()
-                                            seekHapticPolicy.finish()
                                         }
-                                    )
+                                        seekHapticPolicy.finish()
+                                    }
+                                    val cancelDrag: () -> Unit = {
+                                        dragInProgress = false
+                                        isFineScrubbingActive = false
+                                        activeSnapLabel = null
+                                        currentOnSeekDragCancel()
+                                        seekHapticPolicy.finish()
+                                    }
+                                    if (horizontalSeekOnly) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = startDrag,
+                                            onHorizontalDrag = { change, _ -> updateDrag(change) },
+                                            onDragEnd = endDrag,
+                                            onDragCancel = cancelDrag,
+                                        )
+                                    } else {
+                                        detectDragGestures(
+                                            onDragStart = startDrag,
+                                            onDrag = { change, _ -> updateDrag(change) },
+                                            onDragEnd = endDrag,
+                                            onDragCancel = cancelDrag,
+                                        )
+                                    }
                                 } finally {
                                     if (shouldCancelSeekDragOnPointerInputCompletion(dragInProgress)) {
                                         currentOnSeekDragCancel()
@@ -377,6 +549,9 @@ fun VideoProgressBar(
                                     resolveProgressFraction(point.fromMs, duration)
                                         .takeIf { it in 0.01f..0.99f }?.let { size.width * it }
                                 } else emptyList()
+                                val (abStartFraction, abEndFraction) = com.android.purebilibili.feature.video.playback.policy
+                                    .resolveAbLoopProgressFractions(abLoopPointAMs, abLoopPointBMs, duration)
+                                val abMarkerColor = Color(0xFF4FC3F7)
                                 onDrawBehind {
                                     if (ridgePoints.size >= 2 && size.width > 0f) {
                                         drawPath(ridgePath, ridgeBrush)
@@ -398,6 +573,25 @@ fun VideoProgressBar(
                                     glassTrackHighlight?.draw(this, trackHeightPx)
                                     sponsorLines.forEach { (start, end, color) ->
                                         drawLine(color, start, end, trackHeightPx, StrokeCap.Round)
+                                    }
+                                    if (abStartFraction != null && abEndFraction != null && abEndFraction > abStartFraction) {
+                                        drawLine(
+                                            color = abMarkerColor.copy(alpha = 0.85f),
+                                            start = Offset(size.width * abStartFraction, centerY),
+                                            end = Offset(size.width * abEndFraction, centerY),
+                                            strokeWidth = trackHeightPx * 1.35f,
+                                            cap = StrokeCap.Round,
+                                        )
+                                    }
+                                    listOfNotNull(abStartFraction, abEndFraction).forEach { fraction ->
+                                        val x = size.width * fraction
+                                        drawLine(
+                                            color = abMarkerColor,
+                                            start = Offset(x, trackTop - 4f),
+                                            end = Offset(x, trackTop + trackHeightPx + 4f),
+                                            strokeWidth = 2.5f,
+                                            cap = StrokeCap.Round,
+                                        )
                                     }
                                     chapterXs.forEach { x ->
                                         drawLine(Color.White.copy(alpha = 0.85f), Offset(x, trackTop - 2f),
@@ -454,9 +648,22 @@ private fun ProgressSeekPreview(
     currentPosition: Long,
     duration: Long,
     thumbCenterXPx: Float,
-    containerWidthPx: Float
+    containerWidthPx: Float,
+    fineScrubbingActive: Boolean = false,
+    statusLabel: String? = null,
 ) {
     val target = positionProvider()
+    if (fineScrubbingActive) {
+        SeekPreviewFilmstrip(
+            videoshotData = videoshotData,
+            targetPositionMs = target,
+            currentPositionMs = currentPosition,
+            durationMs = duration,
+            statusLabel = statusLabel,
+            modifier = Modifier.testTag("player_seek_preview"),
+        )
+        return
+    }
     // 与竖屏 PortraitProgressBar 一致：预览跟随拖动 thumb；宽度未测量时回退居中。
     val placement = if (containerWidthPx > 0f) {
         SeekPreviewBubblePlacement.Anchored
@@ -467,10 +674,12 @@ private fun ProgressSeekPreview(
         SeekPreviewBubble(videoshotData = videoshotData, targetPositionMs = target,
             currentPositionMs = currentPosition, durationMs = duration, offsetX = thumbCenterXPx,
             containerWidth = containerWidthPx, placement = placement,
+            statusLabel = statusLabel,
             modifier = Modifier.testTag("player_seek_preview"))
     } else {
         SeekPreviewBubbleSimple(targetPositionMs = target, currentPositionMs = currentPosition,
             offsetX = thumbCenterXPx, containerWidth = containerWidthPx, placement = placement,
+            statusLabel = statusLabel,
             modifier = Modifier.testTag("player_seek_preview"))
     }
 }

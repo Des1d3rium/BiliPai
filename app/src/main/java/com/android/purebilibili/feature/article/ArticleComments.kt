@@ -14,12 +14,15 @@ import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.data.repository.ArticleDetailUiModel
 import com.android.purebilibili.feature.dynamic.DynamicViewModel
 import com.android.purebilibili.feature.dynamic.components.*
+import com.android.purebilibili.feature.video.ui.components.CommentFraudFeedbackHost
+import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
 
 @Composable
 internal fun rememberArticleCommentContent(
     article: ArticleDetailUiModel,
     viewModel: DynamicViewModel,
     onUserClick: (Long) -> Unit,
+    onLinkClick: ((String) -> Unit)?,
     onImagePreview: (List<String>, Int) -> Unit,
 ): LazyListScope.() -> Unit {
     val context = LocalContext.current
@@ -30,6 +33,7 @@ internal fun rememberArticleCommentContent(
     val loading = !belongsToArticle || state.isLoading
     val count = if (belongsToArticle && !loading && state.refreshError == null) state.totalCount.toLong() else article.stats?.reply
     fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    val menuCallbacks = viewModel.replyMenuCallbacks(::notify)
     return {
         item(key = "article-comments-header") {
             Column {
@@ -73,7 +77,10 @@ internal fun rememberArticleCommentContent(
                 onToggleTop = { viewModel.toggleDynamicCommentTop(it) { _, message -> notify(message) } },
                 onReport = { reply, reason -> viewModel.reportDynamicComment(reply.rpid, reason) { _, message -> notify(message) } },
                 onUserClick = onUserClick,
+                onUrlClick = onLinkClick,
                 onImagePreview = { images, index, _, _ -> onImagePreview(images, index) },
+                pinnedReplyIds = if (belongsToArticle) state.pinnedReplyIds else emptySet(),
+                menuCallbacks = menuCallbacks,
             )
         }
         if (belongsToArticle && state.hasMore && !state.isLoadingMore && !loading) {
@@ -85,10 +92,25 @@ internal fun rememberArticleCommentContent(
 }
 
 @Composable
-internal fun ArticleCommentOverlays(viewModel: DynamicViewModel, article: ArticleDetailUiModel, onUserClick: (Long) -> Unit) {
+internal fun ArticleCommentOverlays(
+    viewModel: DynamicViewModel,
+    article: ArticleDetailUiModel,
+    onUserClick: (Long) -> Unit,
+    onLinkClick: ((String) -> Unit)?,
+    onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
+) {
     val context = LocalContext.current
+    val commentUiState by viewModel.commentUiState.collectAsStateWithLifecycle()
     val subReplies by viewModel.subReplyState.collectAsStateWithLifecycle()
+    val commentId = article.dynamicId.ifBlank { "article:${article.articleId}" }
     fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    val menuCallbacks = viewModel.replyMenuCallbacks(::notify)
+    CommentFraudFeedbackHost(
+        fraudEvents = viewModel.commentFraudEvent,
+        onDeleteShadowBanned = { rpid ->
+            viewModel.deleteDynamicComment(rpid) { _, message -> notify(message) }
+        },
+    )
     if (subReplies.visible) {
         DynamicSubReplyPreviewHost(
             state = subReplies,
@@ -97,11 +119,15 @@ internal fun ArticleCommentOverlays(viewModel: DynamicViewModel, article: Articl
             onRefresh = viewModel::refreshSubReplies,
             onSortModeChange = viewModel::setSubReplySortMode,
             onUserClick = onUserClick,
+            onUrlClick = onLinkClick,
             onReplyClick = viewModel::startCommentReply,
             onCommentLike = { viewModel.likeComment(it) },
             onCommentHate = { viewModel.hateComment(it) { _, message -> notify(message) } },
             currentMid = TokenManager.midCache ?: 0L,
             onDeleteComment = { viewModel.deleteDynamicComment(it) { _, message -> notify(message) } },
+            pinnedReplyIds = if (commentUiState.dynamicId == commentId) commentUiState.pinnedReplyIds else emptySet(),
+            menuCallbacks = menuCallbacks,
+            onCoveredBlurProgressChange = onCoveredBlurProgressChange,
         )
     }
     DynamicCommentInputHost(draftKeyPrefix = "article:${article.articleId}", viewModel = viewModel) { message, images, done ->

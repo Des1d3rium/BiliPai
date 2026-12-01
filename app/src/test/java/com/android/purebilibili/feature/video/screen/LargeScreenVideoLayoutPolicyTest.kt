@@ -1,12 +1,53 @@
 package com.android.purebilibili.feature.video.screen
 
 import com.android.purebilibili.core.store.TabletSecondaryDefaultTab
+import com.android.purebilibili.data.model.response.Dimension
+import com.android.purebilibili.data.model.response.Page
+import com.android.purebilibili.data.model.response.ViewInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LargeScreenVideoLayoutPolicyTest {
+
+    @Test
+    fun phoneInlineHeightFitsCurrentPageWithoutCroppingFourByThreeVideo() {
+        val info = ViewInfo(
+            bvid = "video-a", cid = 1,
+            dimension = Dimension(1440, 1080),
+            pages = listOf(Page(cid = 1), Page(cid = 2, dimension = Dimension(1920, 1080))),
+        )
+        assertEquals(270f, resolvePhoneInlineVideoViewportHeightDp(
+            360f, 800f, false, resolvePhoneInlineVideoAspectRatio(info, "video-a", 1),
+        ), 0.01f)
+        assertEquals(202.5f, resolvePhoneInlineVideoViewportHeightDp(
+            360f, 800f, false, resolvePhoneInlineVideoAspectRatio(info, "video-a", 2),
+        ), 0.01f)
+    }
+
+    @Test
+    fun missingPageDimensionsAndDifferentVideoDoNotReusePreviousAspectRatio() {
+        val info = ViewInfo(
+            bvid = "video-a", cid = 1,
+            dimension = Dimension(1440, 1080),
+            pages = listOf(Page(cid = 1), Page(cid = 2)),
+        )
+        assertEquals(PHONE_DETAIL_VIDEO_ASPECT_RATIO, resolvePhoneInlineVideoAspectRatio(info, "video-b", 1))
+        assertEquals(PHONE_DETAIL_VIDEO_ASPECT_RATIO, resolvePhoneInlineVideoAspectRatio(info, "video-a", 2))
+        assertEquals(PHONE_DETAIL_VIDEO_ASPECT_RATIO, resolvePhoneInlineVideoAspectRatio(null, "video-a", 1))
+    }
+
+    @Test
+    fun rotatedLandscapeMetadataAndCoverHeightLimitAreRespected() {
+        val info = ViewInfo(bvid = "video-a", cid = 1, dimension = Dimension(1080, 1440, rotate = 90))
+        val ratio = resolvePhoneInlineVideoAspectRatio(info, "video-a", 1)
+        assertEquals(4f / 3f, ratio, 0.001f)
+        assertEquals(230f, resolvePhoneInlineVideoViewportHeightDp(672f, 460f, true, ratio), 0.01f)
+        assertEquals(PHONE_DETAIL_VIDEO_ASPECT_RATIO, resolvePhoneInlineVideoAspectRatio(
+            info.copy(dimension = Dimension(1080, 1920)), "video-a", 1,
+        ))
+    }
 
     @Test
     fun landscapeLayoutHidesIntroRelatedAndHonorsConfiguredDefaultTab() {
@@ -94,6 +135,47 @@ class LargeScreenVideoLayoutPolicyTest {
         assertFalse(metrics.introBelowPlayer)
         assertEquals(800f / (16f / 9f), metrics.playerWidthDp, 1f)
         assertEquals((1280f - metrics.playerWidthDp) / 2f, metrics.sidePaneWidthDp, 1f)
+    }
+
+    @Test
+    fun nearSquareVerticalVideoUsesFullHeightStageWithSingleSidePane() {
+        val metrics = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 880f,
+            windowHeightDp = 900f,
+            isVerticalVideo = true,
+            enableVerticalExpand = true,
+        )
+        assertEquals(LargeScreenVideoLayoutMode.Split, metrics.mode)
+        assertFalse(metrics.introBelowPlayer)
+        assertEquals(900f / (16f / 9f), metrics.playerWidthDp, 1f)
+        assertEquals(900f, metrics.playerHeightDp, 1f)
+        assertEquals(880f - metrics.playerWidthDp, metrics.sidePaneWidthDp, 1f)
+    }
+
+    @Test
+    fun tallNearSquareVerticalVideoCentersStageBetweenTwoSidePanes() {
+        val metrics = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 1150f,
+            windowHeightDp = 1000f,
+            isVerticalVideo = true,
+            enableVerticalExpand = true,
+        )
+        assertEquals(LargeScreenVideoLayoutMode.VerticalThreePane, metrics.mode)
+        assertFalse(metrics.introBelowPlayer)
+        assertEquals(1000f / (16f / 9f), metrics.playerWidthDp, 1f)
+        assertEquals((1150f - metrics.playerWidthDp) / 2f, metrics.sidePaneWidthDp, 1f)
+    }
+
+    @Test
+    fun narrowPortraitVerticalVideoKeepsAlmostSquareFallback() {
+        val metrics = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 665f,
+            windowHeightDp = 940f,
+            isVerticalVideo = true,
+            enableVerticalExpand = true,
+        )
+        assertEquals(LargeScreenVideoLayoutMode.AlmostSquare, metrics.mode)
+        assertTrue(metrics.introBelowPlayer)
     }
 
     @Test
@@ -200,5 +282,65 @@ class LargeScreenVideoLayoutPolicyTest {
         )
         assertEquals(LargeScreenVideoLayoutMode.AlmostSquare, metrics.mode)
         assertEquals(940f * 0.4f, metrics.playerHeightDp, 1f)
+    }
+
+    @Test
+    fun wideningCompanionSplitPaneInAlmostSquareScalesPlayerHeightWithSixteenByNineWidth() {
+        val narrowSplit = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 640f,
+            windowHeightDp = 800f,
+            isVerticalVideo = false,
+        )
+        val mediumSplit = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 768f,
+            windowHeightDp = 800f,
+            isVerticalVideo = false,
+        )
+        val wideSplit = resolveLargeScreenVideoMetrics(
+            windowWidthDp = 935f,
+            windowHeightDp = 800f,
+            isVerticalVideo = false,
+        )
+
+        assertEquals(LargeScreenVideoLayoutMode.AlmostSquare, narrowSplit.mode)
+        assertEquals(LargeScreenVideoLayoutMode.AlmostSquare, mediumSplit.mode)
+        assertEquals(LargeScreenVideoLayoutMode.AlmostSquare, wideSplit.mode)
+        assertEquals(640f / LARGE_SCREEN_VIDEO_ASPECT_16_9, narrowSplit.playerHeightDp, 0.5f)
+        assertEquals(768f / LARGE_SCREEN_VIDEO_ASPECT_16_9, mediumSplit.playerHeightDp, 0.5f)
+        assertEquals(800f * LARGE_SCREEN_VIDEO_SQUARE_MAX_PLAYER_HEIGHT_FRACTION, wideSplit.playerHeightDp, 0.5f)
+        assertTrue(mediumSplit.playerHeightDp > narrowSplit.playerHeightDp)
+        assertTrue(wideSplit.playerHeightDp > mediumSplit.playerHeightDp)
+    }
+
+    @Test
+    fun landscapeTheaterIsAvailableOnlyForStageLayouts() {
+        assertTrue(
+            resolveLargeScreenTheaterAvailable(
+                windowWidthDp = 1200f,
+                windowHeightDp = 800f,
+                mode = LargeScreenVideoLayoutMode.Landscape,
+            )
+        )
+        assertTrue(
+            resolveLargeScreenTheaterAvailable(
+                windowWidthDp = 1200f,
+                windowHeightDp = 800f,
+                mode = LargeScreenVideoLayoutMode.Split,
+            )
+        )
+        assertFalse(
+            resolveLargeScreenTheaterAvailable(
+                windowWidthDp = 1200f,
+                windowHeightDp = 800f,
+                mode = LargeScreenVideoLayoutMode.AlmostSquare,
+            )
+        )
+        assertFalse(
+            resolveLargeScreenTheaterAvailable(
+                windowWidthDp = 800f,
+                windowHeightDp = 1200f,
+                mode = LargeScreenVideoLayoutMode.Split,
+            )
+        )
     }
 }

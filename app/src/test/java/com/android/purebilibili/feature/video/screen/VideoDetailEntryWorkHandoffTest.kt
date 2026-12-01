@@ -1,8 +1,9 @@
 package com.android.purebilibili.feature.video.screen
 
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -14,34 +15,44 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class VideoDetailEntryWorkHandoffTest {
     @Test
-    fun commentsWaitForPlaybackAfterPreparationIsAllowed() = runTest {
+    fun frameCallbacksCannotReleaseWorkBeforeThePreviousLayout() = runTest {
         val clock = BroadcastFrameClock()
-        val settled = CompletableDeferred<Unit>()
+        val bodyPlaced = mutableStateOf(false)
+        val playerPlaced = mutableStateOf(false)
         val events = mutableListOf<String>()
+        var timestamp = 0L
+        fun advanceFrames() {
+            repeat(2) {
+                clock.sendFrame(++timestamp)
+                runCurrent()
+            }
+        }
+
         val job = launch(clock, start = CoroutineStart.UNDISPATCHED) {
             runVideoDetailEntryWorkHandoff(
                 onPlaybackReady = { events += "playback" },
                 onCommentsReady = { events += "comments" },
                 onRelatedReady = { events += "related" },
-                awaitPlayback = { settled.await() },
+                bodyPlaced = bodyPlaced,
+                playerPlaced = playerPlaced,
             )
         }
-        clock.sendFrame(1L)
+
+        advanceFrames()
+        assertTrue(events.isEmpty())
+        Snapshot.withMutableSnapshot { bodyPlaced.value = true }
         runCurrent()
-        clock.sendFrame(2L)
-        runCurrent()
+        advanceFrames()
         assertEquals(listOf("playback"), events)
-        settled.complete(Unit)
+
+        advanceFrames()
+        assertEquals(listOf("playback"), events)
+        Snapshot.withMutableSnapshot { playerPlaced.value = true }
         runCurrent()
-        clock.sendFrame(3L)
-        runCurrent()
-        clock.sendFrame(4L)
-        runCurrent()
+        advanceFrames()
         assertEquals(listOf("playback", "comments"), events)
-        clock.sendFrame(5L)
-        runCurrent()
-        clock.sendFrame(6L)
-        runCurrent()
+        advanceFrames()
+        assertEquals(listOf("playback", "comments", "related"), events)
         assertTrue(job.isCompleted)
     }
 
@@ -96,7 +107,7 @@ class VideoDetailEntryWorkHandoffTest {
     }
 
     @Test
-    fun bodyPlaybackAndCommentsEachGetAFrameBeforeNextWorkStarts() = runTest {
+    fun commentsAndRecommendationsAreReleasedByFramesWithoutWaitingForPlayback() = runTest {
         val clock = BroadcastFrameClock()
         val events = mutableListOf<String>()
         val job = launch(clock, start = CoroutineStart.UNDISPATCHED) {

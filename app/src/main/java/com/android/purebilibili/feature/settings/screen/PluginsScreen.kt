@@ -18,24 +18,26 @@ import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.android.purebilibili.R
-import com.android.purebilibili.core.plugin.ExternalPluginInstallDecision
-import com.android.purebilibili.core.plugin.evaluateExternalPluginInstall
 import com.android.purebilibili.core.plugin.js.BiliPaiJsPluginInstallStore
 import com.android.purebilibili.core.plugin.js.BiliPaiJsPluginManifest
 import com.android.purebilibili.core.plugin.js.BiliPaiJsRuntime
@@ -45,7 +47,6 @@ import com.android.purebilibili.core.plugin.js.InstalledBiliPaiJsPlugin
 import com.android.purebilibili.core.plugin.js.isPlayable
 import com.android.purebilibili.core.plugin.js.resolveBiliPaiJsPluginCapabilities
 import com.android.purebilibili.core.plugin.kotlinpkg.ExternalKotlinPluginInstallStore
-import com.android.purebilibili.core.plugin.kotlinpkg.ExternalKotlinPluginPackagePreview
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.plugin.skin.UiSkinImportPackageResolver
 import com.android.purebilibili.core.plugin.skin.UiSkinImportMode
@@ -66,7 +67,9 @@ import com.android.purebilibili.core.plugin.json.scheduleJsonPluginStatsSummary
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.theme.iOSPink  // 插件图标色
 import com.android.purebilibili.core.theme.resolveAccessibleContainerColors
-import com.android.purebilibili.feature.settings.SettingsLocalBackHandler
+import com.android.purebilibili.feature.plugin.BiliPaiFeedFilterPlugin
+import com.android.purebilibili.feature.settings.SettingsNavigationContainerOrigin
+import com.android.purebilibili.navigation3.BiliPaiNavKey
 import com.android.purebilibili.feature.settings.screen.SkinCatalogScreen
 import com.android.purebilibili.feature.settings.ui.SettingsBottomBarScrollEffect
 import com.android.purebilibili.feature.settings.ui.SettingsPageScaffold
@@ -79,8 +82,10 @@ import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 import com.android.purebilibili.core.ui.components.AppIconButton
-import com.android.purebilibili.core.ui.components.AppOutlinedButton
 import com.android.purebilibili.core.ui.components.AppSurface
+import com.android.purebilibili.core.ui.components.AppPreference
+import com.android.purebilibili.core.ui.components.AppPreferenceGroup
+import com.android.purebilibili.core.ui.components.AppPreferenceDivider
 import com.android.purebilibili.core.ui.components.AppTextField
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.theme.AppUiStyle
@@ -146,6 +151,34 @@ private data class BiliPaiJsPluginPreview(
     val sourceUrl: String?
 )
 
+// 扩展工坊仍在开发阶段，暂时隐藏订阅源浏览和管理入口。
+private const val SHOW_BPX_WORKSHOP = false
+
+// 常用入口按功能固定排序，不随开关或安装时间变化。
+private val pluginCenterCommonOrder = listOf(
+    BuiltinPluginIds.SPONSOR_BLOCK,
+    BuiltinPluginIds.AD_FILTER,
+    BuiltinPluginIds.DANMAKU_ENHANCE,
+    BuiltinPluginIds.FEED_FILTER,
+    BuiltinPluginIds.TODAY_WATCH,
+)
+
+private val pluginCenterStarterRecommendedIds = listOf(
+    BuiltinPluginIds.SPONSOR_BLOCK,
+    BuiltinPluginIds.AD_FILTER,
+    BuiltinPluginIds.DANMAKU_ENHANCE,
+)
+
+@Composable
+private fun PluginCenterSectionTitle(title: String, modifier: Modifier = Modifier) {
+    AppText(
+        text = title,
+        modifier = modifier.padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.titleSmall,
+        color = AppContentColors.secondaryText(),
+    )
+}
+
 /**
  *  插件中心页面
  *
@@ -153,57 +186,18 @@ private data class BiliPaiJsPluginPreview(
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun PluginsScreen(
+internal fun PluginsScreen(
     onBack: () -> Unit,
+    onNavigate: (BiliPaiNavKey) -> Unit,
     initialImportUrl: String? = null,
-    onOpenJsPlugin: (String) -> Unit = {}
 ) {
-    // Top-level state for managing plugins and editing
     val plugins by PluginManager.pluginsFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        com.android.purebilibili.core.util.AnalyticsHelper.logScreenView("PluginsScreen")
+    }
     val jsonPlugins by com.android.purebilibili.core.plugin.json.JsonPluginManager.plugins.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val screenTitle = stringResource(R.string.plugins_center_title)
     val backLabel = stringResource(R.string.common_back)
-
-    //  编辑插件状态
-    var editingPlugin by remember { mutableStateOf<com.android.purebilibili.core.plugin.json.JsonRulePlugin?>(null) }
-    var selectedBuiltInPluginId by remember { mutableStateOf<String?>(null) }
-    var showSkinCatalog by remember { mutableStateOf(false) }
-
-    //  如果正在编辑插件，显示编辑器全屏覆盖 (Mobile behavior)
-    //  In Tablet, this will be handled differently.
-    editingPlugin?.let { plugin ->
-        SettingsLocalBackHandler { editingPlugin = null }
-        JsonPluginEditorScreen(
-            plugin = plugin,
-            onBack = { editingPlugin = null },
-            onSave = { updated ->
-                scope.launch { com.android.purebilibili.core.plugin.json.JsonPluginManager.updatePlugin(updated) }
-            }
-        )
-        return
-    }
-
-    selectedBuiltInPluginId?.let { pluginId ->
-        val pluginInfo = plugins.firstOrNull { it.plugin.id == pluginId }
-        if (pluginInfo != null) {
-            SettingsLocalBackHandler { selectedBuiltInPluginId = null }
-            PluginDetailScreen(
-                pluginInfo = pluginInfo,
-                onBack = { selectedBuiltInPluginId = null }
-            )
-            return
-        }
-    }
-
-    if (showSkinCatalog) {
-        SettingsLocalBackHandler { showSkinCatalog = false }
-        SkinCatalogScreen(
-            onBack = { showSkinCatalog = false },
-            onInstalled = { showSkinCatalog = false }
-        )
-        return
-    }
 
     val bottomContentPadding = LocalBottomBarContentPadding.current
 
@@ -217,15 +211,18 @@ fun PluginsScreen(
         PluginsContent(
             plugins = plugins,
             jsonPlugins = jsonPlugins,
-            onOpenBuiltInPlugin = { selectedBuiltInPluginId = it },
-            onEditJsonPlugin = { editingPlugin = it },
+            onOpenBuiltInPlugin = { onNavigate(BiliPaiNavKey.BuiltinPluginSettings(it)) },
+            onEditJsonPlugin = { onNavigate(BiliPaiNavKey.JsonPluginEditor(it.id)) },
+            onCreateJsonPlugin = { onNavigate(BiliPaiNavKey.JsonPluginEditor()) },
             initialImportUrl = initialImportUrl,
-            onOpenJsPlugin = onOpenJsPlugin,
-            onOpenSkinCatalog = { showSkinCatalog = true },
+            onOpenJsPlugin = { onNavigate(BiliPaiNavKey.JsPluginContent(it)) },
+            onOpenSkinCatalog = { onNavigate(BiliPaiNavKey.PluginSkinCatalog) },
+            onOpenCreatorSpace = { mid -> onNavigate(BiliPaiNavKey.Space(mid)) },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PluginsContent(
     modifier: Modifier = Modifier,
@@ -235,12 +232,33 @@ fun PluginsContent(
     onEditJsonPlugin: (com.android.purebilibili.core.plugin.json.JsonRulePlugin) -> Unit,
     initialImportUrl: String? = null,
     onOpenJsPlugin: (String) -> Unit = {},
-    onOpenSkinCatalog: () -> Unit = {}
+    onOpenSkinCatalog: () -> Unit = {},
+    onCreateJsonPlugin: () -> Unit = {},
+    onOpenCreatorSpace: (Long) -> Unit = {},
 ) {
+    val commonPlugins = remember(plugins) {
+        plugins.filter { it.plugin.id in pluginCenterCommonOrder }
+            .sortedBy { pluginCenterCommonOrder.indexOf(it.plugin.id) }
+    }
+    val otherPlugins = remember(plugins) { plugins.filter { it.plugin.id !in pluginCenterCommonOrder } }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(context) {
         com.android.purebilibili.core.plugin.json.JsonPluginManager.initialize(context)
+        com.android.purebilibili.core.plugin.bpx.BpxInstaller.ensureLoaded(context)
+    }
+    val installedBpxExtensions by com.android.purebilibili.core.plugin.bpx.BpxInstaller.extensionsFlow
+        .collectAsStateWithLifecycle()
+    var loadedBpxRegistries by remember {
+        mutableStateOf<List<com.android.purebilibili.core.plugin.bpx.LoadedBpxRegistry>>(emptyList())
+    }
+    var isLoadingBpxRegistries by remember { mutableStateOf(false) }
+    var downloadingRegistryExtensionId by remember { mutableStateOf<String?>(null) }
+    var showBpxRegistrySourceDialog by remember { mutableStateOf(false) }
+    var customRegistryUrlInput by remember { mutableStateOf("") }
+    var customRegistryError by remember { mutableStateOf<String?>(null) }
+    var bpxSettingsTarget by remember {
+        mutableStateOf<com.android.purebilibili.core.plugin.bpx.InstalledBpxRecord?>(null)
     }
     val effectMatchHintsEnabledFlow = remember(context) {
         PluginStore.effectMatchHintsEnabledFlow(context)
@@ -283,6 +301,8 @@ fun PluginsContent(
     var showPreviewDialog by remember { mutableStateOf(false) }
     var previewPlugin by remember { mutableStateOf<com.android.purebilibili.core.plugin.json.JsonRulePlugin?>(null) }
     var previewSourceUrl by remember { mutableStateOf<String?>(null) }
+    var bpxPreview by remember { mutableStateOf<com.android.purebilibili.core.plugin.bpx.BpxPreviewPackage?>(null) }
+    var bpxInstalling by remember { mutableStateOf(false) }
     var initialImportConsumed by remember(initialImportUrl) { mutableStateOf(false) }
     val kotlinPluginStore = remember(context) {
         ExternalKotlinPluginInstallStore.createDefault(context)
@@ -293,18 +313,13 @@ fun PluginsContent(
     val jsRuntime = remember(context) {
         BiliPaiJsRuntime(context)
     }
+    val kotlinPluginEntryState = remember { resolveExternalKotlinPluginEntryUiState() }
     var installedKotlinPackages by remember {
         mutableStateOf(kotlinPluginStore.listInstalledPackages())
     }
     var installedJsPlugins by remember {
         mutableStateOf(jsPluginStore.listInstalledPlugins())
     }
-    var kotlinPreview by remember {
-        mutableStateOf<Pair<ExternalKotlinPluginPackagePreview, ExternalPluginInstallDecision>?>(null)
-    }
-    var kotlinPackageBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var kotlinImportError by remember { mutableStateOf<String?>(null) }
-    var isKotlinPackageLoading by remember { mutableStateOf(false) }
     var showJsImportDialog by remember { mutableStateOf(false) }
     var jsImportUrl by remember { mutableStateOf("") }
     var jsImportError by remember { mutableStateOf<String?>(null) }
@@ -367,42 +382,6 @@ fun PluginsContent(
     var testingPluginId by remember { mutableStateOf<String?>(null) }
     var testResult by remember { mutableStateOf<Triple<Int, Int, List<com.android.purebilibili.data.model.response.VideoItem>>?>(null) }
     var testingSampleVideos by remember { mutableStateOf<List<com.android.purebilibili.data.model.response.VideoItem>>(emptyList()) }
-    val importTint = rememberAppEntryIconContainerColor(0)
-    val jsImportTint = rememberAppEntryIconContainerColor(1)
-    val kotlinPackageTint = rememberAppEntryIconContainerColor(2)
-    val uiSkinTint = rememberAppEntryIconContainerColor(3)
-    val importIconContentColor = rememberAdaptivePreferenceIconContentColor(importTint)
-    val jsImportIconContentColor = rememberAdaptivePreferenceIconContentColor(jsImportTint)
-    val kotlinPackageIconContentColor = rememberAdaptivePreferenceIconContentColor(kotlinPackageTint)
-    val uiSkinIconContentColor = rememberAdaptivePreferenceIconContentColor(uiSkinTint)
-    val kotlinPackagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        isKotlinPackageLoading = true
-        kotlinImportError = null
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalArgumentException("无法读取插件包")
-                    val preview = kotlinPluginStore.previewPackage(bytes).getOrThrow()
-                    val decision = evaluateExternalPluginInstall(
-                        packageDescriptor = preview.descriptor,
-                        trustedSignerSha256 = emptySet()
-                    )
-                    bytes to (preview to decision)
-                }
-            }
-            isKotlinPackageLoading = false
-            result.onSuccess { (bytes, previewAndDecision) ->
-                kotlinPackageBytes = bytes
-                kotlinPreview = previewAndDecision
-            }.onFailure { error ->
-                kotlinImportError = error.message ?: "预览失败"
-            }
-        }
-    }
     val jsPluginPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -481,6 +460,20 @@ fun PluginsContent(
 
     fun requestPreview(rawUrl: String) {
         val normalizedUrl = rawUrl.trim()
+        if (com.android.purebilibili.core.plugin.bpx.BpxOfflineCodec.isOfflinePreviewUri(normalizedUrl)) {
+            com.android.purebilibili.core.plugin.bpx.BpxOfflineCodec
+                .decodeOfflinePreviewUri(normalizedUrl)
+                .onSuccess { decoded ->
+                    bpxPreview = decoded
+                    showImportDialog = false
+                    importError = null
+                }
+                .onFailure { error ->
+                    importError = error.message ?: "离线二维码扩展解析失败"
+                    showImportDialog = true
+                }
+            return
+        }
         val validationError = validateImportUrlOrError(normalizedUrl)
         if (validationError != null) {
             importError = validationError
@@ -490,6 +483,25 @@ fun PluginsContent(
         importError = null
         isPreviewLoading = true
         scope.launch {
+            val cleanPath = normalizedUrl.substringBefore('?').lowercase()
+            if (cleanPath.endsWith(".bpx.json") || cleanPath.endsWith(".bpx.js")) {
+                val bpxResult = withContext(Dispatchers.IO) {
+                    runCatching { downloadJsRemotePlugin(normalizedUrl) }
+                        .fold(
+                            onSuccess = { text -> com.android.purebilibili.core.plugin.bpx.BpxOfflineCodec.parseBpxSource(text) },
+                            onFailure = { err -> Result.failure(err) }
+                        )
+                }
+                isPreviewLoading = false
+                bpxResult.onSuccess { parsed ->
+                    bpxPreview = parsed
+                    showImportDialog = false
+                }.onFailure { err ->
+                    importError = err.message ?: ".bpx 扩展预览失败"
+                    showImportDialog = true
+                }
+                return@launch
+            }
             val result = com.android.purebilibili.core.plugin.json.JsonPluginManager.previewFromUrl(normalizedUrl)
             isPreviewLoading = false
             if (result.isSuccess) {
@@ -549,667 +561,450 @@ fun PluginsContent(
         }
     }
 
+    fun androidx.compose.foundation.lazy.LazyListScope.builtInSection(title: String, entries: List<PluginInfo>) {
+        if (entries.isNotEmpty()) {
+            item(key = title) { PluginCenterSectionTitle(title) }
+            item(key = "$title-list") {
+                AppSurface(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .clip(AppShapes.container(ContainerLevel.Card)),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                ) {
+                    Column {
+                        entries.forEachIndexed { index, pluginInfo ->
+                            key(pluginInfo.plugin.id) {
+                                val pluginId = pluginInfo.plugin.id
+                                SettingsNavigationContainerOrigin(
+                                    target = BiliPaiNavKey.BuiltinPluginSettings(pluginId),
+                                    first = index == 0,
+                                    last = index == entries.lastIndex,
+                                    flatGroup = true,
+                                    onClick = { onOpenBuiltInPlugin(pluginId) },
+                                ) { contentModifier, open ->
+                                    PluginItem(
+                                        pluginInfo = pluginInfo,
+                                        iconTint = rememberPluginEntryIconTint(plugins.indexOf(pluginInfo)),
+                                        onToggle = { enabled -> scope.launch { PluginManager.setEnabled(pluginId, enabled) } },
+                                        onOpen = open,
+                                        contentModifier = contentModifier,
+                                    )
+                                }
+                            }
+                            if (index < entries.lastIndex) AppPreferenceDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val missingRecommendedPlugins = remember(plugins) {
+        plugins.filter { it.plugin.id in pluginCenterStarterRecommendedIds && !it.enabled }
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = settingsScrollContentPadding(
-            extraTop = 16.dp,
+            extraTop = 0.dp,
             extraBottom = contentBottomPadding,
         )
     ) {
-
-            // 标题说明
-            item {
-                AppText(
-                    text = "已安装插件".uppercase(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)
-                )
-            }
-
-            // 插件列表
-            item {
-                AppSurface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .clip(AppShapes.container(ContainerLevel.Card)),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp
-                ) {
-                    Column {
-                        plugins.forEachIndexed { index, pluginInfo ->
-                            PluginItem(
-                                pluginInfo = pluginInfo,
-                                iconTint = rememberPluginEntryIconTint(index),
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        PluginManager.setEnabled(pluginInfo.plugin.id, enabled)
-                                    }
-                                },
-                                onOpen = { onOpenBuiltInPlugin(pluginInfo.plugin.id) }
-                            )
-                            if (index < plugins.lastIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(0.5.dp)
-                                        .padding(start = 66.dp)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 统计信息
-            item {
-                val enabledCount = plugins.count { it.enabled }
-                AppText(
-                    text = "${plugins.size} 个插件，$enabledCount 个已启用",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, top = 16.dp)
-                )
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(24.dp))
-                AppText(
-                    text = "提示设置",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)
-                )
-                AppSurface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .clip(AppShapes.container(ContainerLevel.Card)),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                scope.launch {
-                                    PluginStore.setEffectMatchHintsEnabled(
-                                        context,
-                                        !effectMatchHintsEnabled
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText(
-                                text = "显示插件生效提示",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = AppContentColors.primaryText()
-                            )
-                            AppText(
-                                text = "去广告或弹幕增强命中时显示顶部提示",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.secondaryText()
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        AppAdaptiveSwitch(
-                            checked = effectMatchHintsEnabled,
-                            onCheckedChange = { enabled ->
-                                scope.launch {
-                                    PluginStore.setEffectMatchHintsEnabled(context, enabled)
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            //  导入外部插件按钮
-            item {
-                Spacer(modifier = Modifier.height(24.dp))
-                AppText(
-                    text = "高级/实验功能",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, bottom = 4.dp)
-                )
-                AppText(
-                    text = "JSON、JS、Kotlin 包与装扮等扩展能力",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)
-                )
-            }
-
-            item {
-                AppSurface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .clip(AppShapes.container(ContainerLevel.Card))
-                        .clickable { showImportDialog = true },
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
-                            SettingsFunctionIcon(
-                                title = "导入外部插件",
-                                imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cloud_download_24),
-                            )
-                        } else Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .adaptiveSquircleBackground(importTint, 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AppIcon(
-                                imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cloud_download_24),
-                                contentDescription = null,
-                                tint = importIconContentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText(
-                                text = "导入外部插件",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = AppContentColors.primaryText()
-                            )
-                            AppText(
-                                text = "通过链接安装 JSON 规则插件，安装前预览能力",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.secondaryText()
-                            )
-                        }
-                        AppIcon(
-                            imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_add_24),
-                            contentDescription = null,
-                            tint = importTint,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(12.dp))
-                AppSurface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .clip(AppShapes.container(ContainerLevel.Card)),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                    tonalElevation = 0.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
-                                SettingsFunctionIcon(
-                                    title = "导入 JS 媒体插件",
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24),
-                                )
-                            } else Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .adaptiveSquircleBackground(jsImportTint, 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AppIcon(
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24),
-                                    contentDescription = null,
-                                    tint = jsImportIconContentColor,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                AppText(
-                                    text = "导入 JS 媒体插件",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = AppContentColors.primaryText()
-                                )
-                                AppText(
-                                    text = if (isJsPreviewLoading) {
-                                        "正在预览 JS 插件…"
-                                    } else {
-                                        "支持链接或本地 .js，预览 manifest 和权限后安装"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AppContentColors.secondaryText()
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AppOutlinedButton(
-                                onClick = { showJsImportDialog = true },
-                                enabled = !isJsPreviewLoading
-                            ) {
-                                AppText("链接")
-                            }
-                            AppOutlinedButton(
-                                onClick = { jsPluginPicker.launch("*/*") },
-                                enabled = !isJsPreviewLoading
-                            ) {
-                                AppText("本地文件")
-                            }
-                            AppOutlinedButton(
-                                onClick = { bplayoutPicker.launch("*/*") }
-                            ) {
-                                AppText("导入布局")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (jsImportError != null) {
-                item {
-                    AppText(
-                        text = jsImportError ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.error(),
-                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            if (installedJsPlugins.isNotEmpty()) {
-                item {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    AppSurface(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .clip(AppShapes.container(ContainerLevel.Card)),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp
-                    ) {
-                        Column {
-                            installedJsPlugins.forEachIndexed { index, installed ->
-                                InstalledJsPluginItem(
-                                    installed = installed,
-                                    index = index,
-                                    onToggle = { enabled ->
-                                        jsPluginStore.setEnabled(installed.manifest.id, enabled)
-                                        installedJsPlugins = jsPluginStore.listInstalledPlugins()
-                                    },
-                                    onOpen = { onOpenJsPlugin(installed.manifest.id) },
-                                    onTest = { jsTestTarget = installed },
-                                    onDelete = {
-                                        jsPluginStore.removePlugin(installed.manifest.id)
-                                        jsRuntime.clearPluginCache(installed.manifest.id)
-                                        installedJsPlugins = jsPluginStore.listInstalledPlugins()
-                                    }
-                                )
-                                if (index < installedJsPlugins.lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(0.5.dp)
-                                            .padding(start = 16.dp)
-                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(12.dp))
-                AppSurface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .clip(AppShapes.container(ContainerLevel.Card))
-                        .clickable(enabled = !isKotlinPackageLoading) {
-                            kotlinPackagePicker.launch("*/*")
-                        },
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                    tonalElevation = 0.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
-                            SettingsFunctionIcon(
-                                title = "开放 Kotlin 插件包",
-                                imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_fill_24),
-                            )
-                        } else Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .adaptiveSquircleBackground(kotlinPackageTint, 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AppIcon(
-                                imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_fill_24),
-                                contentDescription = null,
-                                tint = kotlinPackageIconContentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            AppText(
-                                text = "开放 Kotlin 插件包",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = AppContentColors.primaryText()
-                            )
-                            AppText(
-                                text = if (isKotlinPackageLoading) {
-                                    "正在读取 .bpplugin…"
-                                } else {
-                                    "选择 .bpplugin，展示 SHA-256、签名状态和敏感能力"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.secondaryText()
-                            )
-                        }
-                        AppSurface(
-                            shape = AppShapes.container(ContainerLevel.Chip),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                        ) {
-                            AppText(
-                                text = "预览",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AppContentColors.secondaryText(),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (kotlinImportError != null) {
-                item {
-                    AppText(
-                        text = kotlinImportError ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.error(),
-                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            if (installedKotlinPackages.isNotEmpty()) {
-                item {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    AppSurface(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .clip(AppShapes.container(ContainerLevel.Card)),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp
-                    ) {
-                        Column {
-                            buildInstalledExternalPluginUiModels(installedKotlinPackages)
-                                .forEachIndexed { index, installed ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        AppText(
-                                            text = installed.title,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = AppContentColors.primaryText()
-                                        )
-                                        AppText(
-                                            text = "${installed.subtitle} · ${installed.stateText}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = AppContentColors.secondaryText()
-                                        )
-                                        AppText(
-                                            text = installed.packageHashText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = AppContentColors.secondaryText()
-                                        )
-                                    }
-                                    if (index < installedKotlinPackages.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(0.5.dp)
-                                                .padding(start = 16.dp)
-                                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                        )
-                                    }
-                                }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(12.dp))
-                AppText(
-                    text = "界面皮肤",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)
-                )
-            }
-
-            item {
+            item(key = "plugin-beta-banner") {
                 AppSurface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp)
                         .clip(AppShapes.container(ContainerLevel.Card)),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                 ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenSkinCatalog() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
-                                SettingsFunctionIcon(
-                                    title = "在线装扮",
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cloud_fill_24),
-                                )
-                            } else Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .adaptiveSquircleBackground(uiSkinTint, 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AppIcon(
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cloud_fill_24),
-                                    contentDescription = null,
-                                    tint = uiSkinIconContentColor,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                AppText(
-                                    text = "在线装扮",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = AppContentColors.primaryText()
-                                )
-                                AppText(
-                                    text = "浏览 Rovniced/bilibili-skin 主题存档，真实预览后一键导入",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AppContentColors.secondaryText()
-                                )
-                            }
-                            AppSurface(
-                                shape = AppShapes.container(ContainerLevel.Chip),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                            ) {
-                                AppText(
-                                    text = "在线",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AppContentColors.secondaryText(),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.5.dp)
-                                .padding(start = 16.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !isUiSkinPackageLoading) {
-                                    uiSkinPackagePicker.launch("*/*")
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
-                                SettingsFunctionIcon(
-                                    title = "导入界面皮肤包",
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_brush_fill_24),
-                                )
-                            } else Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .adaptiveSquircleBackground(uiSkinTint, 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AppIcon(
-                                    imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_brush_fill_24),
-                                    contentDescription = null,
-                                    tint = uiSkinIconContentColor,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                AppText(
-                                    text = "导入界面皮肤包",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = AppContentColors.primaryText()
-                                )
-                                AppText(
-                                    text = if (isUiSkinPackageLoading) {
-                                        "正在读取皮肤及所需资源…"
-                                    } else {
-                                        "支持 .bpskin、主题 ZIP 和装扮 JSON；缺少的远程资源将联网下载"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AppContentColors.secondaryText()
-                                )
-                            }
-                            AppSurface(
-                                shape = AppShapes.container(ContainerLevel.Chip),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                            ) {
-                                AppText(
-                                    text = "资源包",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AppContentColors.secondaryText(),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (uiSkinImportError != null) {
-                item {
-                    AppText(
-                        text = uiSkinImportError ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.error(),
-                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            if (installedUiSkins.isNotEmpty()) {
-                item {
-                    AppSurface(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .clip(AppShapes.container(ContainerLevel.Card)),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column {
-                            installedUiSkins.forEachIndexed { index, skin ->
-                                val isActive = uiSkinState.enabled &&
-                                    uiSkinState.activeSkin?.installId == skin.installId
-                                InstalledUiSkinItem(
-                                    skin = skin,
-                                    isActive = isActive,
-                                    onToggle = { enabled ->
-                                        UiSkinSettingsStore.setSelection(
-                                            context = context,
-                                            selection = UiSkinSelection(
-                                                enabled = enabled,
-                                                selectedSkinId = if (enabled) skin.skinId else null,
-                                                selectedInstallId = if (enabled) skin.installId else null
-                                            )
-                                        )
-                                    },
-                                    onPreview = { uiSkinInstalledPreview = skin },
-                                    onDelete = { uiSkinPendingDelete = skin }
+                        AppIcon(
+                            imageVector = rememberSettingsVector(
+                                R.drawable.ph_sparkle_24,
+                                R.drawable.ms_auto_awesome_24
+                            ),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(20.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AppText(
+                                    text = "插件与扩展系统处于 Beta 测试阶段",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppContentColors.primaryText(),
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (index < installedUiSkins.lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(0.5.dp)
-                                            .padding(start = 16.dp)
-                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                AppSurface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    AppText(
+                                        text = "BETA",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     )
                                 }
                             }
+                            AppText(
+                                text = "当前 .bpx 扩展、装扮部件与第三方沙盒接口仍在持续演进。所有外部扩展均运行于无登录凭证的隔离沙盒，连续超时或异常达 3 次将自动熔断停用。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                            )
                         }
                     }
                 }
             }
 
-            //  已安装的 JSON 插件列表
-            if (jsonPlugins.isNotEmpty()) {
-                item {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    JsonPluginStatsNotificationSection(
-                        enabled = jsonStatsNotificationEnabled,
-                        onEnabledChange = { enabled ->
-                            jsonStatsNotificationEnabled = enabled
-                            persistJsonPluginStatsNotificationConfig(
-                                context,
-                                JsonPluginStatsNotificationConfig(enabled = enabled)
+            if (missingRecommendedPlugins.isNotEmpty()) {
+                item(key = "starter-recommended-bundle") {
+                    AppSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                            .clip(AppShapes.container(ContainerLevel.Card)),
+                        color = com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AppText(
+                                text = "新手推荐组合",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppContentColors.primaryText(),
                             )
-                            scheduleJsonPluginStatsSummary(context, enabled)
-                        },
-                        onSendTest = {
-                            notificationPermission.launchWithPermission {
-                                sendJsonStatsTestNotification()
+                            AppText(
+                                text = "一键开启空降助手、广告净化与弹幕增强，自动跳过片头恰饭片段并优化观感；随时可在下方单独开关。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText(),
+                            )
+                            com.android.purebilibili.core.ui.components.AppButton(
+                                onClick = {
+                                    scope.launch {
+                                        missingRecommendedPlugins.forEach { info ->
+                                            PluginManager.setEnabled(info.plugin.id, true)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                AppText("一键开启推荐插件（${missingRecommendedPlugins.size} 项）")
                             }
                         }
+                    }
+                }
+            }
+
+            builtInSection("常用插件", commonPlugins)
+
+            if (SHOW_BPX_WORKSHOP) {
+                item(key = "bpx-workshop-heading") { PluginCenterSectionTitle("扩展工坊 (.bpx Beta)") }
+                item(key = "bpx-workshop-actions") {
+                    AppPreferenceGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        AppPreference(
+                            icon = rememberSettingsVector(R.drawable.ph_compass_24, R.drawable.ms_dashboard_24),
+                            title = if (isLoadingBpxRegistries) "正在同步订阅源目录…" else "浏览扩展订阅源工坊",
+                            subtitle = if (loadedBpxRegistries.isEmpty()) {
+                                "拉取官方食谱与已订阅 registry.json，支持一键安装与版本更新检测"
+                            } else {
+                                val totalExt = loadedBpxRegistries.sumOf { it.manifest?.extensions?.size ?: 0 }
+                                "已加载 ${loadedBpxRegistries.size} 个订阅源 · 共 $totalExt 款扩展（点击刷新）"
+                            },
+                            onClick = if (isLoadingBpxRegistries) null else ({
+                                isLoadingBpxRegistries = true
+                                scope.launch {
+                                    loadedBpxRegistries = com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                                        .fetchAllSubscribedRegistries(context)
+                                    isLoadingBpxRegistries = false
+                                }
+                            }),
+                        )
+                        AppPreferenceDivider()
+                        AppPreference(
+                            icon = rememberSettingsVector(R.drawable.ph_link_24, R.drawable.ms_link_24),
+                            title = "管理自定义扩展源",
+                            subtitle = "已订阅 ${com.android.purebilibili.core.plugin.bpx.BpxRegistryManager.getSubscribedUrls(context).size} 个自定义扩展源",
+                            onClick = {
+                                customRegistryError = null
+                                showBpxRegistrySourceDialog = true
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (installedBpxExtensions.isNotEmpty()) {
+                item(key = "bpx-installed-list") {
+                    AppSurface(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .clip(AppShapes.container(ContainerLevel.Card)),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                    ) {
+                        Column {
+                            installedBpxExtensions.forEachIndexed { index, record ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            AppText(
+                                                text = record.manifest.name,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = AppContentColors.primaryText(),
+                                            )
+                                            AppText(
+                                                text = "v${record.manifest.version}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AppContentColors.secondaryText(),
+                                            )
+                                            if (record.trippedCount >= 3) {
+                                                AppSurface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.errorContainer,
+                                                ) {
+                                                    AppText(
+                                                        text = "已熔断",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        AppText(
+                                            text = "${record.manifest.author.name} · ${record.manifest.mounts.joinToString { it.slot }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AppContentColors.secondaryText(),
+                                        )
+                                    }
+                                    if (record.manifest.settings.isNotEmpty()) {
+                                        AppTextButton(onClick = { bpxSettingsTarget = record }) {
+                                            AppText("配置")
+                                        }
+                                    }
+                                    AppTextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                com.android.purebilibili.core.plugin.bpx.BpxInstaller
+                                                    .uninstall(context, record.manifest.id)
+                                                showToast("已卸载《${record.manifest.name}》")
+                                            }
+                                        }
+                                    ) {
+                                        AppText("卸载", color = AppContentColors.error())
+                                    }
+                                    AppAdaptiveSwitch(
+                                        checked = record.enabled,
+                                        onCheckedChange = { checked ->
+                                            scope.launch {
+                                                com.android.purebilibili.core.plugin.bpx.BpxInstaller
+                                                    .setEnabled(context, record.manifest.id, checked)
+                                            }
+                                        },
+                                    )
+                                }
+                                if (index < installedBpxExtensions.lastIndex) {
+                                    AppPreferenceDivider()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (loadedBpxRegistries.isNotEmpty()) {
+                item(key = "bpx-registry-catalog") {
+                    val installedById = remember(installedBpxExtensions) {
+                        installedBpxExtensions.associateBy { it.manifest.id }
+                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        loadedBpxRegistries.forEach { loaded ->
+                            AppSurface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(AppShapes.container(ContainerLevel.Card)),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 1.dp,
+                            ) {
+                                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                                    AppText(
+                                        text = loaded.manifest?.name ?: loaded.sourceUrl,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppContentColors.primaryText(),
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    )
+                                    if (loaded.error != null) {
+                                        AppText(
+                                            text = "源读取失败：${loaded.error}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AppContentColors.error(),
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                        )
+                                    } else {
+                                        val entries = loaded.manifest?.extensions.orEmpty()
+                                        entries.forEachIndexed { idx, entry ->
+                                            val installed = installedById[entry.id]
+                                            val hasUpdate = com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                                                .hasNewerVersion(entry.version, installed?.manifest?.version)
+                                            val isFetchingThis = downloadingRegistryExtensionId == entry.id
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        AppText(
+                                                            text = entry.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = AppContentColors.primaryText(),
+                                                        )
+                                                        if (hasUpdate && installed != null) {
+                                                            AppSurface(
+                                                                shape = RoundedCornerShape(999.dp),
+                                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                            ) {
+                                                                AppText(
+                                                                    text = "可更新 v${installed.manifest.version} → v${entry.version}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                                )
+                                                            }
+                                                        } else {
+                                                            AppText(
+                                                                text = "v${entry.version}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = AppContentColors.secondaryText(),
+                                                            )
+                                                        }
+                                                    }
+                                                    if (entry.description.isNotBlank()) {
+                                                        AppText(
+                                                            text = entry.description,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = AppContentColors.secondaryText(),
+                                                        )
+                                                    }
+                                                    AppText(
+                                                        text = entry.slots.joinToString(" · "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                                AppTextButton(
+                                                    enabled = !isFetchingThis,
+                                                    onClick = {
+                                                        downloadingRegistryExtensionId = entry.id
+                                                        scope.launch {
+                                                            val res = com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                                                                .downloadExtensionPreview(entry)
+                                                            downloadingRegistryExtensionId = null
+                                                            res.onSuccess { preview ->
+                                                                bpxPreview = preview
+                                                            }.onFailure { err ->
+                                                                showToast(err.message ?: "扩展下载校验失败")
+                                                            }
+                                                        }
+                                                    },
+                                                ) {
+                                                    AppText(
+                                                        when {
+                                                            isFetchingThis -> "读取中…"
+                                                            hasUpdate -> "更新"
+                                                            installed != null -> "重装"
+                                                            else -> "安装"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (idx < entries.lastIndex) {
+                                                AppPreferenceDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "rules-heading") { PluginCenterSectionTitle("自定义规则") }
+            item(key = "rule-actions") {
+                AppPreferenceGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    SettingsNavigationContainerOrigin(
+                        target = BiliPaiNavKey.JsonPluginEditor(),
+                        onClick = onCreateJsonPlugin,
+                        last = false,
+                    ) { contentModifier, open ->
+                        AppPreference(
+                            icon = rememberSettingsVector(R.drawable.ph_note_pencil_24, R.drawable.ms_edit_note_24),
+                            title = "编写 JSON 规则",
+                            subtitle = "粘贴或编写规则，实时测试过滤结果",
+                            onClick = open,
+                            contentModifier = contentModifier,
+                        )
+                    }
+                    AppPreferenceDivider()
+                    AppPreference(
+                        icon = rememberSettingsVector(R.drawable.ph_cloud_arrow_down_24, R.drawable.ms_cloud_download_24),
+                        title = "通过链接安装规则",
+                        subtitle = "预览 JSON 规则后安装",
+                        onClick = { showImportDialog = true },
                     )
                 }
+            }
+            //  已安装的 JSON 插件列表
+            if (jsonPlugins.isNotEmpty()) {
                 item {
                     Spacer(modifier = Modifier.height(12.dp))
                     val filterStats by com.android.purebilibili.core.plugin.json.JsonPluginManager.filterStats.collectAsStateWithLifecycle()
@@ -1302,15 +1097,317 @@ fun PluginsContent(
                 }
             }
 
-            // 底部说明
+            builtInSection("更多内置插件", otherPlugins)
+
+            item(key = "extensions-heading") { PluginCenterSectionTitle("扩展插件") }
+            item(key = "media-import") {
+                AppPreferenceGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    AppPreference(
+                        icon = rememberSettingsVector(R.drawable.ph_terminal_window_24, R.drawable.ms_terminal_24),
+                        title = "JS 媒体插件",
+                        subtitle = if (isJsPreviewLoading) "正在预览插件…" else "安装媒体来源，打开已安装插件浏览内容",
+                        showChevron = false,
+                    )
+                    FlowRow(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppTextButton(onClick = { showJsImportDialog = true }, enabled = !isJsPreviewLoading) { AppText("链接安装") }
+                        AppTextButton(onClick = { jsPluginPicker.launch("*/*") }, enabled = !isJsPreviewLoading) { AppText("本地文件") }
+                        AppTextButton(onClick = { bplayoutPicker.launch("*/*") }) { AppText("导入布局") }
+                    }
+                }
+            }
+            if (jsImportError != null) {
+                item {
+                    AppText(
+                        text = jsImportError ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.error(),
+                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (installedJsPlugins.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    AppSurface(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .clip(AppShapes.container(ContainerLevel.Card)),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp
+                    ) {
+                        Column {
+                            installedJsPlugins.forEachIndexed { index, installed ->
+                                InstalledJsPluginItem(
+                                    installed = installed,
+                                    index = index,
+                                    onToggle = { enabled ->
+                                        jsPluginStore.setEnabled(installed.manifest.id, enabled)
+                                        installedJsPlugins = jsPluginStore.listInstalledPlugins()
+                                    },
+                                    onOpen = { onOpenJsPlugin(installed.manifest.id) },
+                                    onTest = { jsTestTarget = installed },
+                                    onDelete = {
+                                        jsPluginStore.removePlugin(installed.manifest.id)
+                                        jsRuntime.clearPluginCache(installed.manifest.id)
+                                        installedJsPlugins = jsPluginStore.listInstalledPlugins()
+                                    }
+                                )
+                                if (index < installedJsPlugins.lastIndex) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(0.5.dp)
+                                            .padding(start = 16.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "kotlin-import") {
+                Spacer(Modifier.height(12.dp))
+                AppPreferenceGroup(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .alpha(0.55f),
+                ) {
+                    AppPreference(
+                        icon = rememberSettingsVector(R.drawable.ph_file_arrow_up_24, R.drawable.ms_upload_file_fill_24),
+                        title = kotlinPluginEntryState.title,
+                        subtitle = kotlinPluginEntryState.subtitle,
+                        iconTint = AppContentColors.secondaryText().copy(alpha = 0.6f),
+                        textColor = AppContentColors.secondaryText(),
+                        subtitleColor = AppContentColors.secondaryText().copy(alpha = 0.85f),
+                        showChevron = false,
+                        onClick = null,
+                        trailingContent = { LockedFeatureBadge(kotlinPluginEntryState.badgeText) },
+                    )
+                }
+            }
+
+            if (installedKotlinPackages.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    AppSurface(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .clip(AppShapes.container(ContainerLevel.Card)),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp
+                    ) {
+                        Column {
+                            buildInstalledExternalPluginUiModels(installedKotlinPackages)
+                                .forEachIndexed { index, installed ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            AppText(
+                                                text = installed.title,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = AppContentColors.primaryText()
+                                            )
+                                            AppText(
+                                                text = "${installed.subtitle} · ${installed.stateText}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AppContentColors.secondaryText()
+                                            )
+                                            AppText(
+                                                text = installed.packageHashText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AppContentColors.secondaryText()
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        AppTextButton(
+                                            onClick = {
+                                                kotlinPluginStore.removeInstalledPackage(installed.pluginId)
+                                                kotlinPluginStore.revokeAuthorization(
+                                                    installed.pluginId,
+                                                    installed.packageSha256,
+                                                )
+                                                installedKotlinPackages = kotlinPluginStore.listInstalledPackages()
+                                            }
+                                        ) {
+                                            AppText("移除")
+                                        }
+                                    }
+                                    if (index < installedKotlinPackages.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .padding(start = 16.dp)
+                                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        )
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+
+            item(key = "skins-heading") { PluginCenterSectionTitle("界面装扮") }
+            item(key = "skin-actions") {
+                AppPreferenceGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    SettingsNavigationContainerOrigin(
+                        target = BiliPaiNavKey.PluginSkinCatalog,
+                        onClick = onOpenSkinCatalog,
+                        last = false,
+                    ) { contentModifier, open ->
+                        AppPreference(
+                            icon = rememberSettingsVector(R.drawable.ph_cloud_24, R.drawable.ms_cloud_fill_24),
+                            title = "在线装扮",
+                            subtitle = "浏览装扮，预览后安装",
+                            onClick = open,
+                            contentModifier = contentModifier,
+                        )
+                    }
+                    AppPreferenceDivider()
+                    AppPreference(
+                        icon = rememberSettingsVector(R.drawable.ph_paint_brush_24, R.drawable.ms_brush_fill_24),
+                        title = "导入装扮包",
+                        subtitle = if (isUiSkinPackageLoading) "正在读取装扮及所需资源…" else "支持 .bpskin、主题 ZIP 和装扮 JSON",
+                        onClick = if (isUiSkinPackageLoading) null else ({ uiSkinPackagePicker.launch("*/*") }),
+                    )
+                }
+            }
+            if (uiSkinImportError != null) {
+                item {
+                    AppText(
+                        text = uiSkinImportError ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.error(),
+                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (installedUiSkins.isNotEmpty()) {
+                item {
+                    AppSurface(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .clip(AppShapes.container(ContainerLevel.Card)),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp
+                    ) {
+                        Column {
+                            installedUiSkins.forEachIndexed { index, skin ->
+                                val isActive = uiSkinState.enabled &&
+                                    uiSkinState.activeSkin?.installId == skin.installId
+                                InstalledUiSkinItem(
+                                    skin = skin,
+                                    isActive = isActive,
+                                    onToggle = { enabled ->
+                                        UiSkinSettingsStore.setSelection(
+                                            context = context,
+                                            selection = UiSkinSelection(
+                                                enabled = enabled,
+                                                selectedSkinId = if (enabled) skin.skinId else null,
+                                                selectedInstallId = if (enabled) skin.installId else null
+                                            )
+                                        )
+                                    },
+                                    onPreview = { uiSkinInstalledPreview = skin },
+                                    onDelete = { uiSkinPendingDelete = skin }
+                                )
+                                if (index < installedUiSkins.lastIndex) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(0.5.dp)
+                                            .padding(start = 16.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "notifications-heading") { PluginCenterSectionTitle("通知与提示") }
             item {
-                Spacer(modifier = Modifier.height(24.dp))
-                AppText(
-                    text = "插件可以扩展应用功能，如自动跳过广告、过滤推荐内容等。\n启用插件后可点击展开查看详细设置。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(horizontal = 32.dp)
-                )
+                AppSurface(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .clip(AppShapes.container(ContainerLevel.Card)),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch {
+                                    PluginStore.setEffectMatchHintsEnabled(
+                                        context,
+                                        !effectMatchHintsEnabled
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            AppText(
+                                text = "显示插件生效提示",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AppContentColors.primaryText()
+                            )
+                            AppText(
+                                text = "去广告、内容过滤或弹幕增强命中时显示提示",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppContentColors.secondaryText()
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        AppAdaptiveSwitch(
+                            checked = effectMatchHintsEnabled,
+                            onCheckedChange = { enabled ->
+                                scope.launch {
+                                    PluginStore.setEffectMatchHintsEnabled(context, enabled)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (jsonPlugins.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    JsonPluginStatsNotificationSection(
+                        enabled = jsonStatsNotificationEnabled,
+                        onEnabledChange = { enabled ->
+                            jsonStatsNotificationEnabled = enabled
+                            persistJsonPluginStatsNotificationConfig(
+                                context,
+                                JsonPluginStatsNotificationConfig(enabled = enabled)
+                            )
+                            scheduleJsonPluginStatsSummary(context, enabled)
+                        },
+                        onSendTest = {
+                            notificationPermission.launchWithPermission {
+                                sendJsonStatsTestNotification()
+                            }
+                        }
+                    )
+                }
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -1345,7 +1442,7 @@ fun PluginsContent(
                     jsImportError = null
                 }
             },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24), title = "导入 JS 媒体插件") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_terminal_window_24, R.drawable.ms_terminal_24), title = "导入 JS 媒体插件") },
             title = { AppText("导入 JS 媒体插件") },
             text = {
                 Column {
@@ -1411,7 +1508,7 @@ fun PluginsContent(
                     jsPreview = null
                 }
             },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_fill_24), title = "JS 插件预览") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_shield_24, R.drawable.ms_shield_fill_24), title = "JS 插件预览") },
             title = { AppText("JS 插件预览") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1508,7 +1605,7 @@ fun PluginsContent(
                 importUrl = ""
                 importError = null
             },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cloud_download_24), title = "导入外部插件") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_cloud_arrow_down_24, R.drawable.ms_cloud_download_24), title = "导入外部插件") },
             title = { AppText("导入外部插件") },
             text = {
                 Column {
@@ -1620,7 +1717,7 @@ fun PluginsContent(
                         )
                     } else {
                         SettingsFunctionIcon(
-                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_extension_24),
+                            rememberSettingsVector(R.drawable.ph_puzzle_piece_24, R.drawable.ms_extension_24),
                             title = "确认安装插件",
                         )
                     }
@@ -1707,93 +1804,6 @@ fun PluginsContent(
         }
     }
 
-    kotlinPreview?.let { (preview, decision) ->
-        val previewModel = buildExternalPluginInstallPreview(decision)
-        AppAlertDialog(
-            onDismissRequest = {
-                if (!isImporting) {
-                    kotlinPreview = null
-                    kotlinPackageBytes = null
-                }
-            },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_fill_24), title = "Kotlin 插件包预览") },
-            title = { AppText("Kotlin 插件包预览") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppText(
-                        text = previewModel.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AppContentColors.primaryText()
-                    )
-                    AppText(
-                        text = previewModel.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                    AppText(
-                        text = previewModel.packageHashText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                    AppText(
-                        text = "${previewModel.signerText} · ${buildExternalPluginPayloadSummary(preview.payloadEntries)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                    PluginCapabilityDetailSection(
-                        capabilities = preview.descriptor.manifest.capabilities
-                    )
-                    if (decision is ExternalPluginInstallDecision.Rejected) {
-                        AppText(
-                            text = decision.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AppContentColors.error()
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                AppTextButton(
-                    enabled = decision is ExternalPluginInstallDecision.RequiresUserApproval,
-                    onClick = {
-                        val bytes = kotlinPackageBytes ?: return@AppTextButton
-                        val result = kotlinPluginStore.installPreview(
-                            preview = preview,
-                            packageBytes = bytes,
-                            grantedCapabilities = preview.descriptor.manifest.capabilities
-                        )
-                        result.onSuccess {
-                            installedKotlinPackages = kotlinPluginStore.listInstalledPackages()
-                            kotlinPreview = null
-                            kotlinPackageBytes = null
-                            android.widget.Toast.makeText(
-                                context,
-                                "插件包已保存，当前不会运行",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        }.onFailure { error ->
-                            kotlinImportError = error.message ?: "安装失败"
-                            kotlinPreview = null
-                            kotlinPackageBytes = null
-                        }
-                    }
-                ) {
-                    AppText("保存授权")
-                }
-            },
-            dismissButton = {
-                AppTextButton(
-                    onClick = {
-                        kotlinPreview = null
-                        kotlinPackageBytes = null
-                    }
-                ) {
-                    AppText("取消")
-                }
-            }
-        )
-    }
-
     uiSkinPreview?.let { preview ->
         val previewModel = buildUiSkinPackagePreview(preview)
         val imagePreviewItems = buildUiSkinImagePreviewItems(uiSkinPreviewAssetFiles)
@@ -1806,8 +1816,8 @@ fun PluginsContent(
                     uiSkinPreviewAssetFiles = emptyMap()
                 }
             },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_brush_fill_24), title = "界面皮肤包预览") },
-            title = { AppText("界面皮肤包预览") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_paint_brush_24, R.drawable.ms_brush_fill_24), title = "装扮包预览") },
+            title = { AppText("装扮包预览") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1857,7 +1867,8 @@ fun PluginsContent(
                     )
                     if (preview.manifest.assets.homeProfileBackground != null ||
                         preview.manifest.assets.homeProfileSquaredBackground != null ||
-                        preview.manifest.assets.homeProfileVideoBackground != null
+                        preview.manifest.assets.homeProfileVideoBackground != null ||
+                        preview.manifest.assets.spaceBackgrounds.isNotEmpty()
                     ) {
                         AppText("导入方式", style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1908,6 +1919,9 @@ fun PluginsContent(
                                     selectedInstallId = installed.installId
                                 )
                             )
+                            if (com.android.purebilibili.core.plugin.skin.UiSkinSurface.PROFILE in installed.manifest.surfaces) {
+                                scope.launch { SettingsManager.setProfileBgUseSkin(context, true) }
+                            }
                             uiSkinPreview = null
                             uiSkinPackageBytes = null
                             uiSkinPreviewAssetFiles = emptyMap()
@@ -1948,12 +1962,22 @@ fun PluginsContent(
             isActive = isActive
         )
         val imagePreviewItems = buildUiSkinImagePreviewItems(installed.assetFiles)
+        var fanNumberDraft by remember(installed.installId, uiSkinState.customFanNumber) {
+            mutableStateOf(uiSkinState.customFanNumber)
+        }
+        val previewMaxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.62f
         AppAlertDialog(
             onDismissRequest = { uiSkinInstalledPreview = null },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_visibility_24), title = "皮肤预览") },
-            title = { AppText("皮肤预览") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_eye_24, R.drawable.ms_visibility_24), title = "装扮与部件管理") },
+            title = { AppText("装扮预览与部件管理") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = previewMaxHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppText(
                         text = previewModel.title,
                         style = MaterialTheme.typography.titleMedium,
@@ -1964,18 +1988,120 @@ fun PluginsContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )
-                    AppText(
-                        text = previewModel.packageHashText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
+                    UiSkinCompositionPreview(
+                        data = UiSkinCompositionPreviewData(
+                            displayName = installed.displayName,
+                            manifest = installed.manifest,
+                            assetFiles = installed.assetFiles,
+                            darkMode = com.android.purebilibili.core.ui.isAppInDarkTheme(),
+                        )
                     )
+                    if (isActive) {
+                        AppText(
+                            text = "顶栏与状态栏明暗策略",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.primaryText()
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            com.android.purebilibili.core.plugin.skin.UiSkinTonePolicy.entries.forEach { policy ->
+                                val selected = uiSkinState.tonePolicy == policy
+                                AppSurface(
+                                    onClick = { UiSkinSettingsStore.setTonePolicy(context, policy) },
+                                    shape = AppShapes.container(ContainerLevel.Chip),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                ) {
+                                    AppText(
+                                        text = policy.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            AppContentColors.secondaryText()
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isActive && installed.manifest.surfaces.size > 1) {
+                        AppText(
+                            text = "生效部件分项开关（与官方装扮部件自由混搭对齐）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.primaryText()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            installed.manifest.surfaces.forEach { surface ->
+                                val surfaceOn = surface !in uiSkinState.disabledSurfaces
+                                AppSurface(
+                                    onClick = {
+                                        UiSkinSettingsStore.setSurfaceEnabled(context, surface, !surfaceOn)
+                                        if (!surfaceOn && surface == com.android.purebilibili.core.plugin.skin.UiSkinSurface.PROFILE) {
+                                            scope.launch { SettingsManager.setProfileBgUseSkin(context, true) }
+                                        }
+                                    },
+                                    shape = AppShapes.container(ContainerLevel.Chip),
+                                    color = if (surfaceOn) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                ) {
+                                    AppText(
+                                        text = "${if (surfaceOn) "✓ " else ""}${surface.displayLabel}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (surfaceOn) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            AppContentColors.secondaryText()
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isActive && com.android.purebilibili.core.plugin.skin.UiSkinSurface.COMMENT_CARD in installed.manifest.surfaces) {
+                        AppText(
+                            text = "评论区装扮粉丝编号（本人评论显示 CO.${uiSkinState.customFanNumber}）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.primaryText()
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppTextField(
+                                value = fanNumberDraft,
+                                onValueChange = { raw ->
+                                    fanNumberDraft = raw.filter(Char::isDigit).take(8)
+                                },
+                                singleLine = true,
+                                placeholder = "例如 000088",
+                                modifier = Modifier.weight(1f)
+                            )
+                            AppTextButton(
+                                onClick = {
+                                    UiSkinSettingsStore.setCustomFanNumber(context, fanNumberDraft)
+                                    showToast("已更新粉丝编号铭牌")
+                                }
+                            ) {
+                                AppText("保存编号")
+                            }
+                        }
+                    }
                     AppText(
                         text = previewModel.assetSummaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                    AppText(
-                        text = previewModel.sourceText,
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )
@@ -1983,15 +2109,6 @@ fun PluginsContent(
                         text = previewModel.licenseText,
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
-                    )
-                    AppText(
-                        text = "${previewModel.shareText} · ${previewModel.officialAssetText}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (installed.manifest.containsOfficialAssets) {
-                            AppContentColors.error()
-                        } else {
-                            AppContentColors.secondaryText()
-                        }
                     )
                     UiSkinImagePreviewGrid(items = imagePreviewItems)
                 }
@@ -2007,16 +2124,19 @@ fun PluginsContent(
                                 selectedInstallId = installed.installId
                             )
                         )
+                        if (com.android.purebilibili.core.plugin.skin.UiSkinSurface.PROFILE in installed.manifest.surfaces) {
+                            scope.launch { SettingsManager.setProfileBgUseSkin(context, true) }
+                        }
                         uiSkinInstalledPreview = null
                         android.widget.Toast.makeText(
                             context,
-                            "已启用皮肤预览",
+                            "已启用皮肤",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                     },
                     enabled = !isActive
                 ) {
-                    AppText(if (isActive) "已启用" else "启用预览")
+                    AppText(if (isActive) "当前生效中" else "启用皮肤")
                 }
             },
             dismissButton = {
@@ -2030,9 +2150,9 @@ fun PluginsContent(
     uiSkinPendingDelete?.let { skin ->
         AppAlertDialog(
             onDismissRequest = { uiSkinPendingDelete = null },
-            icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_24), title = "删除皮肤") },
-            title = { AppText("删除皮肤") },
-            text = { AppText("确定要删除皮肤 \"${skin.displayName}\" 吗？删除后会清理本地包和已解压资源。") },
+            icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_trash_24, R.drawable.ms_delete_24), title = "删除装扮") },
+            title = { AppText("删除装扮") },
+            text = { AppText("确定要删除装扮 \"${skin.displayName}\" 吗？删除后会清理本地包和已解压资源。") },
             confirmButton = {
                 AppTextButton(
                     onClick = {
@@ -2069,6 +2189,357 @@ fun PluginsContent(
                     AppText("取消")
                 }
             }
+        )
+    }
+
+    bpxPreview?.let { preview ->
+        val manifest = preview.manifest
+        val requiredSettings = remember(manifest.id, manifest.version) {
+            manifest.settings.filter { it.required || it.type == "secret" }
+        }
+        val settingDrafts = remember(manifest.id, manifest.version) {
+            mutableStateMapOf<String, String>()
+        }
+        val maxDialogHeight = LocalConfiguration.current.screenHeightDp.dp * 0.64f
+        AppAlertDialog(
+            onDismissRequest = { if (!bpxInstalling) bpxPreview = null },
+            icon = {
+                SettingsFunctionIcon(
+                    rememberSettingsVector(R.drawable.ph_puzzle_piece_24, R.drawable.ms_extension_24),
+                    title = "扩展安装核验单"
+                )
+            },
+            title = { AppText("扩展安装核验单 (.bpx)") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxDialogHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppText(
+                        text = manifest.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AppContentColors.primaryText()
+                    )
+                    AppText(
+                        text = "${manifest.id} · v${manifest.version} · SHA-256 ${preview.sha256.take(12)}…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText()
+                    )
+                    if (manifest.description.isNotBlank()) {
+                        AppText(
+                            text = manifest.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppContentColors.primaryText()
+                        )
+                    }
+
+                    // 创作者名片（Creator Card）：支持一键直达创作者 B 站个人空间
+                    AppSurface(
+                        shape = AppShapes.container(ContainerLevel.Card),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppText(
+                                    text = manifest.author.name.take(1),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                AppText(
+                                    text = manifest.author.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppContentColors.primaryText()
+                                )
+                                AppText(
+                                    text = manifest.author.bio?.takeIf { it.isNotBlank() }
+                                        ?: "感谢社区创作者贡献",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = AppContentColors.secondaryText()
+                                )
+                            }
+                            val creatorMid = manifest.author.biliMid ?: 0L
+                            if (creatorMid > 0L) {
+                                AppTextButton(onClick = { onOpenCreatorSpace(creatorMid) }) {
+                                    AppText("访问 B 站空间")
+                                }
+                            }
+                        }
+                    }
+
+                    // 挂载插槽可视化预览
+                    AppText(
+                        text = "安装后将原位出现在：",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AppContentColors.primaryText()
+                    )
+                    preview.slotDisplayLabels().forEach { slotText ->
+                        AppText(
+                            text = "• $slotText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText()
+                        )
+                    }
+
+                    // 最小权限与凭证隔离承诺
+                    AppText(
+                        text = "沙盒最小权限核验：",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AppContentColors.primaryText()
+                    )
+                    val domains = manifest.permissions.networkDomains
+                    AppText(
+                        text = if (domains.isEmpty()) {
+                            "🔒 纯本地运行（0 外部联网请求）· 绝不接触 B 站账号登录凭证"
+                        } else {
+                            "🌐 仅允许访问域名：${domains.joinToString(", ")}\n🔒 独立无 Cookie 沙盒，无法读取您的 B 站登录凭证"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText()
+                    )
+
+                    if (requiredSettings.isNotEmpty()) {
+                        AppText(
+                            text = "初始配置（保存在本机隔离存储）：",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppContentColors.primaryText()
+                        )
+                        requiredSettings.forEach { field ->
+                            AppTextField(
+                                value = settingDrafts[field.key].orEmpty(),
+                                onValueChange = { settingDrafts[field.key] = it },
+                                singleLine = true,
+                                placeholder = field.placeholder ?: field.title,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                AppTextButton(
+                    enabled = !bpxInstalling,
+                    onClick = {
+                        bpxInstalling = true
+                        scope.launch {
+                            val installResult = withContext(Dispatchers.IO) {
+                                com.android.purebilibili.core.plugin.bpx.BpxInstaller.installAndActivate(
+                                    context = context,
+                                    preview = preview,
+                                    settingValues = settingDrafts.toMap(),
+                                )
+                            }
+                            bpxInstalling = false
+                            installResult.onSuccess {
+                                installedUiSkins = uiSkinStore.listInstalledPackages()
+                                bpxPreview = null
+                                showToast("扩展《${manifest.name}》已安装并启用")
+                            }.onFailure { err ->
+                                showToast(err.message ?: "扩展安装失败")
+                            }
+                        }
+                    }
+                ) {
+                    AppText(if (bpxInstalling) "启用中…" else "确认授权并启用")
+                }
+            },
+            dismissButton = {
+                AppTextButton(
+                    enabled = !bpxInstalling,
+                    onClick = { bpxPreview = null }
+                ) {
+                    AppText("取消")
+                }
+            }
+        )
+    }
+
+    if (showBpxRegistrySourceDialog) {
+        val currentUrls = remember(showBpxRegistrySourceDialog, customRegistryUrlInput) {
+            com.android.purebilibili.core.plugin.bpx.BpxRegistryManager.getSubscribedUrls(context)
+        }
+        AppAlertDialog(
+            onDismissRequest = { showBpxRegistrySourceDialog = false },
+            icon = {
+                SettingsFunctionIcon(
+                    rememberSettingsVector(R.drawable.ph_link_24, R.drawable.ms_link_24),
+                    title = "管理自定义订阅源"
+                )
+            },
+            title = { AppText("扩展订阅源 (registry.json)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppText(
+                        text = "添加任意遵循 .bpx v1 规范的静态 registry.json 地址（如 GitHub Raw 或个人静态站），无需搭服务器即可分发更新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText(),
+                    )
+                    currentUrls.forEach { url ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AppText(
+                                text = url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AppContentColors.primaryText(),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (url != com.android.purebilibili.core.plugin.bpx.OFFICIAL_STARTER_REGISTRY_URL) {
+                                AppTextButton(
+                                    onClick = {
+                                        com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                                            .removeSubscribedUrl(context, url)
+                                        customRegistryUrlInput = customRegistryUrlInput.trim()
+                                    }
+                                ) {
+                                    AppText("移除", color = AppContentColors.error())
+                                }
+                            }
+                        }
+                    }
+                    AppTextField(
+                        value = customRegistryUrlInput,
+                        onValueChange = {
+                            customRegistryUrlInput = it
+                            customRegistryError = null
+                        },
+                        singleLine = true,
+                        placeholder = "https://.../registry.json",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    customRegistryError?.let { err ->
+                        AppText(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.error(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                AppTextButton(
+                    onClick = {
+                        if (customRegistryUrlInput.isBlank()) {
+                            showBpxRegistrySourceDialog = false
+                            return@AppTextButton
+                        }
+                        com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                            .addSubscribedUrl(context, customRegistryUrlInput)
+                            .onSuccess {
+                                customRegistryUrlInput = ""
+                                showBpxRegistrySourceDialog = false
+                                isLoadingBpxRegistries = true
+                                scope.launch {
+                                    loadedBpxRegistries = com.android.purebilibili.core.plugin.bpx.BpxRegistryManager
+                                        .fetchAllSubscribedRegistries(context)
+                                    isLoadingBpxRegistries = false
+                                }
+                            }
+                            .onFailure { err ->
+                                customRegistryError = err.message ?: "无效的订阅源地址"
+                            }
+                    }
+                ) {
+                    AppText(if (customRegistryUrlInput.isBlank()) "完成" else "添加并同步")
+                }
+            },
+            dismissButton = {
+                AppTextButton(onClick = { showBpxRegistrySourceDialog = false }) {
+                    AppText("关闭")
+                }
+            },
+        )
+    }
+
+    bpxSettingsTarget?.let { target ->
+        val drafts = remember(target.manifest.id, target.settingValues) {
+            mutableStateMapOf<String, String>().apply {
+                putAll(target.settingValues)
+            }
+        }
+        AppAlertDialog(
+            onDismissRequest = { bpxSettingsTarget = null },
+            icon = {
+                SettingsFunctionIcon(
+                    rememberSettingsVector(R.drawable.ph_sliders_24, R.drawable.ms_tune_24),
+                    title = "扩展参数设置"
+                )
+            },
+            title = { AppText("配置《${target.manifest.name}》") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    target.manifest.settings.forEach { field ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AppText(
+                                text = field.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AppContentColors.primaryText(),
+                            )
+                            field.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                AppText(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                )
+                            }
+                            AppTextField(
+                                value = drafts[field.key].orEmpty(),
+                                onValueChange = { drafts[field.key] = it },
+                                singleLine = true,
+                                placeholder = field.placeholder ?: field.title,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                AppTextButton(
+                    onClick = {
+                        val targetId = target.manifest.id
+                        val nextValues = drafts.toMap()
+                        scope.launch {
+                            com.android.purebilibili.core.plugin.bpx.BpxInstaller
+                                .updateSettings(context, targetId, nextValues)
+                            bpxSettingsTarget = null
+                            showToast("配置已保存")
+                        }
+                    }
+                ) {
+                    AppText("保存")
+                }
+            },
+            dismissButton = {
+                AppTextButton(onClick = { bpxSettingsTarget = null }) {
+                    AppText("取消")
+                }
+            },
         )
     }
 
@@ -2121,7 +2592,7 @@ private fun UiSkinImagePreviewGrid(
                         contentAlignment = Alignment.Center,
                     ) {
                         AppIcon(
-                            imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_play_circle_24),
+                            imageVector = rememberSettingsVector(R.drawable.ph_play_circle_24, R.drawable.ms_play_circle_24),
                             contentDescription = item.label,
                             tint = AppContentColors.accent(),
                         )
@@ -2149,13 +2620,15 @@ private fun UiSkinImagePreviewGrid(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstalledUiSkinItem(
     skin: InstalledUiSkinPackage,
     isActive: Boolean,
     onToggle: (Boolean) -> Unit,
     onPreview: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val previewModel = remember(skin, isActive) {
         buildInstalledUiSkinPreview(
@@ -2163,57 +2636,43 @@ private fun InstalledUiSkinItem(
             isActive = isActive
         )
     }
-    Row(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             AppText(
                 text = skin.displayName,
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
-                color = AppContentColors.primaryText()
+                color = AppContentColors.primaryText(),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            AppText(
-                text = buildInstalledUiSkinSubtitle(skin.manifest),
-                style = MaterialTheme.typography.bodySmall,
-                color = AppContentColors.secondaryText(),
-
-                maxLines = 2
-            )
+            Spacer(Modifier.width(12.dp))
+            AppAdaptiveSwitch(checked = isActive, onCheckedChange = onToggle)
         }
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            AppAdaptiveSwitch(
-                checked = isActive,
-                onCheckedChange = onToggle
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                AppIconButton(onClick = onPreview) {
-                    AppIcon(
-                        imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_visibility_24),
-                        contentDescription = "预览皮肤",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                AppIconButton(
-                    onClick = onDelete,
-                    enabled = previewModel.canDelete
-                ) {
-                    AppIcon(
-                        imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_24),
-                        contentDescription = "删除皮肤",
-                        tint = if (previewModel.canDelete) {
-                            AppContentColors.error()
-                        } else {
-                            AppContentColors.secondaryText().copy(alpha = 0.38f)
-                        },
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+        AppText(
+            text = buildInstalledUiSkinSubtitle(skin.manifest),
+            style = MaterialTheme.typography.bodySmall,
+            color = AppContentColors.secondaryText(),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppTextButton(onClick = onPreview) {
+                AppIcon(rememberSettingsVector(R.drawable.ph_eye_24, R.drawable.ms_visibility_24), null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                AppText(if (isActive) "预览与部件设置" else "预览与启用")
+            }
+            AppTextButton(onClick = onDelete, enabled = previewModel.canDelete) {
+                AppIcon(rememberSettingsVector(R.drawable.ph_trash_24, R.drawable.ms_delete_24), null,
+                    tint = if (previewModel.canDelete) AppContentColors.error() else AppContentColors.secondaryText(),
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                AppText("删除")
             }
         }
     }
@@ -2226,17 +2685,15 @@ private fun rememberPluginEntryIconTint(index: Int): Color {
     return remember(index) { resolveAppEntryIconColor(index) }
 }
 
-/** 图标底色：Miuix 直接使用入口彩色，其余主题沿用语义解析结果。 */
-@Composable
-private fun rememberAppEntryIconContainerColor(index: Int): Color =
-    rememberAdaptivePreferenceIconContainerColor(rememberPluginEntryIconTint(index))
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PluginItem(
     pluginInfo: PluginInfo,
     iconTint: Color,
     onToggle: (Boolean) -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentModifier: Modifier = Modifier,
 ) {
     val plugin = pluginInfo.plugin
     val effectiveIconTint = rememberAdaptivePreferenceIconContainerColor(iconTint)
@@ -2246,18 +2703,28 @@ private fun PluginItem(
             ?: kotlinx.coroutines.flow.MutableStateFlow(false)
     }
     val eyeActive by eyeActivityFlow.collectAsStateWithLifecycle()
+    val gamepadConnectedFlow = remember(plugin.id) {
+        if (plugin.id == BuiltinPluginIds.GAMEPAD_CONTROL) {
+            com.android.purebilibili.core.input.gamepad.GamepadControlEngine.connectedFlow
+        } else {
+            kotlinx.coroutines.flow.MutableStateFlow(false)
+        }
+    }
+    val gamepadConnected by gamepadConnectedFlow.collectAsStateWithLifecycle()
     val activityLabel = resolvePluginListActivityLabel(
         enabled = pluginInfo.enabled,
         unavailable = plugin.unavailable,
-        effectActive = plugin.id == BuiltinPluginIds.EYE_PROTECTION && eyeActive
+        effectActive = (plugin.id == BuiltinPluginIds.EYE_PROTECTION && eyeActive) ||
+            (plugin.id == BuiltinPluginIds.GAMEPAD_CONTROL && gamepadConnected)
     )
 
-    Column {
+    Column(modifier = modifier) {
         // 主行
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onOpen() }
+                .then(contentModifier)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2267,11 +2734,11 @@ private fun PluginItem(
                     title = plugin.name,
                     imageVector = when (plugin.id) {
                         BuiltinPluginIds.SUBSCRIPTION_FEED ->
-                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                                com.android.purebilibili.R.drawable.ms_rss_feed_24,
+                            rememberSettingsVector(
+                                settingsIconResource(R.drawable.ph_rss_24, R.drawable.ms_rss_feed_24),
                             )
-                        else -> plugin.icon ?: com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                            com.android.purebilibili.R.drawable.ms_extension_24,
+                        else -> plugin.icon ?: rememberSettingsVector(
+                            settingsIconResource(R.drawable.ph_puzzle_piece_24, R.drawable.ms_extension_24),
                         )
                     },
                 )
@@ -2284,11 +2751,11 @@ private fun PluginItem(
                 AppIcon(
                     imageVector = when (plugin.id) {
                         BuiltinPluginIds.SUBSCRIPTION_FEED ->
-                            com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                                com.android.purebilibili.R.drawable.ms_rss_feed_24,
+                            rememberSettingsVector(
+                                settingsIconResource(R.drawable.ph_rss_24, R.drawable.ms_rss_feed_24),
                             )
-                        else -> plugin.icon ?: com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                            com.android.purebilibili.R.drawable.ms_extension_24,
+                        else -> plugin.icon ?: rememberSettingsVector(
+                            settingsIconResource(R.drawable.ph_puzzle_piece_24, R.drawable.ms_extension_24),
                         )
                     },
                     contentDescription = null,
@@ -2299,78 +2766,27 @@ private fun PluginItem(
 
             Spacer(modifier = Modifier.width(14.dp))
 
-            // 标题和描述
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppText(
-                        text = plugin.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AppContentColors.primaryText()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    AppText(
-                        text = "v${plugin.version}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                    if (activityLabel != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        AppSurface(
-                            shape = AppShapes.container(ContainerLevel.Tag),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            AppText(
-                                text = activityLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    //  暂不可用标签
-                    if (plugin.unavailable) {
-                        val unavailableColors = resolveAccessibleContainerColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
-                            contentColor = AppContentColors.error(),
-                            backgroundColor = MaterialTheme.colorScheme.surface,
-                            fallbackContentColors = listOf(
-                                MaterialTheme.colorScheme.onErrorContainer,
-                                AppContentColors.primaryText(),
-                            ),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        AppSurface(
-                            shape = AppShapes.container(ContainerLevel.Tag),
-                            color = unavailableColors.containerColor,
-                        ) {
-                            AppText(
-                                text = "暂不可用",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = unavailableColors.contentColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AppText(
+                    text = plugin.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = AppContentColors.primaryText(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 AppText(
                     text = plugin.description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText()
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                //  显示作者
-                if (plugin.author != "Unknown") {
-                    AppText(
-                        text = "作者：${plugin.author}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.accent().copy(alpha = 0.7f)
-                    )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppText("v${plugin.version}", style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.secondaryText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (activityLabel != null) AppText(activityLabel, style = MaterialTheme.typography.labelSmall, color = AppContentColors.accent())
+                    if (plugin.unavailable) AppText("暂不可用", style = MaterialTheme.typography.labelSmall, color = AppContentColors.secondaryText())
                 }
-                PluginCapabilityChips(
-                    capabilities = plugin.capabilityManifest.capabilities,
-                    showAuthorizationLabels = false,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -2386,7 +2802,7 @@ private fun PluginItem(
 
             // 进入详情
             AppIcon(
-                imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_right_24),
+                imageVector = rememberSettingsVector(R.drawable.ph_caret_right_24, R.drawable.ms_keyboard_arrow_right_24),
                 contentDescription = "打开插件详情",
                 tint = AppContentColors.secondaryText().copy(alpha = 0.5f),
                 modifier = Modifier
@@ -2399,9 +2815,53 @@ private fun PluginItem(
 }
 
 @Composable
+internal fun PluginCenterDetailScreen(
+    key: BiliPaiNavKey,
+    onBack: () -> Unit,
+    onOpenFilterHistory: () -> Unit,
+) {
+    when (key) {
+        is BiliPaiNavKey.BuiltinPluginSettings -> {
+            val plugins by PluginManager.pluginsFlow.collectAsStateWithLifecycle()
+            val pluginInfo = plugins.firstOrNull { it.plugin.id == key.pluginId }
+            if (pluginInfo != null) {
+                PluginDetailScreen(pluginInfo, onBack, onOpenFilterHistory)
+            } else {
+                MissingPluginCenterItem("插件详情", "插件已不可用", onBack)
+            }
+        }
+        is BiliPaiNavKey.JsonPluginEditor -> {
+            val plugins by com.android.purebilibili.core.plugin.json.JsonPluginManager.plugins.collectAsStateWithLifecycle()
+            val plugin = plugins.firstOrNull { it.plugin.id == key.pluginId }?.plugin
+            if (key.pluginId == null || plugin != null) {
+                JsonRuleSourceEditorScreen(plugin = plugin, onBack = onBack)
+            } else {
+                MissingPluginCenterItem("编辑 JSON 规则", "找不到该规则", onBack)
+            }
+        }
+        BiliPaiNavKey.PluginSkinCatalog -> SkinCatalogScreen(onBack = onBack, onInstalled = onBack)
+        else -> error("Unsupported plugin center destination: ${key.routeBase}")
+    }
+}
+
+@Composable
+private fun MissingPluginCenterItem(title: String, message: String, onBack: () -> Unit) {
+    SettingsPageScaffold(
+        title = title,
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.common_back),
+        bottomContentPadding = LocalBottomBarContentPadding.current,
+        scrollHost = SettingsPageScrollHost.External,
+    ) {
+        AppText(message, modifier = Modifier.padding(16.dp), color = AppContentColors.secondaryText())
+    }
+}
+
+@Composable
 private fun PluginDetailScreen(
     pluginInfo: PluginInfo,
     onBack: () -> Unit,
+    onOpenFilterHistory: () -> Unit,
 ) {
     val plugin = pluginInfo.plugin
     val bottomContentPadding = LocalBottomBarContentPadding.current
@@ -2452,6 +2912,13 @@ private fun PluginDetailScreen(
                         color = AppContentColors.secondaryText(),
                         modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
                     )
+                } else if (plugin is BiliPaiFeedFilterPlugin) {
+                    plugin.FeedFilterSettingsContent(
+                        onOpenHistory = onOpenFilterHistory,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    )
                 } else {
                     plugin.SettingsContent(
                         modifier = Modifier
@@ -2464,6 +2931,7 @@ private fun PluginDetailScreen(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstalledJsPluginItem(
     installed: InstalledBiliPaiJsPlugin,
@@ -2471,11 +2939,12 @@ private fun InstalledJsPluginItem(
     onToggle: (Boolean) -> Unit,
     onOpen: () -> Unit,
     onTest: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val iconTint = rememberPluginEntryIconTint(index)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2484,7 +2953,7 @@ private fun InstalledJsPluginItem(
             if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
                 SettingsFunctionIcon(
                     title = installed.manifest.title,
-                    imageVector = rememberMaterialSymbol(R.drawable.ms_data_object_fill_24),
+                    imageVector = rememberSettingsVector(R.drawable.ph_brackets_curly_24, R.drawable.ms_data_object_fill_24),
                 )
             } else Box(
                 modifier = Modifier
@@ -2493,7 +2962,7 @@ private fun InstalledJsPluginItem(
                 contentAlignment = Alignment.Center
             ) {
                 AppIcon(
-                    imageVector = rememberMaterialSymbol(R.drawable.ms_data_object_fill_24),
+                    imageVector = rememberSettingsVector(R.drawable.ph_brackets_curly_24, R.drawable.ms_data_object_fill_24),
                     contentDescription = null,
                     tint = rememberAdaptivePreferenceIconContentColor(iconTint),
                     modifier = Modifier.size(20.dp)
@@ -2517,22 +2986,22 @@ private fun InstalledJsPluginItem(
                     color = AppContentColors.secondaryText(),
                     maxLines = 1
                 )
-                PluginCapabilityChips(
-                    capabilities = installed.grantedCapabilities,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
             }
             AppAdaptiveSwitch(
                 checked = installed.enabled,
                 onCheckedChange = onToggle
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppTextButton(
+        PluginCapabilityChips(capabilities = installed.grantedCapabilities)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsNavigationContainerOrigin(
+                target = BiliPaiNavKey.JsPluginContent(installed.manifest.id),
                 onClick = onOpen,
-                enabled = installed.enabled
-            ) {
-                AppText("打开内容")
+                flatGroup = true,
+            ) { contentModifier, open ->
+                AppTextButton(onClick = open, enabled = installed.enabled, modifier = contentModifier) {
+                    AppText("打开内容")
+                }
             }
             AppTextButton(
                 onClick = onTest,
@@ -2594,7 +3063,7 @@ private fun JsPluginTestDialog(
 
     AppAlertDialog(
         onDismissRequest = { if (!isRunning) onDismiss() },
-        icon = { SettingsFunctionIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24), title = "测试：${installed.manifest.title}") },
+        icon = { SettingsFunctionIcon(rememberSettingsVector(R.drawable.ph_terminal_window_24, R.drawable.ms_terminal_24), title = "测试：${installed.manifest.title}") },
         title = { AppText("测试：${installed.manifest.title}") },
         text = {
             Column {
@@ -2796,7 +3265,7 @@ private fun JsonPluginStatsNotificationSection(
                 if (LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) {
                     SettingsFunctionIcon(
                         title = "插件统计通知",
-                        imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_notifications_24),
+                        imageVector = rememberSettingsVector(R.drawable.ph_bell_24, R.drawable.ms_notifications_24),
                     )
                 } else Box(
                     modifier = Modifier
@@ -2805,7 +3274,7 @@ private fun JsonPluginStatsNotificationSection(
                     contentAlignment = Alignment.Center
                 ) {
                     AppIcon(
-                        imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_notifications_24),
+                        imageVector = rememberSettingsVector(R.drawable.ph_bell_24, R.drawable.ms_notifications_24),
                         contentDescription = null,
                         tint = notificationIconContentColor,
                         modifier = Modifier.size(20.dp)
@@ -2843,7 +3312,7 @@ private fun JsonPluginStatsNotificationSection(
                     .align(Alignment.End)
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_notifications_24), null, modifier = Modifier.size(16.dp))
+                AppIcon(rememberSettingsVector(R.drawable.ph_bell_ringing_24, R.drawable.ms_notifications_24), null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 AppText("发送测试通知", style = MaterialTheme.typography.labelMedium)
             }
@@ -2854,131 +3323,108 @@ private fun JsonPluginStatsNotificationSection(
 /**
  * JSON 规则插件列表项
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun JsonPluginItem(
+internal fun JsonPluginItem(
     loaded: com.android.purebilibili.core.plugin.json.LoadedJsonPlugin,
     filterCount: Int,
     index: Int,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
     onResetStats: () -> Unit = {},
     onTest: () -> Unit = {}
 ) {
     val plugin = loaded.plugin
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var isExpanded by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember(plugin.id) { mutableStateOf(false) }
+    var isExpanded by remember(plugin.id) { mutableStateOf(false) }
     val jsonPluginTint = rememberPluginEntryIconTint(index)
     val jsonPluginIconContentColor = rememberAdaptivePreferenceIconContentColor(jsonPluginTint)
 
-    Column {
-        Row(
+    Column(modifier = modifier) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { isExpanded = !isExpanded }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 图标
-            Box(
-                modifier = Modifier
-                    .size(if ((LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) && plugin.iconUrl.isNullOrBlank()) 32.dp else 36.dp)
-                    .adaptiveSquircleBackground(
-                        if ((LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) && plugin.iconUrl.isNullOrBlank()) Color.Transparent else jsonPluginTint,
-                        10.dp,
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!plugin.iconUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = plugin.iconUrl,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(AppShapes.container(ContainerLevel.Field))
-                    )
-                } else {
-                    SettingsFunctionIcon(
-                        title = plugin.name,
-                        imageVector = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24),
-                        contentDescription = null,
-                        tint = jsonPluginIconContentColor,
-                        nativeSize = 20.dp
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            // 信息
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 图标
+                Box(
+                    modifier = Modifier
+                        .size(if ((LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) && plugin.iconUrl.isNullOrBlank()) 32.dp else 36.dp)
+                        .adaptiveSquircleBackground(
+                            if ((LocalAppUiStyle.current == AppUiStyle.MIUIX || com.android.purebilibili.core.ui.components.useColorfulPreferenceIcons()) && plugin.iconUrl.isNullOrBlank()) Color.Transparent else jsonPluginTint,
+                            10.dp,
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    AppText(
-                        text = plugin.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AppContentColors.primaryText()
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    AppText(
-                        text = "v${plugin.version}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-                AppText(
-                    text = plugin.description.ifEmpty { plugin.type },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText(),
-                    maxLines = 1
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppText(
-                        text = "作者：${plugin.author}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.accent()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    //  统计始终显示
-                    AppSurface(
-                        shape = AppShapes.container(ContainerLevel.Tag),
-                        color = if (filterCount > 0)
-                            AppContentColors.success().copy(alpha = 0.15f)
-                        else
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ) {
-                        AppText(
-                            text = "已过滤 $filterCount 项",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (filterCount > 0) AppContentColors.success() else AppContentColors.secondaryText(),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    if (!plugin.iconUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = plugin.iconUrl,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(AppShapes.container(ContainerLevel.Field))
+                        )
+                    } else {
+                        SettingsFunctionIcon(
+                            title = plugin.name,
+                            imageVector = rememberSettingsVector(R.drawable.ph_terminal_window_24, R.drawable.ms_terminal_24),
+                            contentDescription = null,
+                            tint = jsonPluginIconContentColor,
+                            nativeSize = 20.dp
                         )
                     }
                 }
-                PluginCapabilityChips(
-                    capabilities = resolveJsonRulePluginCapabilities(plugin.type),
-                    modifier = Modifier.padding(top = 6.dp)
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                AppText(
+                    text = plugin.name,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = AppContentColors.primaryText(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(8.dp))
+                AppAdaptiveSwitch(checked = loaded.enabled, onCheckedChange = onToggle)
+            }
+            if (plugin.description.isNotBlank()) {
+                AppText(plugin.description, style = MaterialTheme.typography.bodySmall,
+                    color = AppContentColors.secondaryText(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AppText("v${plugin.version}", style = MaterialTheme.typography.labelSmall,
+                    color = AppContentColors.secondaryText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AppText(if (plugin.type == "feed") "视频过滤" else "弹幕规则", style = MaterialTheme.typography.labelSmall,
+                    color = AppContentColors.secondaryText())
+                AppText("${plugin.rules.size} 条规则", style = MaterialTheme.typography.labelSmall,
+                    color = AppContentColors.secondaryText())
+                if (plugin.author.isNotBlank() && plugin.author != "Unknown") {
+                    AppText("作者：${plugin.author}", style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.secondaryText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(
+                    "已过滤 $filterCount 项",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (filterCount > 0) AppContentColors.success() else AppContentColors.secondaryText(),
+                )
+                AppText(if (isExpanded) "收起" else "管理规则", style = MaterialTheme.typography.labelMedium,
+                    color = AppContentColors.secondaryText())
+                AppIcon(
+                    imageVector = rememberSettingsVector(if (isExpanded) settingsIconResource(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24) else settingsIconResource(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24)),
+                    contentDescription = null,
+                    tint = AppContentColors.secondaryText(),
+                    modifier = Modifier.size(20.dp),
                 )
             }
-
-            // 开关
-            AppAdaptiveSwitch(
-                checked = loaded.enabled,
-                onCheckedChange = onToggle
-            )
-
-            // 展开箭头
-            AppIcon(
-                imageVector = if (isExpanded) com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_up_24) else com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_down_24),
-                contentDescription = if (isExpanded) "收起" else "展开",
-                tint = AppContentColors.secondaryText().copy(alpha = 0.5f),
-                modifier = Modifier
-                    .padding(start = 4.dp)
-                    .size(20.dp)
-            )
         }
 
         //  展开的操作区域
@@ -2990,21 +3436,22 @@ private fun JsonPluginItem(
             AppSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 66.dp, end = 16.dp, bottom = 8.dp),
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                 shape = AppShapes.container(ContainerLevel.Chip)
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     // 测试规则按钮
                     AppTextButton(
                         onClick = onTest,
                     ) {
-                        AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_lightbulb_24), null, modifier = Modifier.size(16.dp))
+                        AppIcon(rememberSettingsVector(R.drawable.ph_lightbulb_24, R.drawable.ms_lightbulb_24), null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         AppText("测试规则", style = MaterialTheme.typography.labelMedium)
                     }
@@ -3013,18 +3460,24 @@ private fun JsonPluginItem(
                     AppTextButton(
                         onClick = onResetStats,
                     ) {
-                        AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_refresh_24), null, modifier = Modifier.size(16.dp))
+                        AppIcon(rememberSettingsVector(R.drawable.ph_arrows_clockwise_24, R.drawable.ms_refresh_24), null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         AppText("重置统计", style = MaterialTheme.typography.labelMedium)
                     }
 
-                    // 编辑按钮
-                    AppTextButton(
+                    SettingsNavigationContainerOrigin(
+                        target = BiliPaiNavKey.JsonPluginEditor(plugin.id),
                         onClick = onEdit,
-                    ) {
-                        AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_terminal_24), null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        AppText("编辑", style = MaterialTheme.typography.labelMedium)
+                        flatGroup = true,
+                    ) { contentModifier, open ->
+                        AppTextButton(
+                            onClick = open,
+                            modifier = contentModifier,
+                        ) {
+                            AppIcon(rememberSettingsVector(R.drawable.ph_note_pencil_24, R.drawable.ms_edit_note_24), null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            AppText("编辑", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
 
                     // 删除按钮
@@ -3034,7 +3487,7 @@ private fun JsonPluginItem(
                             contentColor = AppContentColors.error()
                         )
                     ) {
-                        AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_24), null, modifier = Modifier.size(16.dp))
+                        AppIcon(rememberSettingsVector(R.drawable.ph_trash_24, R.drawable.ms_delete_24), null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         AppText("删除", style = MaterialTheme.typography.labelMedium)
                     }
@@ -3088,7 +3541,7 @@ private fun TestResultDialog(
         onDismissRequest = onDismiss,
         icon = {
             SettingsFunctionIcon(
-                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_lightbulb_24),
+                rememberSettingsVector(R.drawable.ph_lightbulb_24, R.drawable.ms_lightbulb_24),
                 title = "规则测试结果",
                 contentDescription = null,
                 tint = dialogIconTint
@@ -3175,7 +3628,7 @@ private fun TestResultDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 AppIcon(
-                                    com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_24),
+                                    rememberSettingsVector(R.drawable.ph_trash_24, R.drawable.ms_delete_24),
                                     contentDescription = null,
                                     tint = AppContentColors.error().copy(alpha = 0.7f),
                                     modifier = Modifier.size(14.dp)
@@ -3228,4 +3681,30 @@ private fun TestResultDialog(
  */
 private fun formatDuration(seconds: Int): String {
     return FormatUtils.formatDuration(seconds)
+}
+
+@Composable
+private fun LockedFeatureBadge(text: String) {
+    AppSurface(
+        shape = AppShapes.container(ContainerLevel.Tag),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AppIcon(
+                imageVector = Icons.Outlined.Lock,
+                contentDescription = null,
+                tint = AppContentColors.secondaryText(),
+                modifier = Modifier.size(12.dp),
+            )
+            AppText(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = AppContentColors.secondaryText(),
+            )
+        }
+    }
 }

@@ -207,6 +207,38 @@ class VideoPlayerSectionPolicyTest {
         assertFalse(shouldIgnoreVideoPlayerHorizontalEdgeDragStart(20f, 1_000f, false, 48f))
     }
 
+    @Test
+    fun fullscreenHiddenControls_appliesDedicatedBottomSystemGestureExclusion() {
+        val exclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 400f,
+            isFullscreen = true,
+            controlsVisible = false,
+            requestedBottomControlsExclusionPx = 0f,
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenBottomExclusionPx = FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+        )
+        assertEquals(FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat(), exclusions.topPx, 0.001f)
+        assertEquals(FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(), exclusions.bottomPx, 0.001f)
+        assertTrue(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 348f,
+                containerHeightPx = 400f,
+                topGestureExclusionPx = exclusions.topPx,
+                bottomGestureExclusionPx = exclusions.bottomPx,
+            )
+        )
+        assertFalse(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 320f,
+                containerHeightPx = 400f,
+                topGestureExclusionPx = exclusions.topPx,
+                bottomGestureExclusionPx = exclusions.bottomPx,
+            )
+        )
+    }
+
 
     @Test
     fun dragStart_ignoresProgressPreviewZoneAboveBottomControls() {
@@ -221,19 +253,44 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun inlineGestureExclusions_keepHalfOfShortPlayerInteractive() {
-        val exclusions = resolveVideoPlayerGestureVerticalExclusions(
-            containerHeightPx = 120f,
+    fun inlineGestureExclusions_allowLowerVideoZoneWhileKeepingHalfOfShortPlayerInteractive() {
+        val defaultInlineExclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 220f,
+            isFullscreen = false,
+            controlsVisible = false,
+            requestedBottomControlsExclusionPx = 0f,
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat()
+        )
+        assertFalse(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 200f,
+                containerHeightPx = 220f,
+                topGestureExclusionPx = defaultInlineExclusions.topPx,
+                bottomGestureExclusionPx = defaultInlineExclusions.bottomPx
+            )
+        )
+        assertTrue(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 212f,
+                containerHeightPx = 220f,
+                topGestureExclusionPx = defaultInlineExclusions.topPx,
+                bottomGestureExclusionPx = defaultInlineExclusions.bottomPx
+            )
+        )
+
+        val shortPlayerExclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 60f,
             isFullscreen = false,
             controlsVisible = true,
             requestedBottomControlsExclusionPx = 100f,
-            inlineTopExclusionPx = 24f,
-            inlineBottomExclusionPx = 48f,
-            fullscreenEdgeExclusionPx = 48f
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat()
         )
-
-        assertEquals(20f, exclusions.topPx, 0.001f)
-        assertEquals(40f, exclusions.bottomPx, 0.001f)
+        assertEquals(20f, shortPlayerExclusions.topPx, 0.001f)
+        assertEquals(10f, shortPlayerExclusions.bottomPx, 0.001f)
     }
 
     @Test
@@ -562,6 +619,54 @@ class VideoPlayerSectionPolicyTest {
                 isPortraitFullscreen = false,
                 pipNoDanmakuEnabled = false,
                 hostLifecycleStarted = true
+            )
+        )
+    }
+
+    @Test
+    fun danmakuRenderWork_ignoresWindowFocusButStopsInBackground() {
+        // 小窗/分屏失焦：RESUMED 但 focused=false；这里不接收 focused，必须继续渲染。
+        assertTrue(
+            shouldRunDanmakuRenderWork(
+                pageActive = true,
+                resumed = true,
+                started = true,
+                isInPipMode = false
+            )
+        )
+        // PiP 可能只到 STARTED，仍应继续。
+        assertTrue(
+            shouldRunDanmakuRenderWork(
+                pageActive = true,
+                resumed = false,
+                started = true,
+                isInPipMode = true
+            )
+        )
+        // 普通页面被覆盖到 STARTED，不应继续。
+        assertFalse(
+            shouldRunDanmakuRenderWork(
+                pageActive = true,
+                resumed = false,
+                started = true,
+                isInPipMode = false
+            )
+        )
+        // 真正进后台或页面不再活跃。
+        assertFalse(
+            shouldRunDanmakuRenderWork(
+                pageActive = true,
+                resumed = false,
+                started = false,
+                isInPipMode = true
+            )
+        )
+        assertFalse(
+            shouldRunDanmakuRenderWork(
+                pageActive = false,
+                resumed = true,
+                started = true,
+                isInPipMode = false
             )
         )
     }
@@ -1837,6 +1942,38 @@ class VideoPlayerSectionPolicyTest {
             )
         )
         assertFalse(shouldEnableViewportTransformGesture(false, false, false, false))
+    }
+
+    @Test
+    fun playerScreenLock_clearsOutsideLandscapeFullscreenAndDuringPip() {
+        assertFalse(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = false,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = false,
+                isInPipMode = false,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = true,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = false,
+                isPortraitFullscreen = true,
+            )
+        )
     }
 
     @Test

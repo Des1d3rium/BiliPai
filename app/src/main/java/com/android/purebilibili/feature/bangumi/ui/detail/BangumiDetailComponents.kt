@@ -1,6 +1,7 @@
 // 文件路径: feature/bangumi/ui/detail/BangumiDetailComponents.kt
 package com.android.purebilibili.feature.bangumi.ui.detail
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.resolveFilledButtonContainerColor
 import com.android.purebilibili.core.ui.resolveFilledButtonContentColor
@@ -10,7 +11,7 @@ import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
@@ -79,6 +80,7 @@ fun BangumiDetailHeader(
     ) {
         // 封面背景（模糊）
         AsyncImage(
+            colorFilter = rememberContentImageDimFilter(),
             model = FormatUtils.fixImageUrl(detail.cover),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
@@ -109,6 +111,7 @@ fun BangumiDetailHeader(
         ) {
             // 封面图
             AsyncImage(
+                colorFilter = rememberContentImageDimFilter(),
                 model = FormatUtils.fixImageUrl(detail.cover),
                 contentDescription = detail.title,
                 modifier = Modifier
@@ -326,6 +329,7 @@ fun EpisodeChip(
         Box {
             // 封面
             AsyncImage(
+                colorFilter = rememberContentImageDimFilter(),
                 model = FormatUtils.fixImageUrl(episode.cover),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),

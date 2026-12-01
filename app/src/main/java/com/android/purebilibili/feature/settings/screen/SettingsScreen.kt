@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -34,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import com.android.purebilibili.R
-import com.android.purebilibili.core.ui.blur.rememberRecoverableHazeState
 import com.android.purebilibili.core.util.CacheClearTarget
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.purebilibili.core.store.DEFAULT_ANALYTICS_ENABLED
@@ -62,13 +63,13 @@ import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.plugin.PluginManager
 
-import com.android.purebilibili.core.ui.blur.hazeSourceCompat
 import kotlinx.coroutines.launch
 
 import com.android.purebilibili.core.ui.components.AppPreferenceSectionTitle
 import com.android.purebilibili.core.ui.animation.EntranceGroup
 import com.android.purebilibili.core.ui.animation.entrance
 import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
+import com.android.purebilibili.feature.download.DownloadManager
 import com.android.purebilibili.feature.dynamic.defaultDynamicTabVisibleIds
 import com.android.purebilibili.feature.dynamic.resolveDynamicVisibleTabIdsAfterToggle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,7 +86,6 @@ fun SettingsScreen(
     onOpenSourceLicensesClick: () -> Unit,
     onAppearanceClick: () -> Unit = {},
     onHomeClick: () -> Unit = {},
-    onAnimationClick: () -> Unit = {},
     onPlaybackClick: () -> Unit = {},
     onPermissionClick: () -> Unit = {},
     onSpacePrivacyClick: () -> Unit = {},
@@ -96,16 +96,18 @@ fun SettingsScreen(
     onWebDavBackupClick: () -> Unit = {},
     onNavigateToBottomBarSettings: () -> Unit = {},
     onTipsClick: () -> Unit = {},
+    onKeyboardShortcutsClick: () -> Unit = {},
+    onProcessMemoryClick: () -> Unit = {},
+    onPerformanceHistoryClick: () -> Unit = {},
     onReplayOnboardingClick: () -> Unit = {},
     onCategoryClick: (SettingsRootCategory) -> Unit = {},
     onSearchOpen: () -> Unit = {},
     destination: SettingsNavDestination = SettingsNavDestination.Home,
-    mainHazeState: dev.chrisbanes.haze.HazeState? = null,
     forceSinglePaneContent: Boolean = false,
     rootEntranceEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
-    val hapticFeedback = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
+    val hapticFeedback = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.CONTROLS)
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -164,22 +166,18 @@ fun SettingsScreen(
 
     // Local UI State
     var showCacheDialog by remember { mutableStateOf(false) }
-    var showCacheAnimation by remember { mutableStateOf(false) }
+    var cacheDialogStage by remember { mutableStateOf(CacheClearDialogStage.SELECT) }
     var cacheProgress by remember { mutableStateOf<CacheClearProgress?>(null) }
-    var cacheClearSucceeded by remember { mutableStateOf(false) }
-    var cacheReleasedSize by remember { mutableStateOf("") }
+    var cacheReleasedBytes by remember { mutableLongStateOf(0L) }
+    var cacheBeforeDiskBytes by remember { mutableStateOf<Long?>(null) }
+    var lastAutoCacheClearAt by remember { mutableLongStateOf(0L) }
+    var cacheErrorMessage by remember { mutableStateOf<String?>(null) }
     val cacheClearOptions = remember { resolveCacheClearOptions() }
     var selectedCacheClearTargets by remember {
         mutableStateOf(resolveDefaultCacheClearTargets())
     }
     var pendingCacheClearTargets by remember {
         mutableStateOf(resolveDefaultCacheClearTargets())
-    }
-    val selectedCacheSizeSummary = remember(state.cacheBreakdown, selectedCacheClearTargets) {
-        resolveSelectedCacheSizeSummary(
-            breakdown = state.cacheBreakdown,
-            selectedTargets = selectedCacheClearTargets
-        )
     }
     var versionClickCount by remember { mutableIntStateOf(0) }
     var showEasterEggDialog by remember { mutableStateOf(false) }
@@ -188,6 +186,7 @@ fun SettingsScreen(
     var showImageSavePathDialog by remember { mutableStateOf(false) }
     // [新增] 打赏对话框
     var showDonateDialog by remember { mutableStateOf(false) }
+    val donationOrigin = remember { DonationDialogOrigin() }
     var showReleaseDisclaimerDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf(context.getString(R.string.settings_update_tap_to_check)) }
@@ -263,16 +262,6 @@ fun SettingsScreen(
         )
     }
 
-    // 设置首页为共享导航材质提供采样；分类页仅在缓存清理弹层显示时采样。
-    val localOverlayHazeState = rememberRecoverableHazeState()
-    val isSettingsHome = destination == SettingsNavDestination.Home
-    val activeHazeState = if (isSettingsHome) {
-        mainHazeState ?: localOverlayHazeState
-    } else {
-        localOverlayHazeState
-    }
-    val capturePageForHaze = isSettingsHome
-
     // Directory Picker - 使用文件系统 API
     val defaultPath = remember { SettingsManager.getDefaultDownloadPath(context) }
     val downloadFolderPicker = rememberLauncherForActivityResult(
@@ -280,16 +269,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
 
-        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, takeFlags)
-        }
-
         scope.launch {
-            SettingsManager.setDownloadExportTreeUri(context, uri.toString())
-            SettingsManager.setDownloadPath(context, null)
+            val message = if (DownloadManager.configureExportDirectory(context, uri)) {
+                R.string.settings_download_folder_set
+            } else {
+                R.string.settings_download_folder_permission_failed
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
-        Toast.makeText(context, context.getString(R.string.settings_download_folder_set), Toast.LENGTH_SHORT).show()
     }
     val imageSaveFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -310,8 +297,11 @@ fun SettingsScreen(
     // Callbacks
     val onClearCacheAction = {
         selectedCacheClearTargets = resolveDefaultCacheClearTargets()
-        cacheClearSucceeded = false
-        cacheReleasedSize = ""
+        cacheDialogStage = CacheClearDialogStage.SELECT
+        cacheProgress = null
+        cacheReleasedBytes = 0L
+        cacheBeforeDiskBytes = null
+        cacheErrorMessage = null
         viewModel.refreshCacheSize()
         showCacheDialog = true
     }
@@ -441,7 +431,7 @@ fun SettingsScreen(
         }.onFailure { error ->
             if (!silent || shouldOpenReleaseNotes) {
                 updateStatusText = context.getString(R.string.settings_update_failed)
-                Toast.makeText(context, error.message ?: context.getString(R.string.settings_update_error), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, error.toUserFriendlyMessage(context.getString(R.string.settings_update_error)), Toast.LENGTH_SHORT).show()
             }
         }
         isCheckingUpdate = false
@@ -472,13 +462,18 @@ fun SettingsScreen(
     }
 
     // Effects
-    LaunchedEffect(showCacheAnimation) {
-        if (!showCacheAnimation) return@LaunchedEffect
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        cacheClearSucceeded = false
+    LaunchedEffect(showCacheDialog) {
+        if (!showCacheDialog) return@LaunchedEffect
+        lastAutoCacheClearAt = SettingsManager.getLastAutoCacheClearAt(context)
+    }
+
+    LaunchedEffect(cacheDialogStage) {
+        if (cacheDialogStage != CacheClearDialogStage.CLEARING) return@LaunchedEffect
+        cacheErrorMessage = null
         cacheProgress = CacheClearProgress(0L, pendingCacheClearTargets.size.toLong())
         try {
             val before = CacheUtils.getCacheBreakdown(context)
+            cacheBeforeDiskBytes = before.reclaimableDiskSize
             val clearResult = viewModel.clearCache(pendingCacheClearTargets) { step ->
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     cacheProgress = CacheClearProgress(
@@ -490,30 +485,32 @@ fun SettingsScreen(
             if (shouldMarkCacheClearAnimationComplete(clearResult.isSuccess)) {
                 val after = clearResult.getOrThrow()
                 // 磁盘释放量不混入内存估算；任务进度与容量统计采用不同的单位。
-                cacheReleasedSize = formatCacheClearBytes((before.reclaimableDiskSize - after.reclaimableDiskSize).coerceAtLeast(0L))
-                cacheClearSucceeded = true
+                val released = (before.reclaimableDiskSize - after.reclaimableDiskSize).coerceAtLeast(0L)
+                cacheReleasedBytes = released
                 cacheProgress = CacheClearProgress(
                     current = pendingCacheClearTargets.size.toLong(), total = pendingCacheClearTargets.size.toLong(),
-                    isComplete = true, clearedSize = cacheReleasedSize
+                    isComplete = true, clearedSize = formatCacheClearBytes(released)
                 )
-                if (android.os.SystemClock.elapsedRealtime() - startedAt < 150L) {
-                    showCacheAnimation = false
-                    cacheProgress = null
-                }
+                cacheDialogStage = CacheClearDialogStage.COMPLETE
             } else {
-                Toast.makeText(context, resolveCacheClearFailureMessage(clearResult.exceptionOrNull(),
-                    context.getString(R.string.settings_cache_clear_failed)), Toast.LENGTH_SHORT).show()
+                cacheErrorMessage = resolveCacheClearFailureMessage(
+                    clearResult.exceptionOrNull(),
+                    context.getString(R.string.settings_cache_clear_failed)
+                )
                 viewModel.refreshCacheSize()
-                showCacheAnimation = false
                 cacheProgress = null
+                cacheDialogStage = CacheClearDialogStage.ERROR
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Toast.makeText(context, resolveCacheClearFailureMessage(error), Toast.LENGTH_SHORT).show()
+            cacheErrorMessage = resolveCacheClearFailureMessage(
+                error,
+                context.getString(R.string.settings_cache_clear_failed)
+            )
             viewModel.refreshCacheSize()
-            showCacheAnimation = false
             cacheProgress = null
+            cacheDialogStage = CacheClearDialogStage.ERROR
         }
     }
 
@@ -563,10 +560,14 @@ fun SettingsScreen(
     }
     if (showCacheDialog) {
         CacheClearConfirmDialog(
+            stage = cacheDialogStage,
             breakdown = state.cacheBreakdown,
-            selectedCacheSizeSummary = selectedCacheSizeSummary,
             options = cacheClearOptions,
             selectedTargets = selectedCacheClearTargets,
+            clearedTargets = pendingCacheClearTargets,
+            autoClearInterval = autoCacheClearInterval,
+            autoClearThresholdGb = autoCacheClearThresholdGb,
+            lastAutoClearAtMillis = lastAutoCacheClearAt,
             onTargetToggle = { target, checked ->
                 selectedCacheClearTargets = if (checked) {
                     selectedCacheClearTargets + target
@@ -574,21 +575,34 @@ fun SettingsScreen(
                     selectedCacheClearTargets - target
                 }
             },
+            onPresetSelect = { preset ->
+                selectedCacheClearTargets = resolvePresetTargets(preset)
+            },
             onConfirm = {
                 if (selectedCacheClearTargets.isEmpty()) {
                     Toast.makeText(context, context.getString(R.string.settings_cache_select_at_least_one), Toast.LENGTH_SHORT).show()
                 } else {
                     pendingCacheClearTargets = selectedCacheClearTargets
-                    cacheProgress = CacheClearProgress(0L, selectedCacheClearTargets.size.toLong())
-                    showCacheAnimation = true
+                    cacheDialogStage = CacheClearDialogStage.CLEARING
                 }
             },
-            onDismiss = { if (!showCacheAnimation) showCacheDialog = false },
-            clearing = showCacheAnimation,
+            onDismiss = {
+                if (cacheDialogStage != CacheClearDialogStage.CLEARING) {
+                    showCacheDialog = false
+                }
+            },
             progress = cacheProgress,
-            clearSucceeded = cacheClearSucceeded,
-            releasedSize = cacheReleasedSize,
-            onProgressDismiss = { showCacheAnimation = false; cacheProgress = null }
+            releasedBytes = cacheReleasedBytes,
+            beforeDiskBytes = cacheBeforeDiskBytes,
+            errorMessage = cacheErrorMessage,
+            onRetry = {
+                cacheDialogStage = CacheClearDialogStage.CLEARING
+            },
+            onBackToSelect = {
+                cacheProgress = null
+                cacheErrorMessage = null
+                cacheDialogStage = CacheClearDialogStage.SELECT
+            }
         )
     }
 
@@ -688,9 +702,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showDonateDialog) {
-        DonateDialog(onDismiss = { showDonateDialog = false })
-    }
+    DonateDialog(visible = showDonateDialog, origin = donationOrigin, onDismiss = { showDonateDialog = false })
 
     if (showReleaseDisclaimerDialog) {
         ReleaseChannelDisclaimerDialog(
@@ -732,7 +744,7 @@ fun SettingsScreen(
         }
     }
     val settingsBackTarget = resolveSettingsBackTarget(
-        showCacheAnimation = showCacheAnimation,
+        showCacheAnimation = showCacheDialog && cacheDialogStage == CacheClearDialogStage.CLEARING,
         showCacheDialog = showCacheDialog,
         showPathDialog = showPathDialog,
         showImageSavePathDialog = showImageSavePathDialog,
@@ -742,14 +754,14 @@ fun SettingsScreen(
         showUpdateResult = updateCheckResult != null,
         showChangelogResult = changelogCheckResult != null,
         showBlockedList = showBlockedList,
+        showCommentFraudHistory = showCommentFraudHistory,
     )
     SettingsLocalBackHandler(enabled = settingsBackTarget != SettingsBackTarget.NONE) {
         when (settingsBackTarget) {
             SettingsBackTarget.NONE -> Unit
             SettingsBackTarget.CACHE_ANIMATION -> {
                 if (cacheProgress?.isComplete == true) {
-                    showCacheAnimation = false
-                    cacheProgress = null
+                    cacheDialogStage = CacheClearDialogStage.COMPLETE
                 }
             }
             SettingsBackTarget.CACHE_DIALOG -> showCacheDialog = false
@@ -764,25 +776,23 @@ fun SettingsScreen(
             SettingsBackTarget.UPDATE_RESULT -> updateCheckResult = null
             SettingsBackTarget.CHANGELOG_RESULT -> changelogCheckResult = null
             SettingsBackTarget.BLOCKED_LIST -> showBlockedList = false
+            SettingsBackTarget.COMMENT_FRAUD_HISTORY -> showCommentFraudHistory = false
         }
     }
 
     // 页面跳转逻辑
-    CompositionLocalProvider(LocalSettingsLiquidGlassEnabled provides state.isLiquidGlassEnabled) {
+    CompositionLocalProvider(
+        LocalSettingsLiquidGlassEnabled provides com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+        LocalDonationDialogOrigin provides donationOrigin,
+    ) {
         if (showBlockedList) {
             BlockedListScreen(onBack = { showBlockedList = false })
         } else if (showCommentFraudHistory) {
             CommentFraudHistoryScreen(onBack = { showCommentFraudHistory = false })
         } else {
         // Layout Switching
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (capturePageForHaze) Modifier.hazeSourceCompat(state = activeHazeState)
-                    else Modifier,
-                )
-        ) {
+        // 底栏从导航内容层采样，顶栏由设置脚手架提供自己的来源。
+        Box(modifier = Modifier.fillMaxSize()) {
             if (shouldRenderSettingsSinglePaneContent(
                     widthDp = configuration.screenWidthDp,
                     forceSinglePaneContent = forceSinglePaneContent
@@ -798,7 +808,6 @@ fun SettingsScreen(
                     onSearchOpen = onSearchOpen,
                     onAppearanceClick = onAppearanceClick,
                     onHomeClick = onHomeClick,
-                    onAnimationClick = onAnimationClick,
                     onPlaybackClick = onPlaybackClick,
                     onPermissionClick = onPermissionClick,
                     onSpacePrivacyClick = onSpacePrivacyClick,
@@ -806,6 +815,9 @@ fun SettingsScreen(
                     onMessageNotificationClick = onMessageNotificationClick,
                     onNavigateToBottomBarSettings = onNavigateToBottomBarSettings,
                     onTipsClick = onTipsClick,
+                    onKeyboardShortcutsClick = onKeyboardShortcutsClick,
+                    onProcessMemoryClick = onProcessMemoryClick,
+                    onPerformanceHistoryClick = onPerformanceHistoryClick,
                     onPluginsClick = onPluginsClick,
                     onExportLogsClick = onExportLogsAction,
                     onLicenseClick = onOpenSourceLicensesClick,
@@ -993,7 +1005,6 @@ private fun MobileSettingsNavLayout(
     onSearchOpen: () -> Unit,
     onAppearanceClick: () -> Unit,
     onHomeClick: () -> Unit,
-    onAnimationClick: () -> Unit,
     onPlaybackClick: () -> Unit,
     onPermissionClick: () -> Unit,
     onSpacePrivacyClick: () -> Unit,
@@ -1001,6 +1012,9 @@ private fun MobileSettingsNavLayout(
     onMessageNotificationClick: () -> Unit,
     onNavigateToBottomBarSettings: () -> Unit,
     onTipsClick: () -> Unit,
+    onKeyboardShortcutsClick: () -> Unit,
+    onProcessMemoryClick: () -> Unit,
+    onPerformanceHistoryClick: () -> Unit,
     onPluginsClick: () -> Unit,
     onExportLogsClick: () -> Unit,
     onLicenseClick: () -> Unit,
@@ -1101,7 +1115,6 @@ private fun MobileSettingsNavLayout(
     val rootCategoryActions = SettingsRootCategoryActions(
         onAppearanceClick = onAppearanceClick,
         onHomeClick = onHomeClick,
-        onAnimationClick = onAnimationClick,
         onPlaybackClick = onPlaybackClick,
         onBottomBarClick = onNavigateToBottomBarSettings,
         onPermissionClick = onPermissionClick,
@@ -1134,6 +1147,9 @@ private fun MobileSettingsNavLayout(
         onVersionClick = onVersionClick,
         onReplayOnboardingClick = onReplayOnboardingClick,
         onTipsClick = onTipsClick,
+        onKeyboardShortcutsClick = onKeyboardShortcutsClick,
+        onProcessMemoryClick = onProcessMemoryClick,
+        onPerformanceHistoryClick = onPerformanceHistoryClick,
         onOpenLinksClick = onOpenLinksClick,
         onPrivacyModeChange = onPrivacyModeChange,
         onSearchSuggestionsChange = onSearchSuggestionsChange,
@@ -1194,12 +1210,17 @@ private fun MobileSettingsNavLayout(
         dynamicTabOrder = dynamicTabOrder,
     )
 
+    val pinGlassSearch = destination == SettingsNavDestination.Home && useSettingsSearchContentBackdrop()
+
     @Composable
-    fun SettingsRootContent() {
+    fun SettingsRootContent(
+        onAboutHeaderAppearanceClick: () -> Unit,
+        onAboutHeroHeightChanged: (Int) -> Unit,
+    ) {
         when (destination) {
             SettingsNavDestination.Home -> {
                 Column {
-                    SettingsHomeSearchEntry(onClick = onSearchOpen)
+                    if (!pinGlassSearch) SettingsHomeSearchEntry(onClick = onSearchOpen)
                     Box(modifier = Modifier.padding(top = 8.dp).entrance()) {
                         SettingsRootCategoryListSection(
                             categories = sectionOrder,
@@ -1220,6 +1241,8 @@ private fun MobileSettingsNavLayout(
                         category = destination.category,
                         actions = rootCategoryActions,
                         state = rootCategoryState,
+                        onAboutHeaderAppearanceClick = onAboutHeaderAppearanceClick,
+                        onAboutHeroHeightChanged = onAboutHeroHeightChanged,
                     )
                 }
             }
@@ -1227,30 +1250,81 @@ private fun MobileSettingsNavLayout(
         }
     }
 
-    com.android.purebilibili.feature.settings.ui.SettingsPageScaffold(
-        title = screenTitle,
-        onBack = onBack,
-        backContentDescription = backLabel,
-        bottomContentPadding = bottomInset,
-        topBarStyle = when {
-            destination == SettingsNavDestination.Home &&
-                com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() -> {
-                com.android.purebilibili.core.ui.AppTopBarStyle.LARGE
-            }
-            destination == SettingsNavDestination.Home -> {
-                com.android.purebilibili.core.ui.AppTopBarStyle.SMALL
-            }
-            else -> {
-                com.android.purebilibili.core.ui.AppTopBarStyle.CENTERED
-            }
-        },
+    val aboutListState = rememberLazyListState()
+    @Composable
+    fun SettingsPage(
+        pageBackgroundModifier: Modifier? = null,
+        onAboutHeaderAppearanceClick: () -> Unit = {},
+        onAboutHeroHeightChanged: (Int) -> Unit = {},
     ) {
-        if (rootEntranceEnabled) {
-            EntranceGroup(startWhen = rootEntranceStartWhen) {
-                SettingsRootContent()
+        com.android.purebilibili.feature.settings.ui.SettingsPageScaffold(
+            title = screenTitle,
+            listState = aboutListState,
+            pageBackgroundModifier = pageBackgroundModifier,
+            onBack = onBack,
+            backContentDescription = backLabel,
+            bottomContentPadding = bottomInset,
+            glassSearchHeader = if (pinGlassSearch) {
+                { backdrop -> SettingsHomeSearchEntry(onClick = onSearchOpen, contentBackdrop = backdrop) }
+            } else null,
+            topBarStyle = when {
+                destination == SettingsNavDestination.Home &&
+                    com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() -> {
+                    com.android.purebilibili.core.ui.AppTopBarStyle.LARGE
+                }
+                destination == SettingsNavDestination.Home -> {
+                    com.android.purebilibili.core.ui.AppTopBarStyle.SMALL
+                }
+                else -> {
+                    com.android.purebilibili.core.ui.AppTopBarStyle.CENTERED
+                }
+            },
+        ) {
+            if (rootEntranceEnabled) {
+                EntranceGroup(startWhen = rootEntranceStartWhen) {
+                    SettingsRootContent(onAboutHeaderAppearanceClick, onAboutHeroHeightChanged)
+                }
+            } else {
+                SettingsRootContent(onAboutHeaderAppearanceClick, onAboutHeroHeightChanged)
             }
-        } else {
-            SettingsRootContent()
         }
+    }
+    val miuixAbout = com.android.purebilibili.core.theme.LocalAppUiStyle.current ==
+        com.android.purebilibili.core.theme.AppUiStyle.MIUIX &&
+        destination is SettingsNavDestination.Category &&
+        canonicalSettingsRootCategory(destination.category) == SettingsRootCategory.SYSTEM_ABOUT
+    if (miuixAbout) {
+        var aboutHeroHeightPx by remember { mutableIntStateOf(0) }
+        MiuixAboutAppearanceHost { backgroundSettings, editorVisible, onCustomizeBackground ->
+            SettingsPage(
+                pageBackgroundModifier = miuixAboutBackground(
+                    settings = backgroundSettings,
+                    fieldHeight = miuixAboutHeroHeight() + 368.dp,
+                    motionAllowed = !editorVisible,
+                    scrollOffset = {
+                        aboutListState.firstVisibleItemScrollOffset.toFloat()
+                    },
+                    scrollProgress = {
+                        when {
+                            aboutListState.firstVisibleItemIndex > 0 -> 1f
+                            aboutHeroHeightPx == 0 -> 0f
+                            else -> (aboutListState.firstVisibleItemScrollOffset.toFloat() / aboutHeroHeightPx)
+                                .coerceIn(0f, 1f)
+                        }
+                    },
+                ),
+                onAboutHeaderAppearanceClick = onCustomizeBackground,
+                onAboutHeroHeightChanged = { aboutHeroHeightPx = it },
+            )
+        }
+    } else if (
+        destination is SettingsNavDestination.Category &&
+        canonicalSettingsRootCategory(destination.category) == SettingsRootCategory.SYSTEM_ABOUT
+    ) {
+        MaterialAboutAppearanceHost { onCustomizeShape ->
+            SettingsPage(onAboutHeaderAppearanceClick = onCustomizeShape)
+        }
+    } else {
+        SettingsPage()
     }
 }

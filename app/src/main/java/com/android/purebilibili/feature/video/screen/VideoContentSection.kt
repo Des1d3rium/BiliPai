@@ -1,6 +1,8 @@
 // 文件路径: feature/video/screen/VideoContentSection.kt
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import com.android.purebilibili.feature.video.ui.components.commentSectionNotice
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
@@ -17,7 +19,9 @@ import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -31,7 +35,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.android.purebilibili.core.ui.components.AppHorizontalPager as HorizontalPager
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +52,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -107,10 +112,11 @@ import com.android.purebilibili.feature.video.ui.components.CommentSortHeader
 import com.android.purebilibili.feature.video.ui.components.CommentSortFilterBar
 import com.android.purebilibili.feature.video.ui.components.CommentSearchSheet
 import com.android.purebilibili.feature.video.ui.components.ReplyItemView
+import com.android.purebilibili.feature.video.ui.components.ReplyMenuCallbacks
 import com.android.purebilibili.feature.video.ui.components.VideoCommentVoteCard
 import com.android.purebilibili.feature.video.ui.components.rememberVideoCommentAppearance
 import com.android.purebilibili.feature.video.ui.components.resolveReplyItemContentType
-import com.android.purebilibili.feature.video.ui.components.shouldShowReplyTopAction
+import com.android.purebilibili.feature.video.ui.components.resolveReplyMenuBindings
 import com.android.purebilibili.feature.video.ui.components.shouldShowVideoCommentBackToTop
 import com.android.purebilibili.feature.video.ui.components.LandscapeSidePanel
 import com.android.purebilibili.feature.video.ui.components.LandscapeSidePanelEdge
@@ -134,6 +140,7 @@ import com.android.purebilibili.feature.video.note.VideoNoteEditorDocument
 import com.android.purebilibili.feature.video.note.VideoNoteUiState
 import com.android.purebilibili.feature.video.note.buildVideoNoteShareText
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
@@ -143,6 +150,22 @@ import com.android.purebilibili.core.theme.LocalAppUiStyle
 internal fun shouldShowDanmakuSendInput(isPlayerCollapsed: Boolean): Boolean = !isPlayerCollapsed
 
 /** Trailing send/toggle chrome stays on both 简介 and 评论. */
+internal const val VIDEO_CONTENT_TAB_DOUBLE_TAP_WINDOW_MS = 350L
+
+internal fun isVideoContentTabDoubleTap(
+    selectedTabIndex: Int,
+    tappedTabIndex: Int,
+    lastTappedTabIndex: Int,
+    lastTapAtMs: Long,
+    nowMs: Long,
+    windowMs: Long = VIDEO_CONTENT_TAB_DOUBLE_TAP_WINDOW_MS,
+): Boolean {
+    if (selectedTabIndex != tappedTabIndex) return false
+    if (lastTappedTabIndex != tappedTabIndex || lastTapAtMs <= 0L) return false
+    val delta = nowMs - lastTapAtMs
+    return delta in 0L..windowMs
+}
+
 internal fun shouldShowVideoContentTabBarDanmakuActions(
     selectedTabIndex: Int,
 ): Boolean = selectedTabIndex == 0 || selectedTabIndex == 1
@@ -292,7 +315,7 @@ internal fun resolveVideoContentTabSwitchAnimationSpec(
     return when (presentation) {
         AppTopTabPresentation.MOVING_CAPSULE -> VideoContentTabSwitchAnimationSpec(durationMs = 360)
         AppTopTabPresentation.MATERIAL_UNDERLINE,
-        AppTopTabPresentation.TONAL_CAPSULE -> VideoContentTabSwitchAnimationSpec(durationMs = 240)
+        AppTopTabPresentation.TONAL_CAPSULE -> VideoContentTabSwitchAnimationSpec(durationMs = 300)
     }
 }
 
@@ -305,13 +328,37 @@ internal fun rememberVideoContentTabSelectionAnimationSpec(): androidx.compose.a
         resolveVideoContentTabSwitchAnimationSpec(playerChromeProfile.tabPresentation, liquidGlassEnabled)
     }
     val componentMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
-    val tabSelectionAnimationSpec = remember(tabSwitchAnimationSpec, liquidGlassEnabled, componentMotionEnabled) {
+    val easing = remember(playerChromeProfile.tabPresentation, liquidGlassEnabled) {
+        if (liquidGlassEnabled || playerChromeProfile.tabPresentation == AppTopTabPresentation.MOVING_CAPSULE) {
+            AppMotionEasing.M1Standard
+        } else {
+            AppMotionEasing.StandardEase
+        }
+    }
+    val tabSelectionAnimationSpec = remember(tabSwitchAnimationSpec, easing, liquidGlassEnabled, componentMotionEnabled) {
         if (liquidGlassEnabled && !componentMotionEnabled) snap<Float>() else tween<Float>(
             durationMillis = tabSwitchAnimationSpec.durationMs,
-            easing = AppMotionEasing.M1Standard,
+            easing = easing,
         )
     }
     return tabSelectionAnimationSpec
+}
+
+/** 详情页手势松手回弹曲线：非玻璃下划线/胶囊模式对齐临界阻尼弹簧。 */
+@Composable
+internal fun rememberVideoContentTabSwipeSettleAnimationSpec(): androidx.compose.animation.core.AnimationSpec<Float>? {
+    val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+    val playerChromeProfile = rememberAppPlayerChromeProfile()
+    return remember(playerChromeProfile.tabPresentation, liquidGlassEnabled) {
+        if (liquidGlassEnabled || playerChromeProfile.tabPresentation == AppTopTabPresentation.MOVING_CAPSULE) {
+            null
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 438.65f,
+            )
+        }
+    }
 }
 
 internal fun resolveVideoContentEffectiveSelectedTabIndex(
@@ -461,6 +508,8 @@ internal class VideoContentData(
     val emoteMap: Map<String, String>,
     val followingMids: Set<Long>,
     val videoTags: List<VideoTag>,
+    val bgmInfo: BgmInfo? = null,
+    val bgmInfoList: List<BgmInfo> = emptyList(),
     val relatedLoadState: VideoPlaybackUiState.RelatedLoadState = VideoPlaybackUiState.RelatedLoadState.READY,
 )
 
@@ -493,6 +542,7 @@ internal class VideoContentCommentState(
     val hatedComments: Set<Long>,
     val nextPage: Int,
     val pageControl: com.android.purebilibili.data.model.response.ReplyPageControl? = null,
+    val pinnedReplyIds: Set<Long> = emptySet(),
 )
 
 internal class VideoContentNoteState(
@@ -518,7 +568,7 @@ internal class VideoContentPresentationState(
     val bottomContentPadding: Dp,
     val commentPullToRefreshEnabled: Boolean = true,
     val relatedContentReady: Boolean = true,
-    val commentPagePreloadReady: Boolean = true,
+    val detailRelatedVisibility: DetailRelatedVisibility = DetailRelatedVisibility.VISIBLE,
 )
 
 internal class VideoContentPrimaryActions(
@@ -598,8 +648,7 @@ internal fun VideoContentSection(
     val commentListState = data.commentListState
     val pagerState = data.pagerState
     val contentPagerInteractions = remember(pagerState) { MutableInteractionSource() }
-    val nativePagerDragHeld by pagerState.interactionSource.collectIsDraggedAsState()
-    val customPagerDragHeld by contentPagerInteractions.collectIsDraggedAsState()
+    val pagerDragHeld by contentPagerInteractions.collectIsDraggedAsState()
     val relatedVideos = data.relatedVideos
     val replies = data.replies
     val replyCount = data.replyCount
@@ -781,23 +830,61 @@ internal fun VideoContentSection(
         )
     }
     val tabSelectionAnimationSpec = rememberVideoContentTabSelectionAnimationSpec()
-    // Only glass opts into shared tap/release timing. Native pagers keep their default fling.
-    val glassTabFlingBehavior = if (liquidGlassEnabled) {
-        PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = tabSelectionAnimationSpec)
-    } else null
+    val tabSwipeSettleAnimationSpec = rememberVideoContentTabSwipeSettleAnimationSpec()
     val latestOnSelectedTabChange by rememberUpdatedState(onSelectedTabChange)
+    var lastTabTapIndex by remember { mutableIntStateOf(-1) }
+    var lastTabTapAtMs by remember { mutableLongStateOf(0L) }
+
+    // 评论 Tab：「简介|评论」分段 nestedScroll 跟手折叠/展开，反向滑动立即打断。
+    // 「最热评论」标题文字仅在液态玻璃开启时随下滑隐藏，关闭液态玻璃时保持常显；排序/搜索行由设置开关控制。
+    val commentHeaderCollapseState = remember(commentListState) { mutableFloatStateOf(0f) }
+    var commentHeaderCollapsePx by commentHeaderCollapseState
 
     val onTabSelected: (Int) -> Unit = { index ->
-        scope.launch {
-            // Continue from the live page offset when a tap interrupts a swipe or another
-            // tap. The helper takes over the scroll mutation without resetting the offset.
-            // Native and glass retain their own timing and fling behavior above.
-            animatePagerSelection(
-                pagerState = pagerState,
-                targetPage = index,
-                animationSpec = tabSelectionAnimationSpec,
-            )
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val isDoubleTap = isVideoContentTabDoubleTap(
+            selectedTabIndex = pagerState.currentPage,
+            tappedTabIndex = index,
+            lastTappedTabIndex = lastTabTapIndex,
+            lastTapAtMs = lastTabTapAtMs,
+            nowMs = nowMs,
+        )
+        if (isDoubleTap) {
+            lastTabTapIndex = -1
+            lastTabTapAtMs = 0L
+            scope.launch {
+                if (index == 0) {
+                    introListState.animateScrollToTop()
+                } else {
+                    commentListState.animateScrollToTop()
+                }
+                commentHeaderCollapsePx = 0f
+            }
+        } else {
+            lastTabTapIndex = index
+            lastTabTapAtMs = nowMs
+            if (index != pagerState.currentPage) {
+                scope.launch {
+                    // Continue from the live page offset when a tap interrupts a swipe or another
+                    // tap. The helper takes over the scroll mutation without resetting the offset.
+                    // Native and glass retain their own timing and fling behavior above.
+                    animatePagerSelection(
+                        pagerState = pagerState,
+                        targetPage = index,
+                        animationSpec = tabSelectionAnimationSpec,
+                    )
+                }
+            }
         }
+    }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.layoutInfo.pageSize }
+            .distinctUntilChanged()
+            .collect { pageSize ->
+                if (pageSize > 0 && !pagerState.isScrollInProgress) {
+                    snapPagerToSettledPageIfMisaligned(pagerState)
+                }
+            }
     }
     LaunchedEffect(pagerState, tabs.size) {
         snapshotFlow {
@@ -823,18 +910,10 @@ internal fun VideoContentSection(
 
     // 评论 Tab：「简介|评论」分段 nestedScroll 跟手折叠/展开，反向滑动立即打断。
     val density = LocalDensity.current
-    // 首次测量前使用单行占位；之后背景与列表只读取同一份真实高度。
-    val commentHeaderHeightPx = remember(density, liquidGlassEnabled) {
-        mutableFloatStateOf(with(density) { 46.dp.toPx() })
+    val chromeMeasurements = remember { VideoContentChromeMeasurements() }
+    val commentHeaderHeightProvider = remember(chromeMeasurements) {
+        { chromeMeasurements.commentHeightPx.toFloat() }
     }
-    val commentHeaderHeightProvider = remember(commentHeaderHeightPx) {
-        { commentHeaderHeightPx.floatValue }
-    }
-    var tabBarMaxHeightPx by remember { mutableFloatStateOf(0f) }
-    // 标签栏不再随滚动收起；滚动折叠机制整体转移到浮动评论栏：
-    // 「最热评论」标题文字不设开关、下滑必隐回顶出现，排序/搜索行由设置开关控制。
-    val commentHeaderCollapseState = remember(commentListState) { mutableFloatStateOf(0f) }
-    var commentHeaderCollapsePx by commentHeaderCollapseState
     val commentListAtTop by remember(commentListState) {
         derivedStateOf {
             isVideoContentCommentListAtTop(
@@ -863,10 +942,10 @@ internal fun VideoContentSection(
     val tabBarScrollHideEnabled by SettingsManager
         .getVideoDetailChromeScrollHideEnabled(context)
         .collectAsStateWithLifecycle(initialValue = false)
-    val commentHeaderCollapseEnabled by remember(pagerState) {
+    val commentHeaderCollapseEnabled by remember(pagerState, liquidGlassEnabled, tabBarScrollHideEnabled) {
         derivedStateOf {
             shouldKeepVideoContentTabBarCollapse(
-                settingEnabled = true,
+                settingEnabled = liquidGlassEnabled || tabBarScrollHideEnabled,
                 selectedTabIndex = pagerState.currentPage,
             )
         }
@@ -882,17 +961,17 @@ internal fun VideoContentSection(
     val commentHeaderCollapseProgress = {
         resolveVideoContentTabBarCollapseProgress(
             collapsePx = commentHeaderCollapsePx,
-            maxCollapsePx = commentHeaderHeightPx.floatValue,
+            maxCollapsePx = commentHeaderHeightProvider(),
             selectedTabIndex = pagerState.currentPage,
             listAtTop = commentListAtTop,
-            enabled = true,
+            enabled = liquidGlassEnabled,
         )
     }
     // 标签栏始终按完整测量高度占位，不再消费折叠位移。
-    val tabBarVisibleHeightPx = { tabBarMaxHeightPx }
+    val tabBarVisibleHeightPx = { chromeMeasurements.tabHeightPx.toFloat() }
     // 排序/搜索行仅在开关开启时随折叠收起；标题文字始终按进度隐藏。
     val commentHeaderVisibleHeightPx = {
-        val fullHeight = commentHeaderHeightPx.floatValue
+        val fullHeight = commentHeaderHeightProvider()
         if (tabBarScrollHideEnabled) {
             (fullHeight - commentHeaderCollapsePx).coerceAtLeast(0f)
         } else {
@@ -909,320 +988,315 @@ internal fun VideoContentSection(
     // Match the home bottom dock: one full-size content source, with liquid docks rendered as
     // overlay siblings outside that source. A source attached only to the LazyColumns starts
     // below the tab row, so sampling at the dock's coordinates resolves outside its bounds.
-    val videoContentMiuixBackdrop = rememberMiuixLayerBackdrop()
+    val hasVideoContentBackdropConsumer = liquidGlassEnabled ||
+        (progressiveCommentHeaderEnabled && (!isPlayerCollapsed || liquidGlassEnabled))
+    val videoContentBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+        recordingEnabled = hasVideoContentBackdropConsumer &&
+            com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current &&
+            !com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced(),
+    )
+    val videoContentMiuixBackdrop = videoContentBackdropSource.backdrop
     Box(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(tabBarCollapseConnection)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .miuixLayerBackdrop(videoContentMiuixBackdrop)
+        VideoContentChromeLayout(
+            measurements = chromeMeasurements,
+            modifier = Modifier.fillMaxSize(),
         ) {
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(MaterialTheme.colorScheme.surface)
-            )
-
-            HorizontalPager(
-                state = pagerState,
-                flingBehavior = glassTabFlingBehavior,
-                beyondViewportPageCount = resolveVideoDetailBeyondViewportPageCount(
-                    selectedTabIndex = pagerState.currentPage,
-                    commentPagePreloadReady = presentationState.commentPagePreloadReady,
-                ),
-                userScrollEnabled = shouldEnableVideoContentHorizontalPagerSwipe(
-                            currentPage = pagerState.currentPage,
-                            commentPageIndex = 1,
-                            isPagerScrollInProgress = pagerState.isScrollInProgress,
-                        ) && !liquidGlassEnabled,
-                // Glass uses one child-first direction detector, rather than allowing the
-                // native pager / Miuix cross-axis recognizer to race the comment list.
-                // With glass off the native pager and its defaults are unchanged.
-                modifier = Modifier
                     .fillMaxSize()
-                    .verticalPriorityHorizontalPagerSwipe(
+                    .then(videoContentBackdropSource.modifier)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(MaterialTheme.colorScheme.surface)
+                )
+
+                HorizontalPager(
+                    state = pagerState,
+                    // 评论数据可提前获取。屏外评论行等翻页露出后再布局，避免与入场争用主线程。
+                    beyondViewportPageCount = 0,
+                    userScrollEnabled = false,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalPriorityHorizontalPagerSwipe(
+                            state = pagerState,
+                            dragInteractionSource = contentPagerInteractions,
+                            settleAnimationSpec = tabSwipeSettleAnimationSpec,
+                        )
+                        .then(
+                            if (immersiveVideoContentChromeEnabled) {
+                                Modifier
+                            } else {
+                                Modifier.videoContentTopPadding(tabBarVisibleHeightPx)
+                            }
+                        )
+
+                ) { page ->
+                    when (page) {
+                        0 -> VideoIntroTab(
+                            listState = introListState,
+                            modifier = Modifier,
+                            info = info,
+                            relatedVideos = relatedVideos,
+                            relatedLoadState = data.relatedLoadState,
+                            relatedContentReady = presentationState.relatedContentReady,
+                            detailRelatedVisibility = presentationState.detailRelatedVisibility,
+                            currentPageIndex = currentPageIndex,
+                            followingMids = followingMids,
+                            videoTags = videoTags,
+                            bgmInfo = data.bgmInfo,
+                            bgmInfoList = data.bgmInfoList,
+                            isFollowing = isFollowing,
+                            followStatusKnown = followStatusKnown,
+                            isFavorited = isFavorited,
+                            isLiked = isLiked,
+                            likeStatusKnown = likeStatusKnown,
+                            isDisliked = isDisliked,
+                            coinCount = coinCount,
+                            downloadProgress = downloadProgress,
+                            isInWatchLater = isInWatchLater,
+                            isLoggedIn = isLoggedIn,
+                            isVideoPlaying = isVideoPlaying,
+                            onFollowClick = onFollowClick,
+                            onFavoriteClick = onFavoriteClick,
+                            onLikeClick = onLikeClick,
+                            onDislikeClick = onDislikeClick,
+                            onCoinClick = onCoinClick,
+                            onTripleClick = onTripleClick,
+                            onCommentClick = { onTabSelected(1) },
+                            onPageSelect = onPageSelect,
+                            onUpClick = onUpClick,
+                            onRelatedVideoClick = onRelatedVideoClick,
+                            onOpenCollectionSheet = { showCollectionSheet = true },
+                            onOpenPartsPanel = { showPartsPanel = true },
+                            onDownloadClick = onDownloadClick,
+                            onWatchLaterClick = onWatchLaterClick,
+                            onShareClick = onShareClick,
+                            contentPadding = pageContentPadding,
+                            transitionEnabled = transitionEnabled,
+                            isQuickReturnLimitedForSharedElements = isQuickReturnLimitedForSharedElements,
+                            sourceRouteForSharedElement = sourceRouteForSharedElement,
+                            ownerFollowerCount = ownerFollowerCount,
+                            ownerVideoCount = ownerVideoCount,
+                            showUpBadge = showUpBadge,
+                            onFavoriteLongClick = onFavoriteLongClick,
+                            sponsorVideoLabel = sponsorVideoLabel,
+                            aiSummary = aiSummary,
+                            aiSummaryPrompt = aiSummaryPrompt,
+                            onShowAiSummarySheet = { showAiSummarySheet = true },
+                            onShowNoteListSheet = { showNoteListSheet = true },
+                            onlineCount = onlineCount,
+                            showOnlineCount = showOnlineCount,
+                            onTimestampClick = onTimestampClick,
+                            onBgmClick = onBgmClick,
+                            onDescriptionUrlClick = onDescriptionUrlClick,
+                            onSearchKeywordClick = onSearchKeywordClick,
+                            showInteractionActions = showInteractionActions,
+                            animateVideoDetailLayout = animateVideoDetailLayout
+                        )
+                        1 -> VideoDetailCommentUpdates(commentUpdates) { pageComments ->
+                            VideoCommentTab(
+                                listState = commentListState,
+                                modifier = Modifier,
+                                bvid = info.bvid,
+                                upMid = info.owner.mid,
+                                maxTimestampMs = info.pages.firstOrNull { it.cid == info.cid }?.duration?.times(1000L)
+                                    ?: info.pages.firstOrNull()?.duration?.times(1000L),
+                                replies = pageComments?.replies ?: replies,
+                                replyCount = replyCount,
+                                emoteMap = emoteMap,
+                                isRepliesLoading = pageComments?.isRepliesLoading ?: isRepliesLoading,
+                                isRepliesRefreshing = pageComments?.isRepliesRefreshing ?: isRepliesRefreshing,
+                                repliesError = if (pageComments != null) pageComments.repliesError else repliesError,
+                                isRepliesEnd = pageComments?.isRepliesEnd ?: isRepliesEnd,
+                                paginationPage = pageComments?.nextPage ?: commentState.nextPage,
+                                pageControl = pageComments?.pageControl ?: commentState.pageControl,
+                                pinnedReplyIds = pageComments?.pinnedReplyIds ?: commentState.pinnedReplyIds,
+                                voteCard = if (pageComments != null) pageComments.voteCard else voteCard,
+                                onUpClick = onUpClick,
+                                onSubReplyClick = onSubReplyClick,
+                                onCommentReplyClick = onCommentReplyClick,
+                                onLoadMoreReplies = onLoadMoreReplies,
+                                onRefreshReplies = onRefreshReplies,
+                                pullToRefreshEnabled = commentPullToRefreshEnabled,
+                                pullToRefreshFromTopOnly = true,
+                                onImagePreview = { images, index, rect, textContent ->
+                                    previewImages = images
+                                    previewInitialIndex = index
+                                    sourceRect = rect
+                                    previewTextContent = textContent
+                                    showImagePreview = true
+                                },
+                                onTimestampClick = onTimestampClick,
+                                showUpFlag = pageComments?.showUpFlag ?: showUpFlag,
+                                contentPadding = pageContentPadding,
+                                currentMid = pageComments?.currentMid ?: currentMid,
+                                dissolvingIds = pageComments?.dissolvingIds ?: dissolvingIds,
+                                onDeleteComment = onDeleteComment,
+                                onDissolveStart = onDissolveStart,
+                                onCommentLike = onCommentLike,
+                                onCommentHate = onCommentHate,
+                                likedComments = pageComments?.likedComments ?: likedComments,
+                                hatedComments = pageComments?.hatedComments ?: hatedComments,
+                                onCommentUrlClick = onCommentUrlClick,
+                                onReportComment = onReportComment,
+                                onToggleTopComment = onToggleTopComment,
+                                onCheckCommentFraud = onCheckCommentFraud,
+                                showIdentityDecorations = showIdentityDecorations,
+                                lightweightCommentRendering = lightweightCommentRendering,
+                                sortMode = sortMode,
+                                onSortModeChange = onSortModeChange,
+                                showNativeSortHeader = !liquidGlassEnabled,
+                                showSortControlInHeader = true,
+                                // 详情页评论标题在玻璃开/关时统一使用紧凑字阶；仅影响这一处调用。
+                                compactSortHeader = true,
+                                // Glass title and sort share the sibling overlay. Keep its space as list
+                                // padding so hiding chrome cannot resize the list or move its anchors.
+                                showHeader = !immersiveVideoContentChromeEnabled && !liquidGlassEnabled,
+                                floatingHeaderContentPaddingPx = if (immersiveVideoContentChromeEnabled || liquidGlassEnabled) {
+                                    commentHeaderHeightProvider
+                                } else null,
+                                onSearchClick = { showCommentSearchSheet = true },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (immersiveVideoContentChromeEnabled) {
+                // 顶部标签与评论标题/排序共用同一张渐进模糊材质，避免两个独立渐变
+                // 在相邻边界重新起算而形成断层。
+                // 液态玻璃开启时，播放器折叠/隐藏后 chrome 仍对滚动中的评论内容做
+                // 模糊采样；关闭时保持原有行为——折叠态使用内容页底色背景层。
+                // 背景与评论栏共用实际可见高度：整行收起时同步缩短，保留排序控件时仍覆盖该行。
+                // 在测量阶段读取连续高度，避免折叠结束后留下整行底色遮住评论。
+                val chromeBlurActive = !isPlayerCollapsed || liquidGlassEnabled
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .videoContentHeight {
+                            val commentFraction = resolveVideoContentCommentChromeHeightFraction(
+                                pagerState.currentPage + pagerState.currentPageOffsetFraction,
+                            )
+                            tabBarVisibleHeightPx() + commentHeaderVisibleHeightPx() * commentFraction
+                        }
+                        .background(
+                            if (isPlayerCollapsed && !liquidGlassEnabled) {
+                                MaterialTheme.colorScheme.surface
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .biliPaiProgressiveTopBlur(
+                            backdrop = videoContentMiuixBackdrop,
+                            enabled = progressiveCommentHeaderEnabled && chromeBlurActive,
+                            surfaceColor = Color.Transparent,
+                        )
+                        .topSolidProgressiveFade(
+                            surfaceColor = MaterialTheme.colorScheme.surface,
+                            enabled = solidProgressiveCommentHeaderEnabled && chromeBlurActive,
+                        ),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .layoutId(VideoContentChromeSlot.Tabs),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                VideoContentTabBar(
+                    tabs = tabs,
+                    // 玻璃外壳对齐 UP 头像：MD3 为 16dp，Miuix 为 12dp；原生保留默认布局。
+                    liquidGlassAlignShellStart = true,
+                    liquidGlassTabsOffsetX = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) (-4).dp else 0.dp,
+                    measurementLabels = listOf(
+                        "简介",
+                        if (showVideoDetailCommentCount) {
+                            "评论 ${FormatUtils.formatStat(info.stat.reply.coerceAtLeast(0).toLong())}"
+                        } else "评论",
+                    ),
+                    replyCount = replyCount,
+                    selectedTabIndex = pagerState.currentPage,
+                    onTabSelected = onTabSelected,
+                    sortMode = sortMode,
+                    onSortModeChange = onSortModeChange,
+                    onDanmakuSendClick = onDanmakuSendClick,
+                    danmakuEnabled = danmakuEnabled,
+                    onDanmakuToggle = onDanmakuToggle,
+                    tabSwipeModifier = Modifier.verticalPriorityHorizontalPagerSwipe(
                         state = pagerState,
-                        enabled = liquidGlassEnabled && shouldEnableVideoContentHorizontalPagerSwipe(
+                        enabled = shouldEnableVideoContentHorizontalPagerSwipe(
                             currentPage = pagerState.currentPage,
                             commentPageIndex = 1,
                             isPagerScrollInProgress = pagerState.isScrollInProgress,
                         ),
-                        forceVerticalPriority = true,
+                        forceVerticalPriority = liquidGlassEnabled,
                         dragInteractionSource = contentPagerInteractions,
-                    )
-                    .then(
-                        if (immersiveVideoContentChromeEnabled) {
-                            Modifier
-                        } else {
-                            Modifier.videoContentTopPadding(tabBarVisibleHeightPx)
-                        }
-                    )
-
-            ) { page ->
-                when (page) {
-                    0 -> VideoIntroTab(
-                        listState = introListState,
-                        modifier = Modifier,
-                        info = info,
-                        relatedVideos = relatedVideos,
-                        relatedLoadState = data.relatedLoadState,
-                        relatedContentReady = presentationState.relatedContentReady,
-                        currentPageIndex = currentPageIndex,
-                        followingMids = followingMids,
-                        videoTags = videoTags,
-                        isFollowing = isFollowing,
-                        followStatusKnown = followStatusKnown,
-                        isFavorited = isFavorited,
-                        isLiked = isLiked,
-                        likeStatusKnown = likeStatusKnown,
-                        isDisliked = isDisliked,
-                        coinCount = coinCount,
-                        downloadProgress = downloadProgress,
-                        isInWatchLater = isInWatchLater,
-                        isLoggedIn = isLoggedIn,
-                        isVideoPlaying = isVideoPlaying,
-                        onFollowClick = onFollowClick,
-                        onFavoriteClick = onFavoriteClick,
-                        onLikeClick = onLikeClick,
-                        onDislikeClick = onDislikeClick,
-                        onCoinClick = onCoinClick,
-                        onTripleClick = onTripleClick,
-                        onCommentClick = { onTabSelected(1) },
-                        onPageSelect = onPageSelect,
-                        onUpClick = onUpClick,
-                        onRelatedVideoClick = onRelatedVideoClick,
-                        onOpenCollectionSheet = { showCollectionSheet = true },
-                        onOpenPartsPanel = { showPartsPanel = true },
-                        onDownloadClick = onDownloadClick,
-                        onWatchLaterClick = onWatchLaterClick,
-                        onShareClick = onShareClick,
-                        contentPadding = pageContentPadding,
-                        transitionEnabled = transitionEnabled,
-                        isQuickReturnLimitedForSharedElements = isQuickReturnLimitedForSharedElements,
-                        sourceRouteForSharedElement = sourceRouteForSharedElement,
-                        ownerFollowerCount = ownerFollowerCount,
-                        ownerVideoCount = ownerVideoCount,
-                        showUpBadge = showUpBadge,
-                        onFavoriteLongClick = onFavoriteLongClick,
-                        sponsorVideoLabel = sponsorVideoLabel,
-                        aiSummary = aiSummary,
-                        aiSummaryPrompt = aiSummaryPrompt,
-                        onShowAiSummarySheet = { showAiSummarySheet = true },
-                        onShowNoteListSheet = { showNoteListSheet = true },
-                        onlineCount = onlineCount,
-                        showOnlineCount = showOnlineCount,
-                        onTimestampClick = onTimestampClick,
-                        onBgmClick = onBgmClick,
-                        onDescriptionUrlClick = onDescriptionUrlClick,
-                        onSearchKeywordClick = onSearchKeywordClick,
-                        showInteractionActions = showInteractionActions,
-                        animateVideoDetailLayout = animateVideoDetailLayout
-                    )
-                    1 -> VideoDetailCommentUpdates(commentUpdates) { pageComments ->
-                        VideoCommentTab(
-                            listState = commentListState,
-                            modifier = Modifier,
-                            upMid = info.owner.mid,
-                            maxTimestampMs = info.pages.firstOrNull { it.cid == info.cid }?.duration?.times(1000L)
-                                ?: info.pages.firstOrNull()?.duration?.times(1000L),
-                            replies = pageComments?.replies ?: replies,
-                            replyCount = replyCount,
-                            emoteMap = emoteMap,
-                            isRepliesLoading = pageComments?.isRepliesLoading ?: isRepliesLoading,
-                            isRepliesRefreshing = pageComments?.isRepliesRefreshing ?: isRepliesRefreshing,
-                            repliesError = if (pageComments != null) pageComments.repliesError else repliesError,
-                            isRepliesEnd = pageComments?.isRepliesEnd ?: isRepliesEnd,
-                            paginationPage = pageComments?.nextPage ?: commentState.nextPage,
-                            pageControl = pageComments?.pageControl ?: commentState.pageControl,
-                            voteCard = if (pageComments != null) pageComments.voteCard else voteCard,
-                            onUpClick = onUpClick,
-                            onSubReplyClick = onSubReplyClick,
-                            onCommentReplyClick = onCommentReplyClick,
-                            onLoadMoreReplies = onLoadMoreReplies,
-                            onRefreshReplies = onRefreshReplies,
-                            pullToRefreshEnabled = commentPullToRefreshEnabled,
-                            onImagePreview = { images, index, rect, textContent ->
-                                previewImages = images
-                                previewInitialIndex = index
-                                sourceRect = rect
-                                previewTextContent = textContent
-                                showImagePreview = true
-                            },
-                            onTimestampClick = onTimestampClick,
-                            showUpFlag = pageComments?.showUpFlag ?: showUpFlag,
-                            contentPadding = pageContentPadding,
-                            currentMid = pageComments?.currentMid ?: currentMid,
-                            dissolvingIds = pageComments?.dissolvingIds ?: dissolvingIds,
-                            onDeleteComment = onDeleteComment,
-                            onDissolveStart = onDissolveStart,
-                            onCommentLike = onCommentLike,
-                            onCommentHate = onCommentHate,
-                            likedComments = pageComments?.likedComments ?: likedComments,
-                            hatedComments = pageComments?.hatedComments ?: hatedComments,
-                            onCommentUrlClick = onCommentUrlClick,
-                            onReportComment = onReportComment,
-                            onToggleTopComment = onToggleTopComment,
-                            onCheckCommentFraud = onCheckCommentFraud,
-                            showIdentityDecorations = showIdentityDecorations,
-                            lightweightCommentRendering = lightweightCommentRendering,
-                            sortMode = sortMode,
-                            onSortModeChange = onSortModeChange,
-                            showNativeSortHeader = !liquidGlassEnabled,
-                            showSortControlInHeader = true,
-                            // 详情页评论标题在玻璃开/关时统一使用紧凑字阶；仅影响这一处调用。
-                            compactSortHeader = true,
-                            // Glass title and sort share the sibling overlay. Keep its space as list
-                            // padding so hiding chrome cannot resize the list or move its anchors.
-                            showHeader = !immersiveVideoContentChromeEnabled && !liquidGlassEnabled,
-                            floatingHeaderContentPaddingPx = if (immersiveVideoContentChromeEnabled || liquidGlassEnabled) {
-                                commentHeaderHeightProvider
-                            } else null,
-                            onSearchClick = { showCommentSearchSheet = true },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (immersiveVideoContentChromeEnabled) {
-            // 顶部标签与评论标题/排序共用同一张渐进模糊材质，避免两个独立渐变
-            // 在相邻边界重新起算而形成断层。
-            // 液态玻璃开启时，播放器折叠/隐藏后 chrome 仍对滚动中的评论内容做
-            // 模糊采样；关闭时保持原有行为——折叠态使用内容页底色背景层。
-            // 背景与评论栏共用实际可见高度：整行收起时同步缩短，保留排序控件时仍覆盖该行。
-            // 在测量阶段读取连续高度，避免折叠结束后留下整行底色遮住评论。
-            val chromeBlurActive = !isPlayerCollapsed || liquidGlassEnabled
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .videoContentHeight {
-                        val commentFraction = resolveVideoContentCommentChromeHeightFraction(
-                            pagerState.currentPage + pagerState.currentPageOffsetFraction,
-                        )
-                        tabBarVisibleHeightPx() + commentHeaderVisibleHeightPx() * commentFraction
-                    }
-                    .background(
-                        if (isPlayerCollapsed && !liquidGlassEnabled) {
-                            MaterialTheme.colorScheme.surface
-                        } else {
-                            Color.Transparent
-                        }
-                    )
-                    .biliPaiProgressiveTopBlur(
-                        backdrop = videoContentMiuixBackdrop,
-                        enabled = progressiveCommentHeaderEnabled && chromeBlurActive,
-                        surfaceColor = Color.Transparent,
-                    )
-                    .topSolidProgressiveFade(
-                        surfaceColor = MaterialTheme.colorScheme.surface,
-                        enabled = solidProgressiveCommentHeaderEnabled && chromeBlurActive,
+                        settleAnimationSpec = tabSwipeSettleAnimationSpec,
+                        exposePageActions = false,
                     ),
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .wrapContentHeight(),
-            contentAlignment = Alignment.TopStart,
-        ) {
-            VideoContentTabBar(
-                tabs = tabs,
-                // 玻璃外壳对齐 UP 头像：MD3 为 16dp，Miuix 为 12dp；原生保留默认布局。
-                liquidGlassAlignShellStart = true,
-                liquidGlassTabsOffsetX = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) (-4).dp else 0.dp,
-                measurementLabels = listOf(
-                    "简介",
-                    if (showVideoDetailCommentCount) {
-                        "评论 ${FormatUtils.formatStat(info.stat.reply.coerceAtLeast(0).toLong())}"
-                    } else "评论",
-                ),
-                replyCount = replyCount,
-                selectedTabIndex = pagerState.currentPage,
-                onTabSelected = onTabSelected,
-                sortMode = sortMode,
-                onSortModeChange = onSortModeChange,
-                onDanmakuSendClick = onDanmakuSendClick,
-                danmakuEnabled = danmakuEnabled,
-                onDanmakuToggle = onDanmakuToggle,
-                tabSwipeModifier = Modifier.verticalPriorityHorizontalPagerSwipe(
-                    state = pagerState,
-                    enabled = shouldEnableVideoContentHorizontalPagerSwipe(
-                        currentPage = pagerState.currentPage,
-                        commentPageIndex = 1,
-                        isPagerScrollInProgress = pagerState.isScrollInProgress,
-                    ),
-                    forceVerticalPriority = liquidGlassEnabled,
-                    dragInteractionSource = contentPagerInteractions,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight(unbounded = tabBarMaxHeightPx > 0f)
-                    .onSizeChanged { size ->
-                        val measured = size.height.toFloat()
-                        if (measured > 0f &&
-                            (tabBarMaxHeightPx <= 0f || commentHeaderCollapsePx <= 0.5f)
-                        ) {
-                            tabBarMaxHeightPx = measured
-                        }
-                    },
-                isPlayerCollapsed = isPlayerCollapsed,
-                miuixBackdrop = videoContentMiuixBackdrop,
-                indicatorPositionProvider = {
-                    pagerState.tabIndicatorPosition
-                },
-                isScrollInProgressProvider = { pagerState.isScrollInProgress },
-                isPagerDraggingProvider = { nativePagerDragHeld || customPagerDragHeld },
-                pagerTargetPositionProvider = { pagerState.targetPage.toFloat() },
-            )
-        }
-
-        // Keep the glass dock outside the backdrop capture subtree to avoid recursive RenderNode
-        // sampling, while translating it with the comment page's actual pager position.
-        if (liquidGlassEnabled || immersiveVideoContentChromeEnabled) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .videoContentTopPadding(tabBarVisibleHeightPx)
-                    // 排序/搜索行由开关决定是否随折叠收起；关闭开关时整行保留，
-                    // 仅标题文字按折叠进度隐藏。
-                    .then(
-                        if (tabBarScrollHideEnabled) {
-                            Modifier
-                                .videoContentHeight(commentHeaderVisibleHeightPx)
-                                .graphicsLayer {
-                                    clip = commentHeaderCollapseProgress() > 0.001f
-                                }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .graphicsLayer {
-                        translationX = pagerState.getOffsetDistanceInPages(1) * size.width
-                    },
-            ) {
-                VideoCommentFloatingHeader(
-                    count = replyCount,
-                    sortMode = sortMode,
-                    onSortModeChange = onSortModeChange,
-                    onSearchClick = { showCommentSearchSheet = true },
-                    backdrop = videoContentMiuixBackdrop,
-                    liquidGlassEnabled = liquidGlassEnabled,
-                    compactTitleTypography = true,
-                    titleCollapseProgress = commentHeaderCollapseProgress,
                     modifier = Modifier
-                        // 子项按自然高度测量、折叠容器只做高度裁剪：否则收起时
-                        // 测量高度被同步压小，形成回环后回顶也无法恢复。
-                        .wrapContentHeight(unbounded = true)
-                        .onSizeChanged { size ->
-                            if (size.height > 0 && commentHeaderHeightPx.floatValue != size.height.toFloat()) {
-                                commentHeaderHeightPx.floatValue = size.height.toFloat()
+                        .fillMaxWidth()
+                        .wrapContentHeight(unbounded = true),
+                    isPlayerCollapsed = isPlayerCollapsed,
+                    miuixBackdrop = videoContentMiuixBackdrop,
+                    indicatorPositionProvider = {
+                        pagerState.tabIndicatorPosition
+                    },
+                    isScrollInProgressProvider = { pagerState.isScrollInProgress },
+                    isPagerDraggingProvider = { pagerDragHeld },
+                    pagerTargetPositionProvider = { pagerState.targetPage.toFloat() },
+                )
+            }
+
+            // Keep the glass dock outside the backdrop capture subtree to avoid recursive RenderNode
+            // sampling, while translating it with the comment page's actual pager position.
+            if (liquidGlassEnabled || immersiveVideoContentChromeEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layoutId(VideoContentChromeSlot.CommentHeader)
+                        // 排序/搜索行由开关决定是否随折叠收起；关闭开关时整行保留，
+                        // 仅标题文字按折叠进度隐藏。
+                        .graphicsLayer {
+                            clip = tabBarScrollHideEnabled && commentHeaderCollapsePx > 0f
+                            translationX = pagerState.getOffsetDistanceInPages(1) * size.width
+                        }
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            chromeMeasurements.commentHeightPx = placeable.height
+                            val visibleHeight = if (tabBarScrollHideEnabled) {
+                                (placeable.height - commentHeaderCollapsePx).roundToInt().coerceAtLeast(0)
+                            } else {
+                                placeable.height
+                            }
+                            layout(placeable.width, visibleHeight) {
+                                placeable.placeRelative(0, 0)
                             }
                         },
-                )
+                ) {
+                    VideoCommentFloatingHeader(
+                        count = replyCount,
+                        sortMode = sortMode,
+                        onSortModeChange = onSortModeChange,
+                        onSearchClick = { showCommentSearchSheet = true },
+                        backdrop = videoContentMiuixBackdrop,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                        compactTitleTypography = true,
+                        titleCollapseProgress = commentHeaderCollapseProgress,
+                        modifier = Modifier
+                            // 子项按自然高度测量、折叠容器只做高度裁剪：否则收起时
+                            // 测量高度被同步压小，形成回环后回顶也无法恢复。
+                            .wrapContentHeight(unbounded = true),
+                    )
+                }
             }
         }
 
@@ -1236,9 +1310,9 @@ internal fun VideoContentSection(
             onClick = {
                 scope.launch {
                     if (pagerState.currentPage == 0) {
-                        introListState.animateScrollToItem(0)
+                        introListState.animateScrollToTop()
                     } else {
-                        commentListState.animateScrollToItem(0)
+                        commentListState.animateScrollToTop()
                     }
                     commentHeaderCollapsePx = 0f
                 }
@@ -1310,7 +1384,8 @@ internal fun VideoContentSection(
             onCreateNoteDraft = {
                 showAiSummarySheet = false
                 onCreateNoteDraftFromAiSummary()
-            }
+            },
+            inlinePanel = true,
         )
 
         VideoNoteListSheet(
@@ -1368,9 +1443,7 @@ internal fun VideoContentSection(
                 onCommentClick = { reply ->
                     onCommentReplyClick(reply)
                 },
-                onSubReplyClick = { rootReply ->
-                    onSubReplyClick(rootReply, 0L)
-                },
+                onSubReplyClick = onSubReplyClick,
                 onDismiss = { showCommentSearchSheet = false },
                 miuixBackdrop = videoContentMiuixBackdrop,
             )
@@ -1387,6 +1460,7 @@ private fun VideoIntroTab(
     relatedVideos: List<RelatedVideo>,
     relatedLoadState: VideoPlaybackUiState.RelatedLoadState,
     relatedContentReady: Boolean = true,
+    detailRelatedVisibility: DetailRelatedVisibility,
     currentPageIndex: Int,
     followingMids: Set<Long>,
     videoTags: List<VideoTag>,
@@ -1430,6 +1504,8 @@ private fun VideoIntroTab(
     aiSummaryPrompt: com.android.purebilibili.feature.video.viewmodel.AiSummaryPromptState? = null,
     onShowAiSummarySheet: () -> Unit = {},
     onShowNoteListSheet: () -> Unit = {},
+    bgmInfo: BgmInfo? = null,
+    bgmInfoList: List<BgmInfo> = emptyList(),
     onTimestampClick: ((Long) -> Unit)? = null,
     onBgmClick: (BgmInfo) -> Unit = {},
     sponsorVideoLabel: String = "",
@@ -1438,7 +1514,11 @@ private fun VideoIntroTab(
     showInteractionActions: Boolean = true,
     animateVideoDetailLayout: Boolean = true,
 ) {
-    val visibleRelatedVideos = relatedVideos
+    val visibleRelatedVideos = if (detailRelatedVisibility == DetailRelatedVisibility.VISIBLE) {
+        relatedVideos
+    } else {
+        emptyList()
+    }
     val relatedRows = remember(visibleRelatedVideos) {
         chunkRelatedVideosForHomeStyleGrid(visibleRelatedVideos)
     }
@@ -1493,6 +1573,8 @@ private fun VideoIntroTab(
                 aiSummaryPrompt = aiSummaryPrompt,
                 onShowAiSummarySheet = onShowAiSummarySheet,
                 onShowNoteListSheet = onShowNoteListSheet,
+                bgmInfo = bgmInfo,
+                bgmInfoList = bgmInfoList,
                 relatedVideos = relatedVideos,
                 onlineCount = onlineCount,
                 showOnlineCount = showOnlineCount,
@@ -1508,6 +1590,11 @@ private fun VideoIntroTab(
 
         // Keep loaded rows and their keys even while expensive images/shared bounds wait
         // for the entry handoff. Network loading uses the same card geometry per lazy row.
+        // 设置未读到时先不画骨架，避免已关闭的用户看到一闪而过的推荐区；
+        // 关闭时整块不渲染，也不再显示「暂无相关推荐」这类占位文案。
+        if (detailRelatedVisibility != DetailRelatedVisibility.VISIBLE) {
+            return@RelatedVideoList
+        }
         if (visibleRelatedVideos.isEmpty() &&
             (!relatedContentReady || relatedLoadState == VideoPlaybackUiState.RelatedLoadState.LOADING)
         ) {
@@ -1576,6 +1663,7 @@ private fun VideoIntroTab(
 internal fun VideoCommentTab(
     listState: LazyListState,
     modifier: Modifier,
+    bvid: String = "",
     upMid: Long,
     maxTimestampMs: Long?,
     replies: List<ReplyItem>,
@@ -1621,6 +1709,7 @@ internal fun VideoCommentTab(
     floatingHeaderContentPadding: Dp = 0.dp,
     onSearchClick: (() -> Unit)? = null,
     pullToRefreshEnabled: Boolean = true,
+    pullToRefreshFromTopOnly: Boolean = false,
     pinnedReplyIds: Set<Long> = emptySet(),
     paginationPage: Int = 1,
     floatingHeaderContentPaddingPx: (() -> Float)? = null,
@@ -1691,11 +1780,24 @@ internal fun VideoCommentTab(
                 videoContentAdditionalTopPadding(contentPadding, floatingHeaderContentPadding)
             }
         }
+        val bpxCraftResult by com.android.purebilibili.feature.plugin.bpx.rememberBpxCommunityCraftResult(
+            bvid = bvid,
+            replies = replies,
+        )
+        var bpxShowFoldedReplies by remember(bvid) { mutableStateOf(false) }
+        val foldedReplyIds = remember(bpxCraftResult) {
+            bpxCraftResult?.foldRpids?.toSet().orEmpty()
+        }
+        val effectiveReplies = remember(replies, foldedReplyIds, bpxShowFoldedReplies) {
+            if (foldedReplyIds.isEmpty() || bpxShowFoldedReplies) replies
+            else replies.filterNot { it.rpid in foldedReplyIds }
+        }
         VideoCommentRefreshContainer(
             isRefreshing = isRepliesRefreshing,
             onRefresh = onRefreshReplies,
             enabled = pullToRefreshEnabled,
             contentPadding = commentContentPadding,
+            refreshGestureListState = listState.takeIf { pullToRefreshFromTopOnly },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
@@ -1750,23 +1852,63 @@ internal fun VideoCommentTab(
                     }
                 }
             } else {
+                bpxCraftResult?.pinnedCard?.let { pinned ->
+                    item(key = "bpx_community_pinned_card", contentType = "bpx_community_pinned") {
+                        com.android.purebilibili.feature.plugin.bpx.BpxCommentPinnedCard(
+                            card = pinned,
+                            onTimestampClick = onTimestampClick,
+                        )
+                    }
+                }
+                if (foldedReplyIds.isNotEmpty() && !bpxShowFoldedReplies && effectiveReplies.size < replies.size) {
+                    val foldedCount = replies.size - effectiveReplies.size
+                    item(key = "bpx_community_folded_bar", contentType = "bpx_community_folded") {
+                        com.android.purebilibili.core.ui.components.AppSurface(
+                            onClick = { bpxShowFoldedReplies = true },
+                            shape = com.android.purebilibili.core.ui.AppShapes.container(com.android.purebilibili.core.ui.ContainerLevel.Chip),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            AppText(
+                                text = "已由扩展温和折叠 $foldedCount 条刷屏评论 · 点击展开",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = commentAppearance.secondaryTextColor,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
                 items(
-                    items = replies,
+                    items = effectiveReplies,
                     key = { it.rpid },
                     contentType = { resolveReplyItemContentType(it) }
                 ) { reply ->
                     // [新增] 使用 DissolvableVideoCard 包裹
+                    val menuCallbacks = remember(onReportComment, onCheckCommentFraud, onToggleTopComment) {
+                        ReplyMenuCallbacks(
+                            onReport = { item, reason -> onReportComment(item.rpid, reason) },
+                            onCheckFraud = onCheckCommentFraud,
+                            onToggleTop = onToggleTopComment,
+                        )
+                    }
+                    val menuBindings = resolveReplyMenuBindings(
+                        item = reply,
+                        currentMid = currentMid,
+                        upMid = upMid,
+                        pinnedReplyIds = pinnedReplyIds,
+                        callbacks = menuCallbacks,
+                    )
                     com.android.purebilibili.core.ui.animation.MaybeDissolvableVideoCard(
                         isDissolving = reply.rpid in dissolvingIds,
                         onDissolveComplete = { onDeleteComment(reply.rpid) },
                         cardId = "comment_${reply.rpid}",
-                        // 小间距防止裁剪；animateItem 放在最前，保证位移/淡入淡出作用于整个槽位。
+                        // 小间距防止裁剪；淡入淡出作用于整个评论槽位。
                         modifier = videoCommentItemModifier().padding(bottom = 1.dp)
                     ) {
                         ReplyItemView(
                             showUpFlag = showUpFlag,
                             item = reply,
-                            isPinned = reply.rpid in pinnedReplyIds,
+                            isPinned = menuBindings.isPinned,
                             upMid = upMid,
                             emoteMap = emoteMap,
                             avatarListState = listState.takeIf { avatarPushEnabled },
@@ -1783,13 +1925,9 @@ internal fun VideoCommentTab(
                             onLikeClick = { onCommentLike(reply.rpid) },
                             onHateClick = { onCommentHate(reply.rpid) },
                             onReplyClick = { onCommentReplyClick(reply) },
-                            onReportClick = { reason -> onReportComment(reply.rpid, reason) },
-                            canToggleTop = shouldShowReplyTopAction(
-                                currentMid = currentMid,
-                                upMid = upMid,
-                                item = reply
-                            ),
-                            onToggleTopClick = { onToggleTopComment(reply) },
+                            onReportClick = menuBindings.onReportClick,
+                            canToggleTop = menuBindings.canToggleTop,
+                            onToggleTopClick = menuBindings.onToggleTopClick,
                             // [修复] 正确传递点赞状态 (API数据 或 本地乐观更新)
                             isLiked = reply.rpid in likedComments,
                             isHated = reply.rpid in hatedComments,
@@ -1797,9 +1935,7 @@ internal fun VideoCommentTab(
                             onDeleteClick = if (currentMid > 0 && reply.mid == currentMid) {
                                 { onDissolveStart(reply.rpid) }
                             } else null,
-                            onCheckFraudClick = if (currentMid > 0 && reply.mid == currentMid) {
-                                { onCheckCommentFraud(reply) }
-                            } else null,
+                            onCheckFraudClick = menuBindings.onCheckFraudClick,
                             // [新增] URL 点击跳转
                             onUrlClick = onCommentUrlClick,
                             // [新增] 头像点击
@@ -1856,6 +1992,7 @@ internal fun LandscapeCommentPanel(
     onUpClick: (Long) -> Unit,
     onSubReplyClick: (ReplyItem, Long) -> Unit,
     onCommentReplyClick: (ReplyItem) -> Unit,
+    onRootCommentClick: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onRefreshReplies: () -> Unit,
     onDeleteComment: (Long) -> Unit,
@@ -1876,6 +2013,7 @@ internal fun LandscapeCommentPanel(
     modifier: Modifier = Modifier,
     paginationPage: Int = 1,
     pageControl: com.android.purebilibili.data.model.response.ReplyPageControl? = null,
+    pinnedReplyIds: Set<Long> = emptySet(),
 ) {
     var previewImages by remember { mutableStateOf(emptyList<String>()) }
     var previewInitialIndex by remember { mutableIntStateOf(0) }
@@ -1883,6 +2021,10 @@ internal fun LandscapeCommentPanel(
     var previewTextContent by remember { mutableStateOf<ImagePreviewTextContent?>(null) }
     var showImagePreview by remember { mutableStateOf(false) }
     var showCommentSearchSheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val showVideoDetailCommentCount by remember(context) {
+        SettingsManager.getShowVideoDetailCommentCount(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     val density = LocalDensity.current
     val panelHeaderHeightPx = remember(density) { mutableFloatStateOf(with(density) { 48.dp.toPx() }) }
     val panelHeaderHeightProvider = remember(panelHeaderHeightPx) { { panelHeaderHeightPx.floatValue } }
@@ -1919,7 +2061,11 @@ internal fun LandscapeCommentPanel(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AppText(
-                            "评论 $replyCount",
+                            if (showVideoDetailCommentCount && replyCount > 0) {
+                                "评论 ${FormatUtils.formatStat(replyCount.toLong())}"
+                            } else {
+                                "评论"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
@@ -1951,98 +2097,121 @@ internal fun LandscapeCommentPanel(
                         }
                     }
                 }
-                if (threadContent != null) {
-                    Column(Modifier.fillMaxSize()) {
-                        panelHeader(Modifier)
-                        threadContent { images, index, rect, textContent ->
-                            previewImages = images
-                            previewInitialIndex = index
-                            previewSourceRect = rect
-                            previewTextContent = textContent
-                            showImagePreview = true
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        if (threadContent != null) {
+                            Column(Modifier.fillMaxSize()) {
+                                panelHeader(Modifier)
+                                threadContent { images, index, rect, textContent ->
+                                    previewImages = images
+                                    previewInitialIndex = index
+                                    previewSourceRect = rect
+                                    previewTextContent = textContent
+                                    showImagePreview = true
+                                }
+                            }
+                        } else {
+                            // 标题栏覆盖列表；排序与评论标题作为一个列表项随滚动移出、回顶出现。
+                            Box(Modifier.fillMaxSize()) {
+                                VideoCommentTab(
+                                    listState = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    bvid = info.bvid,
+                                    upMid = info.owner.mid,
+                                    maxTimestampMs = info.pages.firstOrNull { it.cid == info.cid }?.duration?.times(1000L)
+                                        ?: info.pages.firstOrNull()?.duration?.times(1000L),
+                                    replies = replies,
+                                    pageControl = pageControl,
+                                    pinnedReplyIds = pinnedReplyIds,
+                                    replyCount = replyCount,
+                                    emoteMap = emoteMap,
+                                    isRepliesLoading = isRepliesLoading,
+                                    isRepliesRefreshing = isRepliesRefreshing,
+                                    repliesError = repliesError,
+                                    isRepliesEnd = isRepliesEnd,
+                                    paginationPage = paginationPage,
+                                    voteCard = voteCard,
+                                    onUpClick = onUpClick,
+                                    onSubReplyClick = onSubReplyClick,
+                                    onCommentReplyClick = onCommentReplyClick,
+                                    onLoadMoreReplies = onLoadMoreReplies,
+                                    onRefreshReplies = onRefreshReplies,
+                                    onImagePreview = { images, index, rect, textContent ->
+                                        previewImages = images
+                                        previewInitialIndex = index
+                                        previewSourceRect = rect
+                                        previewTextContent = textContent
+                                        showImagePreview = true
+                                    },
+                                    onTimestampClick = onTimestampClick,
+                                    contentPadding = PaddingValues(bottom = 16.dp),
+                                    currentMid = currentMid,
+                                    showUpFlag = showUpFlag,
+                                    dissolvingIds = dissolvingIds,
+                                    onDeleteComment = onDeleteComment,
+                                    onDissolveStart = onDissolveStart,
+                                    onCommentLike = onCommentLike,
+                                    onCommentHate = onCommentHate,
+                                    likedComments = likedComments,
+                                    hatedComments = hatedComments,
+                                    sortMode = sortMode,
+                                    onSortModeChange = onSortModeChange,
+                                    onCommentUrlClick = onCommentUrlClick,
+                                    onReportComment = onReportComment,
+                                    onToggleTopComment = onToggleTopComment,
+                                    onCheckCommentFraud = onCheckCommentFraud,
+                                    showIdentityDecorations = showIdentityDecorations,
+                                    lightweightCommentRendering = false,
+                                    compactSortHeader = true,
+                                    showHeader = false,
+                                    floatingHeaderContentPaddingPx = panelHeaderHeightProvider,
+                                    scrollingHeader = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            AppText(
+                                                text = "${sortMode.label}评论",
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            CommentSortFilterBar(
+                                                sortMode = sortMode,
+                                                onSortModeChange = selectSortMode,
+                                                onSearchClick = { showCommentSearchSheet = true },
+                                            )
+                                        }
+                                    },
+                                )
+                                panelHeader(
+                                    Modifier
+                                        .onSizeChanged { panelHeaderHeightPx.floatValue = it.height.toFloat() }
+                                        .background(MaterialTheme.colorScheme.surface),
+                                )
+                            }
                         }
                     }
-                } else {
-                    // 标题栏覆盖列表；排序与评论标题作为一个列表项随滚动移出、回顶出现。
-                    Box(Modifier.fillMaxSize()) {
-                        VideoCommentTab(
-                            listState = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            upMid = info.owner.mid,
-                            maxTimestampMs = info.pages.firstOrNull { it.cid == info.cid }?.duration?.times(1000L)
-                                ?: info.pages.firstOrNull()?.duration?.times(1000L),
-                            replies = replies,
-                            pageControl = pageControl,
-                            replyCount = replyCount,
-                            emoteMap = emoteMap,
-                            isRepliesLoading = isRepliesLoading,
-                            isRepliesRefreshing = isRepliesRefreshing,
-                            repliesError = repliesError,
-                            isRepliesEnd = isRepliesEnd,
-                            paginationPage = paginationPage,
-                            voteCard = voteCard,
-                            onUpClick = onUpClick,
-                            onSubReplyClick = onSubReplyClick,
-                            onCommentReplyClick = onCommentReplyClick,
-                            onLoadMoreReplies = onLoadMoreReplies,
-                            onRefreshReplies = onRefreshReplies,
-                            onImagePreview = { images, index, rect, textContent ->
-                                previewImages = images
-                                previewInitialIndex = index
-                                previewSourceRect = rect
-                                previewTextContent = textContent
-                                showImagePreview = true
-                            },
-                            onTimestampClick = onTimestampClick,
-                            contentPadding = PaddingValues(bottom = 16.dp),
-                            currentMid = currentMid,
-                            showUpFlag = showUpFlag,
-                            dissolvingIds = dissolvingIds,
-                            onDeleteComment = onDeleteComment,
-                            onDissolveStart = onDissolveStart,
-                            onCommentLike = onCommentLike,
-                            onCommentHate = onCommentHate,
-                            likedComments = likedComments,
-                            hatedComments = hatedComments,
-                            sortMode = sortMode,
-                            onSortModeChange = onSortModeChange,
-                            onCommentUrlClick = onCommentUrlClick,
-                            onReportComment = onReportComment,
-                            onToggleTopComment = onToggleTopComment,
-                            onCheckCommentFraud = onCheckCommentFraud,
-                            showIdentityDecorations = showIdentityDecorations,
-                            lightweightCommentRendering = false,
-                            compactSortHeader = true,
-                            showHeader = false,
-                            floatingHeaderContentPaddingPx = panelHeaderHeightProvider,
-                            scrollingHeader = {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AppText(
-                                        text = "${sortMode.label}评论",
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    CommentSortFilterBar(
-                                        sortMode = sortMode,
-                                        onSortModeChange = selectSortMode,
-                                        onSearchClick = { showCommentSearchSheet = true },
-                                    )
-                                }
-                            },
-                        )
-                        panelHeader(
-                            Modifier
-                                .onSizeChanged { panelHeaderHeightPx.floatValue = it.height.toFloat() }
-                                .background(MaterialTheme.colorScheme.surface),
-                        )
+                    // 固定入口独占底部空间，列表最后一条评论不会被输入入口覆盖。
+                    // 子评论沿用线程自己的回复入口，避免把回复误发为顶层评论。
+                    if (threadContent == null) {
+                        AppHorizontalDivider()
+                        AppTextButton(
+                            onClick = onRootCommentClick,
+                            modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            com.android.purebilibili.feature.video.ui.components.CommentEntryBarContent(
+                                textColor = AppContentColors.secondaryText(),
+                                iconSize = 20.dp,
+                                iconSpacing = 8.dp,
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }
@@ -2067,9 +2236,7 @@ internal fun LandscapeCommentPanel(
             onCommentClick = { reply ->
                 onCommentReplyClick(reply)
             },
-            onSubReplyClick = { rootReply ->
-                onSubReplyClick(rootReply, 0L)
-            },
+            onSubReplyClick = onSubReplyClick,
             onDismiss = { showCommentSearchSheet = false },
         )
     }
@@ -2116,6 +2283,8 @@ private fun VideoHeaderContent(
     aiSummaryPrompt: com.android.purebilibili.feature.video.viewmodel.AiSummaryPromptState? = null,
     onShowAiSummarySheet: () -> Unit = {},
     onShowNoteListSheet: () -> Unit = {},
+    bgmInfo: BgmInfo? = null,
+    bgmInfoList: List<BgmInfo> = emptyList(),
     relatedVideos: List<RelatedVideo> = emptyList(),
     onTimestampClick: ((Long) -> Unit)? = null,
     onBgmClick: (BgmInfo) -> Unit = {},
@@ -2167,6 +2336,11 @@ private fun VideoHeaderContent(
         VideoTitleWithDesc(
             info = info,
             videoTags = videoTags,
+            bgmList = com.android.purebilibili.feature.video.ui.section.resolveDisplayBgmList(
+                bgmInfo = bgmInfo,
+                bgmInfoList = bgmInfoList,
+                videoTags = videoTags,
+            ),
             sponsorLabel = sponsorVideoLabel,
             transitionEnabled = transitionEnabled,  // 🔗 传递共享元素开关
             isQuickReturnLimitedForSharedElements = isQuickReturnLimitedForSharedElements,
@@ -2209,6 +2383,10 @@ private fun VideoHeaderContent(
                 onFavoriteLongClick = onFavoriteLongClick,
                 onShareClick = onShareClick,
                 showCommentAction = false,
+            )
+            com.android.purebilibili.feature.plugin.bpx.BpxDetailCompanionStrip(
+                info = info,
+                onTimestampClick = onTimestampClick,
             )
         }
 
@@ -2260,6 +2438,7 @@ internal fun VideoContentTabBar(
     isPagerDraggingProvider: (() -> Boolean)? = null,
     pagerTargetPositionProvider: (() -> Float)? = null,
     showDanmakuActions: Boolean = true,
+    showNearbyAction: Boolean = true,
     measurementLabels: List<String>? = null,
     liquidGlassTabsOffsetX: Dp = 0.dp,
     liquidGlassAlignShellStart: Boolean = false,
@@ -2316,12 +2495,15 @@ internal fun VideoContentTabBar(
                 Arrangement.Start
             }
         ) {
+            val tabOptions = remember(tabs, measurementLabels) {
+                tabs.mapIndexed { index, label ->
+                    AppSegmentOption(index, label, measurementLabel = measurementLabels?.getOrNull(index))
+                }
+            }
             AppThemeAdaptiveTabRow(
                 role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
                 centerContent = false,
-                options = tabs.mapIndexed { index, label ->
-                    AppSegmentOption(index, label, measurementLabel = measurementLabels?.getOrNull(index))
-                },
+                options = tabOptions,
                 // Counts have a metadata reservation before comment loading starts. Data arrival
                 // updates text only, rather than starting a second width spring during entry.
                 liquidGlassAnimateLabelWidthChanges = false,
@@ -2352,6 +2534,9 @@ internal fun VideoContentTabBar(
                 isPagerDraggingProvider = isPagerDraggingProvider,
                 pagerTargetPositionProvider = pagerTargetPositionProvider,
             )
+
+            // 设备接力入口已统一收敛在播放器顶栏（TopControlBar）与全屏更多菜单中，
+            // 避免与「简介 / 评论」标签栏右侧同时出现两个相同的设备接力图标。
 
             if (showDanmakuActions && shouldShowVideoContentTabBarDanmakuActions(selectedTabIndex)) {
                 Row(

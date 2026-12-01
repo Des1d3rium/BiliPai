@@ -40,6 +40,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import com.android.purebilibili.core.util.FormatUtils
@@ -47,6 +48,7 @@ import com.android.purebilibili.core.util.FormatUtils
 /**
  * 直播弹幕 UI 模型
  */
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class LiveDanmakuItem(
     val text: String,
@@ -94,6 +96,7 @@ data class LiveDanmakuItem(
     val originRoomId: Long = 0L,
 )
 
+@androidx.compose.runtime.Immutable
 data class LiveChatMessage(
     val sequence: Long,
     val item: LiveDanmakuItem,
@@ -102,6 +105,7 @@ data class LiveChatMessage(
 /**
  * 主播信息
  */
+@androidx.compose.runtime.Immutable
 data class AnchorInfo(
     val uid: Long = 0,
     val uname: String = "",
@@ -113,6 +117,7 @@ data class AnchorInfo(
 /**
  * 直播间信息
  */
+@androidx.compose.runtime.Immutable
 data class RoomInfo(
     val roomId: Long = 0,
     val title: String = "",
@@ -132,12 +137,20 @@ data class RoomInfo(
     val tags: String = ""
 )
 
+/** 高频在线/看过人数统计，与顶层 LivePlayerState 解耦，避免 WebSocket 推送引发整个直播间和播放器重组。 */
+@androidx.compose.runtime.Immutable
+data class LiveRoomDynamicStats(
+    val watchedText: String = "",
+    val onlineRankText: String = "",
+)
+
 /**
  * 直播播放器 UI 状态
  */
 sealed class LivePlayerState {
     object Loading : LivePlayerState()
     
+    @androidx.compose.runtime.Immutable
     data class Success(
         val playUrl: String,
         val allPlayUrls: List<String> = emptyList(),  //  [新增] 所有可用的 CDN URL（用于故障转移）
@@ -172,10 +185,16 @@ class LivePlayerViewModel : ViewModel() {
     companion object {
         private const val MAX_PLAYBACK_RELOAD_ATTEMPTS = 1
         private const val MAX_ACTIVE_SUPER_CHAT_ITEMS = 100
+        private const val MAX_CHAT_HISTORY_ITEMS = 200
+        private const val CHAT_HISTORY_PUBLISH_INTERVAL_MS = 50L
     }
     
     private val _uiState = MutableStateFlow<LivePlayerState>(LivePlayerState.Loading)
     val uiState = _uiState.asStateFlow()
+    private val _liveRoomStats = MutableStateFlow(LiveRoomDynamicStats())
+    val liveRoomStats = _liveRoomStats.asStateFlow()
+    private val _switchingAudioOnly = MutableStateFlow(false)
+    val switchingAudioOnly = _switchingAudioOnly.asStateFlow()
     
     // 直播弹幕流 (UI 观察此流进行渲染)
     private val _danmakuFlow = MutableSharedFlow<LiveDanmakuItem>(
@@ -186,8 +205,10 @@ class LivePlayerViewModel : ViewModel() {
 
     private val _chatHistory = MutableStateFlow<List<LiveChatMessage>>(emptyList())
     val chatHistory = _chatHistory.asStateFlow()
+    // 实时消息、预加载和设置在主线程更新同一份历史，发布时才复制为 UI 快照。
+    private val recentChatMessages = ArrayDeque<LiveChatMessage>(MAX_CHAT_HISTORY_ITEMS)
     private var nextChatSequence = 0L
-    private val chatHistoryLock = Any()
+    private var chatHistoryPublishJob: Job? = null
 
     private val _superChatItems = MutableStateFlow<List<LiveDanmakuItem>>(emptyList())
     val superChatItems = _superChatItems.asStateFlow()
@@ -207,6 +228,8 @@ class LivePlayerViewModel : ViewModel() {
 
     private val _emoticonPackages = MutableStateFlow<List<LiveEmoticonPackage>>(emptyList())
     val emoticonPackages = _emoticonPackages.asStateFlow()
+    private val emptyMessageEmoteResolver = LiveMessageEmoteResolver(emptyList())
+    private var messageEmoteResolver = emptyMessageEmoteResolver
 
     private val _shieldInfo = MutableStateFlow<LiveShieldInfo?>(null)
     val shieldInfo = _shieldInfo.asStateFlow()
@@ -219,6 +242,8 @@ class LivePlayerViewModel : ViewModel() {
     private var danmakuClient: com.android.purebilibili.core.network.socket.LiveDanmakuClient? = null
     private var livePlaybackRequested = true
     private var liveStreamLoadJob: Job? = null
+    private var liveRoomInfoJob: Job? = null
+    private var followingMutationVersion = 0L
     private var danmakuConnectJob: Job? = null
     private var danmakuCollectJob: Job? = null
     private var liveHeartbeatJob: Job? = null
@@ -272,9 +297,15 @@ class LivePlayerViewModel : ViewModel() {
         qn: Int,
         showLoading: Boolean,
         reconnectDanmaku: Boolean,
-        refreshEmoticons: Boolean
-    ) {
-        pauseLiveHeartbeat()
+        refreshEmoticons: Boolean,
+        audioOnly: Boolean = currentAudioOnly,
+    ): Job {
+        val changingAudioMode = audioOnly != currentAudioOnly
+        if (!changingAudioMode) pauseLiveHeartbeat()
+        fun handleLoadFailure(message: String) {
+            if (changingAudioMode) _events.tryEmit(LivePlayerEvent.Toast(message))
+            else _uiState.value = LivePlayerState.Error(message)
+        }
         if (currentRoomId != roomId) {
             _voteSnapshot.value = LiveVoteSnapshot()
             clearChatHistory()
@@ -288,6 +319,7 @@ class LivePlayerViewModel : ViewModel() {
             _shieldInfo.value = null
             danmakuFilter = LiveDanmakuFilterPolicy()
             shieldRequestGeneration++
+            messageEmoteResolver = emptyMessageEmoteResolver
             _emoticonPackages.value = emptyList()
             currentUid = 0
             resolvedPlayback = null
@@ -301,8 +333,9 @@ class LivePlayerViewModel : ViewModel() {
         CrashReporter.markLivePlaybackStage("load_stream_request")
         
         liveStreamLoadJob?.cancel()
-        val audioOnly = currentAudioOnly
-        liveStreamLoadJob = viewModelScope.launch {
+        if (!changingAudioMode) liveRoomInfoJob?.cancel()
+        val loadJob = viewModelScope.launch {
+            val startedAtMs = android.os.SystemClock.elapsedRealtime()
             if (showLoading) {
                 _uiState.value = LivePlayerState.Loading
                 CrashReporter.markLivePlaybackStage("load_stream_loading")
@@ -322,250 +355,278 @@ class LivePlayerViewModel : ViewModel() {
             }
             currentRequestedQuality = effectiveQn
 
-            // 并行加载直播流、初始化信息和直播间详情
-            val playUrlDeferred = async {
-                LiveRepository.getLivePlayUrlWithQuality(
-                    roomId = roomId,
-                    qn = effectiveQn,
-                    onlyAudio = audioOnly
-                )
-            }
-            val roomInitDeferred = async {
-                try {
-                    NetworkModule.api.getLiveRoomInit(roomId)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    e.printStackTrace()
-                    null
-                }
-            }
-            val roomDetailDeferred = async { 
-                try { 
-                    NetworkModule.api.getLiveRoomDetail(roomId) 
-                } catch (e: Exception) { 
-                    if (e is CancellationException) throw e
-                    e.printStackTrace()
-                    null 
-                } 
-            }
-            val roomH5Deferred = async {
-                LiveRepository.getRoomH5Info(roomId).getOrNull()
-            }
-            val redPocketDeferred = async {
-                LiveRepository.getLiveRedPocketInfo(roomId).getOrNull()
-            }
-            val danmakuPermissionDeferred = async {
-                LiveRepository.getLiveDanmakuPermission(roomId).getOrNull()
-            }
-            val voteSnapshotDeferred = async {
-                LiveRepository.getLiveVoteSnapshot(roomId).getOrNull()
-            }
-            
-            val playUrlResult = playUrlDeferred.await()
-            val roomInitResponse = roomInitDeferred.await()
-            val roomDetailResponse = roomDetailDeferred.await()
-            val roomH5Snapshot = roomH5Deferred.await()
-            val redPocketInfo = redPocketDeferred.await()
-            val danmakuPermission = danmakuPermissionDeferred.await() ?: LiveDanmakuPermission()
-            voteSnapshotDeferred.await()?.let { _voteSnapshot.value = it }
-            currentCoroutineContext().ensureActive()
-            val roomInitData = roomInitResponse?.takeIf { it.code == 0 }?.data
-            val playData = playUrlResult.getOrNull()
-            val realRoomId = playData?.roomId?.takeIf { it > 0L }
-                ?: roomInitData?.roomId?.takeIf { it > 0L }
-                ?: roomId
-            currentRoomId = realRoomId
-
-            // 进房上报（登录态，写入直播观看历史；每房间一次）
-            if (roomEntryReportedFor != realRoomId && (TokenManager.midCache ?: 0L) > 0L) {
-                roomEntryReportedFor = realRoomId
-                launch { LiveRepository.reportRoomEntry(realRoomId) }
-            }
-            
-            currentUid = playData?.uid?.takeIf { it > 0L } ?: roomInitData?.uid ?: 0L
-            var roomInfo = RoomInfo(
-                roomId = realRoomId,
-                liveStatus = playData?.liveStatus ?: roomInitData?.liveStatus ?: 0,
-                liveStartTime = playData?.liveTime?.takeIf { it > 0L } ?: roomInitData?.liveTime ?: 0L,
-                isPortrait = playData?.isPortrait ?: roomInitData?.isPortrait ?: false
+            // 播放身份由取流响应确认；附属信息不参与首播成功或失败的判定。
+            val playUrlResult = LiveRepository.getLivePlayUrlWithQuality(
+                roomId = roomId,
+                qn = effectiveQn,
+                onlyAudio = audioOnly
             )
-            var anchorInfo = AnchorInfo(uid = currentUid)
-            var isFollowing = false
-
-            val roomData = roomDetailResponse?.data?.roomInfo
-            val anchorData = roomDetailResponse?.data?.anchorInfo
-            
-            // 如果主要 API 失败或缺少主播信息，尝试 Fallback 方案
-            if (roomDetailResponse?.code != 0 || anchorData == null) {
-                com.android.purebilibili.core.util.Logger.w("LivePlayerVM", "🔴 LiveRoomDetail failed or empty. Starting Fallback...")
-                try {
-                    // 1. 获取基础房间信息 (为了拿到 UID 和 在线人数)
-                    val roomInfoResp = NetworkModule.api.getRoomInfo(roomId)
-                    if (roomInfoResp.code == 0 && roomInfoResp.data != null) {
-                        val checkedRoomInfoRespData = requireNotNull(roomInfoResp.data)
-                        val basicInfo = checkedRoomInfoRespData
-                        currentUid = basicInfo.uid
-                        
-                        // 临时构建 RoomInfo
-                        roomInfo = RoomInfo(
-                            roomId = basicInfo.room_id.takeIf { it > 0L } ?: realRoomId,
-                            title = basicInfo.title,
-                            online = basicInfo.online,
-                            liveStatus = roomInitData?.liveStatus ?: basicInfo.liveStatus,
-                            liveStartTime = roomInitData?.liveTime ?: 0,
-                            isPortrait = roomInitData?.isPortrait ?: false,
-                            areaName = basicInfo.areaName
-                        )
-                        
-                        // 2. 根据 UID 获取用户卡片 (为了拿到头像和名字)
-                        if (currentUid > 0) {
-                            val cardResp = NetworkModule.api.getUserCard(currentUid)
-                            val cardData = cardResp.data
-                            val card = cardData?.card
-                            if (cardResp.code == 0 && cardData != null && card != null) {
-                                anchorInfo = AnchorInfo(
-                                    uid = currentUid,
-                                    uname = card.name,
-                                    face = card.face,
-                                    followers = cardData.follower.toLong(),
-                                    officialTitle = card.Official?.title ?: ""
-                                )
-                                com.android.purebilibili.core.util.Logger.d("LivePlayerVM", "🔴 Fallback success: fetched anchor ${card.name}")
+            currentCoroutineContext().ensureActive()
+            val playData = playUrlResult.getOrElse { error ->
+                handleLoadFailure(error.message ?: "加载失败")
+                CrashReporter.markLivePlaybackStage("load_stream_failed")
+                CrashReporter.reportLiveError(roomId, "load_stream_failed", error.message ?: "load failed", error)
+                return@launch
+            }
+            val realRoomId = playData.roomId.takeIf { it > 0L } ?: roomId
+            currentRoomId = realRoomId
+            currentUid = playData.uid
+            val initialRoomInfo = RoomInfo(
+                roomId = realRoomId,
+                liveStatus = playData.liveStatus ?: 0,
+                liveStartTime = playData.liveTime,
+                isPortrait = playData.isPortrait ?: false
+            )
+            val previous = _uiState.value as? LivePlayerState.Success
+            val publishedRoomInfo = previous?.roomInfo?.takeIf { it.roomId == realRoomId } ?: initialRoomInfo
+            if (!publishResolvedPlayback(
+                    data = playData,
+                    requestedQn = effectiveQn,
+                    roomInfo = publishedRoomInfo,
+                    anchorInfo = previous?.anchorInfo?.takeIf { it.uid == currentUid } ?: AnchorInfo(uid = currentUid),
+                    isFollowing = previous?.isFollowing ?: false,
+                    redPocketInfo = previous?.redPocketInfo,
+                    danmakuPermission = previous?.danmakuPermission ?: LiveDanmakuPermission(),
+                    audioOnly = audioOnly,
+                )
+            ) {
+                handleLoadFailure("无法获取直播流地址")
+                CrashReporter.markLivePlaybackStage("stream_url_empty")
+                return@launch
+            }
+            CrashReporter.markLivePlaybackStage("stream_url_ready")
+            com.android.purebilibili.core.util.Logger.d(
+                "LiveStartup", "room=$realRoomId stage=stream_ready elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAtMs}"
+            )
+            if (reconnectDanmaku) startLiveDanmaku(realRoomId)
+            val followingVersion = followingMutationVersion
+            // 房间资料任务独立于切画质取流，避免首播后马上切画质永久丢失详情。
+            if (changingAudioMode) liveRoomInfoJob?.cancel()
+            liveRoomInfoJob = viewModelScope.launch {
+                if (refreshEmoticons) {
+                    launch(Dispatchers.IO) {
+                        LiveRepository.getLiveEmoticonPackages(realRoomId).onSuccess { packages ->
+                            val resolver = LiveMessageEmoteResolver(packages)
+                            val urls = packages.flatMap { it.items }
+                                .filter { it.emoji.isNotBlank() && it.url.isNotBlank() }
+                                .associate { it.emoji to it.url }
+                            val published = withContext(Dispatchers.Main.immediate) {
+                                if (currentRoomId != realRoomId) return@withContext false
+                                messageEmoteResolver = resolver
+                                _emoticonPackages.value = packages
+                                true
+                            }
+                            if (published) {
+                                com.android.purebilibili.feature.live.components.DanmakuEmoticonMapper.update(urls)
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    e.printStackTrace()
-                }
-            }
-            
-            // 如果主要 API 成功，或者 Fallback 失败但至少有部分数据
-            if (anchorData != null || anchorInfo.uid > 0 || roomData != null) {
-                 // 优先使用 LiveRoomDetail 的数据（如果不为空）
-                 if (roomDetailResponse?.code == 0 && roomDetailResponse.data != null) {
-                     val checkedRoomDetailResponseData = requireNotNull(roomDetailResponse.data)
-                     val data = checkedRoomDetailResponseData
-                     currentUid = data.roomInfo?.uid?.takeIf { it > 0L } ?: currentUid
-                     
-                     roomInfo = RoomInfo(
-                        roomId = data.roomInfo?.roomId?.takeIf { it > 0L } ?: realRoomId,
-                        title = data.roomInfo?.title ?: roomInfo.title,
-                        cover = data.roomInfo?.cover ?: roomH5Snapshot?.cover ?: roomInfo.cover,
-                        areaName = data.roomInfo?.areaName ?: roomInfo.areaName,
-                        parentAreaName = data.roomInfo?.parentAreaName ?: "",
-                        online = data.watchedShow?.num ?: data.roomInfo?.online ?: roomH5Snapshot?.online ?: roomInfo.online,
-                        liveStatus = playData?.liveStatus ?: roomInitData?.liveStatus ?: data.roomInfo?.liveStatus ?: roomInfo.liveStatus,
-                        liveStartTime = playData?.liveTime?.takeIf { it > 0L } ?: roomInitData?.liveTime ?: data.roomInfo?.liveStartTime ?: roomH5Snapshot?.liveStartTime ?: 0,
-                        isPortrait = playData?.isPortrait ?: roomInitData?.isPortrait ?: (data.roomInfo?.liveScreenType == 1),
-                        background = data.roomInfo?.background ?: roomH5Snapshot?.appBackground.orEmpty(),
-                        watchedText = data.watchedShow?.textLarge ?: data.watchedShow?.textSmall ?: roomH5Snapshot?.watchedText.orEmpty(),
-                        description = data.roomInfo?.description ?: "",
-                        tags = data.roomInfo?.tags ?: ""
-                     )
-                     
-                     anchorInfo = AnchorInfo(
-                        uid = currentUid,
-                        uname = data.anchorInfo?.baseInfo?.uname ?: "主播",
-                        face = data.anchorInfo?.baseInfo?.face ?: "",
-                        followers = data.anchorInfo?.relationInfo?.attention ?: 0,
-                        officialTitle = data.anchorInfo?.baseInfo?.officialInfo?.title ?: ""
-                     )
-                 }
-
-                if (roomH5Snapshot != null) {
-                    roomInfo = roomInfo.copy(
-                        roomId = roomInfo.roomId.takeIf { it > 0L } ?: roomH5Snapshot.roomId,
-                        title = roomInfo.title.ifBlank { roomH5Snapshot.title },
-                        cover = roomInfo.cover.ifBlank { roomH5Snapshot.cover },
-                        online = roomInfo.online.takeIf { it > 0 } ?: roomH5Snapshot.online,
-                        liveStartTime = roomInfo.liveStartTime.takeIf { it > 0L } ?: roomH5Snapshot.liveStartTime,
-                        background = roomInfo.background.ifBlank { roomH5Snapshot.appBackground },
-                        appBackground = roomH5Snapshot.appBackground,
-                        watchedText = roomInfo.watchedText.ifBlank { roomH5Snapshot.watchedText }
-                    )
-                    anchorInfo = anchorInfo.copy(
-                        uname = anchorInfo.uname.ifBlank { roomH5Snapshot.anchorName },
-                        face = anchorInfo.face.ifBlank { roomH5Snapshot.anchorFace }
-                    )
                 }
 
-                // 检查关注状态 (通用逻辑)
-                if (currentUid > 0) {
+                val roomDetailDeferred = async {
                     try {
-                        val relationResp = NetworkModule.api.getRelation(currentUid)
-                        if (relationResp.code == 0 && relationResp.data != null) {
-                            val checkedRelationRespData = requireNotNull(relationResp.data)
-                            isFollowing = checkedRelationRespData.isFollowing
+                        NetworkModule.api.getLiveRoomDetail(realRoomId)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        e.printStackTrace()
+                        null
+                    }
+                }
+                val roomH5Deferred = async {
+                    LiveRepository.getRoomH5Info(realRoomId, roomIdResolved = true).getOrNull()
+                }
+                launch {
+                    val info = LiveRepository.getLiveRedPocketInfo(realRoomId, roomIdResolved = true).getOrNull()
+                    currentCoroutineContext().ensureActive()
+                    _uiState.update { current ->
+                        if (current is LivePlayerState.Success && current.roomInfo.roomId == realRoomId) {
+                            current.copy(redPocketInfo = info)
+                        } else current
+                    }
+                }
+                launch {
+                    LiveRepository.getLiveDanmakuPermission(realRoomId, roomIdResolved = true).onSuccess { permission ->
+                        currentCoroutineContext().ensureActive()
+                        _uiState.update { current ->
+                            if (current is LivePlayerState.Success && current.roomInfo.roomId == realRoomId) {
+                                current.copy(danmakuPermission = permission)
+                            } else current
+                        }
+                    }
+                }
+                launch {
+                    LiveRepository.getLiveVoteSnapshot(realRoomId, roomIdResolved = true).onSuccess { vote ->
+                        currentCoroutineContext().ensureActive()
+                        _voteSnapshot.value = vote
+                    }
+                }
+                val roomDetailResponse = roomDetailDeferred.await()
+                val roomH5Snapshot = roomH5Deferred.await()
+                currentCoroutineContext().ensureActive()
+                // 进房上报（登录态，写入直播观看历史；每房间一次）
+                if (roomEntryReportedFor != realRoomId && (TokenManager.midCache ?: 0L) > 0L) {
+                    roomEntryReportedFor = realRoomId
+                    launch { LiveRepository.reportRoomEntry(realRoomId) }
+                }
+
+                var roomInfo = RoomInfo(
+                    roomId = realRoomId,
+                    liveStatus = playData.liveStatus ?: 0,
+                    liveStartTime = playData.liveTime,
+                    isPortrait = playData.isPortrait ?: false
+                )
+                var anchorInfo = AnchorInfo(uid = currentUid)
+                var isFollowing = false
+
+                val roomData = roomDetailResponse?.data?.roomInfo
+                val anchorData = roomDetailResponse?.data?.anchorInfo
+
+                // 如果主要 API 失败或缺少主播信息，尝试 Fallback 方案
+                if (roomDetailResponse?.code != 0 || anchorData == null) {
+                    com.android.purebilibili.core.util.Logger.w("LivePlayerVM", "🔴 LiveRoomDetail failed or empty. Starting Fallback...")
+                    try {
+                        // 1. 获取基础房间信息 (为了拿到 UID 和 在线人数)
+                        val roomInfoResp = NetworkModule.api.getRoomInfo(realRoomId)
+                        if (roomInfoResp.code == 0 && roomInfoResp.data != null) {
+                            val checkedRoomInfoRespData = requireNotNull(roomInfoResp.data)
+                            val basicInfo = checkedRoomInfoRespData
+                            currentUid = basicInfo.uid
+
+                            // 临时构建 RoomInfo
+                            roomInfo = RoomInfo(
+                                roomId = basicInfo.room_id.takeIf { it > 0L } ?: realRoomId,
+                                title = basicInfo.title,
+                                online = basicInfo.online,
+                                liveStatus = playData.liveStatus ?: basicInfo.liveStatus,
+                                liveStartTime = playData.liveTime,
+                                isPortrait = playData.isPortrait ?: false,
+                                areaName = basicInfo.areaName
+                            )
+
+                            // 2. 根据 UID 获取用户卡片 (为了拿到头像和名字)
+                            if (currentUid > 0) {
+                                val cardResp = NetworkModule.api.getUserCard(currentUid)
+                                val cardData = cardResp.data
+                                val card = cardData?.card
+                                if (cardResp.code == 0 && cardData != null && card != null) {
+                                    anchorInfo = AnchorInfo(
+                                        uid = currentUid,
+                                        uname = card.name,
+                                        face = card.face,
+                                        followers = cardData.follower.toLong(),
+                                        officialTitle = card.Official?.title ?: ""
+                                    )
+                                    com.android.purebilibili.core.util.Logger.d("LivePlayerVM", "🔴 Fallback success: fetched anchor ${card.name}")
+                                }
+                            }
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         e.printStackTrace()
                     }
                 }
-                
-                com.android.purebilibili.core.util.Logger.d("LivePlayerVM", "🔴 Final State -> Room: ${roomInfo.title}, Anchor: ${anchorInfo.uname}")
-            } else {
-                com.android.purebilibili.core.util.Logger.e("LivePlayerVM", "🔴 All attempts to load room info failed.")
-            }
-            
-            currentCoroutineContext().ensureActive()
-            playUrlResult.onSuccess { data ->
-                if (publishResolvedPlayback(
-                        data = data,
-                        requestedQn = effectiveQn,
-                        roomInfo = roomInfo,
-                        anchorInfo = anchorInfo,
-                        isFollowing = isFollowing,
-                        redPocketInfo = redPocketInfo,
-                        danmakuPermission = danmakuPermission
-                    )
-                ) {
-                    CrashReporter.markLivePlaybackStage("stream_url_ready")
-                } else {
-                    _uiState.value = LivePlayerState.Error("无法获取直播流地址")
-                    CrashReporter.markLivePlaybackStage("stream_url_empty")
-                    CrashReporter.reportLiveError(
-                        roomId = roomId,
-                        errorType = "play_url_empty",
-                        errorMessage = "resolved play url is null"
-                    )
-                }
-            }.onFailure { e ->
-                _uiState.value = LivePlayerState.Error(e.message ?: "加载失败")
-                CrashReporter.markLivePlaybackStage("load_stream_failed")
-                CrashReporter.reportLiveError(
-                    roomId = roomId,
-                    errorType = "load_stream_failed",
-                    errorMessage = e.message ?: "load failed",
-                    exception = e
-                )
-            }
 
-            if (reconnectDanmaku) {
-                startLiveDanmaku(realRoomId)
-            }
-            
-            if (refreshEmoticons) {
-                launch(Dispatchers.IO) {
-                    LiveRepository.getLiveEmoticonPackages(roomId).onSuccess { packages ->
-                        currentCoroutineContext().ensureActive()
-                        _emoticonPackages.value = packages
-                        com.android.purebilibili.feature.live.components.DanmakuEmoticonMapper.update(
-                            packages
-                                .flatMap { it.items }
-                                .filter { it.emoji.isNotBlank() && it.url.isNotBlank() }
-                                .associate { it.emoji to it.url }
+                // 如果主要 API 成功，或者 Fallback 失败但至少有部分数据
+                if (anchorData != null || anchorInfo.uid > 0 || roomData != null) {
+                     // 优先使用 LiveRoomDetail 的数据（如果不为空）
+                     if (roomDetailResponse?.code == 0 && roomDetailResponse.data != null) {
+                         val checkedRoomDetailResponseData = requireNotNull(roomDetailResponse.data)
+                         val data = checkedRoomDetailResponseData
+                         currentUid = data.roomInfo?.uid?.takeIf { it > 0L } ?: currentUid
+
+                         roomInfo = RoomInfo(
+                            roomId = data.roomInfo?.roomId?.takeIf { it > 0L } ?: realRoomId,
+                            title = data.roomInfo?.title ?: roomInfo.title,
+                            cover = data.roomInfo?.cover ?: roomH5Snapshot?.cover ?: roomInfo.cover,
+                            areaName = data.roomInfo?.areaName ?: roomInfo.areaName,
+                            parentAreaName = data.roomInfo?.parentAreaName ?: "",
+                            online = data.watchedShow?.num ?: data.roomInfo?.online ?: roomH5Snapshot?.online ?: roomInfo.online,
+                            liveStatus = playData.liveStatus ?: data.roomInfo?.liveStatus ?: roomInfo.liveStatus,
+                            liveStartTime = playData.liveTime.takeIf { it > 0L } ?: data.roomInfo?.liveStartTime ?: roomH5Snapshot?.liveStartTime ?: 0,
+                            isPortrait = playData.isPortrait ?: (data.roomInfo?.liveScreenType == 1),
+                            background = data.roomInfo?.background ?: roomH5Snapshot?.appBackground.orEmpty(),
+                            watchedText = data.watchedShow?.textLarge ?: data.watchedShow?.textSmall ?: roomH5Snapshot?.watchedText.orEmpty(),
+                            description = data.roomInfo?.description ?: "",
+                            tags = data.roomInfo?.tags ?: ""
+                         )
+
+                         anchorInfo = AnchorInfo(
+                            uid = currentUid,
+                            uname = data.anchorInfo?.baseInfo?.uname ?: "主播",
+                            face = data.anchorInfo?.baseInfo?.face ?: "",
+                            followers = data.anchorInfo?.relationInfo?.attention ?: 0,
+                            officialTitle = data.anchorInfo?.baseInfo?.officialInfo?.title ?: ""
+                         )
+                     }
+
+                    if (roomH5Snapshot != null) {
+                        roomInfo = roomInfo.copy(
+                            roomId = roomInfo.roomId.takeIf { it > 0L } ?: roomH5Snapshot.roomId,
+                            title = roomInfo.title.ifBlank { roomH5Snapshot.title },
+                            cover = roomInfo.cover.ifBlank { roomH5Snapshot.cover },
+                            online = roomInfo.online.takeIf { it > 0 } ?: roomH5Snapshot.online,
+                            liveStartTime = roomInfo.liveStartTime.takeIf { it > 0L } ?: roomH5Snapshot.liveStartTime,
+                            background = roomInfo.background.ifBlank { roomH5Snapshot.appBackground },
+                            appBackground = roomH5Snapshot.appBackground,
+                            watchedText = roomInfo.watchedText.ifBlank { roomH5Snapshot.watchedText }
+                        )
+                        anchorInfo = anchorInfo.copy(
+                            uname = anchorInfo.uname.ifBlank { roomH5Snapshot.anchorName },
+                            face = anchorInfo.face.ifBlank { roomH5Snapshot.anchorFace }
                         )
                     }
+
+                    // 检查关注状态 (通用逻辑)
+                    if (currentUid > 0) {
+                        try {
+                            val relationResp = NetworkModule.api.getRelation(currentUid)
+                            if (relationResp.code == 0 && relationResp.data != null) {
+                                val checkedRelationRespData = requireNotNull(relationResp.data)
+                                isFollowing = checkedRelationRespData.isFollowing
+                            }
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            e.printStackTrace()
+                        }
+                    }
+
+                    com.android.purebilibili.core.util.Logger.d("LivePlayerVM", "🔴 Final State -> Room: ${roomInfo.title}, Anchor: ${anchorInfo.uname}")
+                } else {
+                    com.android.purebilibili.core.util.Logger.e("LivePlayerVM", "🔴 All attempts to load room info failed.")
+                }
+
+                currentCoroutineContext().ensureActive()
+                com.android.purebilibili.core.util.Logger.d(
+                    "LiveStartup", "room=$realRoomId stage=details_ready elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAtMs}"
+                )
+                if (roomInfo.watchedText.isNotBlank()) {
+                    _liveRoomStats.update { stats ->
+                        if (stats.watchedText.isBlank()) stats.copy(watchedText = roomInfo.watchedText) else stats
+                    }
+                }
+                // 保留等待期间发生的线路、画质和播放意图变化；补齐详情不触发 prepare。
+                _uiState.update { current ->
+                    if (current is LivePlayerState.Success && current.roomInfo.roomId == realRoomId) {
+                        current.copy(
+                            roomInfo = mergeLiveRoomMetadata(current.roomInfo, publishedRoomInfo, roomInfo),
+                            anchorInfo = if (followingVersion == followingMutationVersion) anchorInfo else anchorInfo.copy(
+                                followers = (anchorInfo.followers + when {
+                                    current.isFollowing == isFollowing -> 0
+                                    current.isFollowing -> 1
+                                    else -> -1
+                                }).coerceAtLeast(0L)
+                            ),
+                            isFollowing = if (followingVersion == followingMutationVersion) isFollowing else current.isFollowing
+                        )
+                    } else current
                 }
             }
         }
+        liveStreamLoadJob = loadJob
+        return loadJob
     }
 
 
-    
-    
     /**
      * 关注/取关主播
      */
@@ -584,6 +645,7 @@ class LivePlayerViewModel : ViewModel() {
                 
                 if (response.code == 0) {
                     if (currentRoomId != roomId || currentUid != uid) return@launch
+                    followingMutationVersion++
                     _uiState.update { state ->
                         val latest = state as? LivePlayerState.Success ?: return@update state
                         val following = act == 1
@@ -611,7 +673,7 @@ class LivePlayerViewModel : ViewModel() {
      */
     fun dismissSuperChat(superChatId: Long) {
         if (superChatId <= 0L) return
-        _superChatItems.value = _superChatItems.value.filterNot { it.superChatId == superChatId }
+        _superChatItems.update { items -> items.filterNot { it.superChatId == superChatId } }
     }
 
     fun changeQuality(qn: Int) {
@@ -657,6 +719,7 @@ class LivePlayerViewModel : ViewModel() {
                     )
                 }
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 android.util.Log.e("LivePlayer", " changeQuality failed: ${e.message}")
                 CrashReporter.reportLiveError(
                     roomId = currentRoomId,
@@ -678,9 +741,13 @@ class LivePlayerViewModel : ViewModel() {
     }
 
     fun setDanmakuEnabled(enabled: Boolean) {
-        val currentState = _uiState.value as? LivePlayerState.Success ?: return
-        if (currentState.isDanmakuEnabled != enabled) {
-            _uiState.value = currentState.copy(isDanmakuEnabled = enabled)
+        _uiState.update { state ->
+            val currentState = state as? LivePlayerState.Success ?: return@update state
+            if (currentState.isDanmakuEnabled != enabled) {
+                currentState.copy(isDanmakuEnabled = enabled)
+            } else {
+                currentState
+            }
         }
     }
 
@@ -689,16 +756,17 @@ class LivePlayerViewModel : ViewModel() {
      */
     fun toggleAudioOnly() {
         val currentState = _uiState.value as? LivePlayerState.Success ?: return
-        currentAudioOnly = !currentAudioOnly
+        if (_switchingAudioOnly.value) return
         resetPlaybackReloadBudget()
-        _uiState.value = currentState.copy(isAudioOnly = currentAudioOnly)
+        _switchingAudioOnly.value = true
         loadLiveStreamInternal(
             roomId = currentRoomId,
             qn = currentRequestedQuality,
             showLoading = false,
             reconnectDanmaku = false,
-            refreshEmoticons = false
-        )
+            refreshEmoticons = false,
+            audioOnly = !currentState.isAudioOnly,
+        ).invokeOnCompletion { _switchingAudioOnly.value = false }
     }
     
     /**
@@ -715,14 +783,17 @@ class LivePlayerViewModel : ViewModel() {
                     val nextCandidate = playback.candidates[next.candidateIndex]
                     android.util.Log.d("LivePlayer", " Trying next live source (candidate=${next.candidateIndex}, url=${next.urlIndex}): ${next.playUrl.take(80)}...")
                     CrashReporter.markLivePlaybackStage("switch_source_${next.candidateIndex}_${next.urlIndex}")
-                    _uiState.value = currentState.copy(
-                        playUrl = next.playUrl,
-                        allPlayUrls = nextCandidate.urls,
-                        currentUrlIndex = next.urlIndex,
-                        currentQuality = nextCandidate.currentQuality,
-                        qualityList = nextCandidate.qualityList,
-                        playbackRevision = ++nextPlaybackRevision
-                    )
+                    val revision = ++nextPlaybackRevision
+                    _uiState.update { state ->
+                        (state as? LivePlayerState.Success)?.copy(
+                            playUrl = next.playUrl,
+                            allPlayUrls = nextCandidate.urls,
+                            currentUrlIndex = next.urlIndex,
+                            currentQuality = nextCandidate.currentQuality,
+                            qualityList = nextCandidate.qualityList,
+                            playbackRevision = revision
+                        ) ?: state
+                    }
                 }
                 is LiveAdvanceResult.ReloadCurrentQuality -> {
                     if (remainingReloadAttempts > 0) {
@@ -755,10 +826,12 @@ class LivePlayerViewModel : ViewModel() {
             android.util.Log.d("LivePlayer", " Trying next CDN URL (index=$nextIndex): ${nextUrl.take(80)}...")
             CrashReporter.markLivePlaybackStage("switch_cdn_$nextIndex")
 
-            _uiState.value = currentState.copy(
-                playUrl = nextUrl,
-                currentUrlIndex = nextIndex
-            )
+            _uiState.update { state ->
+                (state as? LivePlayerState.Success)?.copy(
+                    playUrl = nextUrl,
+                    currentUrlIndex = nextIndex
+                ) ?: state
+            }
         } else {
             android.util.Log.e("LivePlayer", " No more CDN URLs to try (tried all ${currentState.allPlayUrls.size})")
             _uiState.value = LivePlayerState.Error("所有 CDN 均无法连接，请稍后重试")
@@ -800,14 +873,17 @@ class LivePlayerViewModel : ViewModel() {
         resetPlaybackReloadBudget()
         android.util.Log.d("LivePlayer", " Manual switch source (candidate=$candidateIndex, url=$urlIndex): ${url.take(80)}...")
         CrashReporter.markLivePlaybackStage("manual_switch_source_${candidateIndex}_${urlIndex}")
-        _uiState.value = currentState.copy(
-            playUrl = url,
-            allPlayUrls = candidate.urls,
-            currentUrlIndex = urlIndex,
-            currentQuality = candidate.currentQuality,
-            qualityList = candidate.qualityList,
-            playbackRevision = ++nextPlaybackRevision
-        )
+        val revision = ++nextPlaybackRevision
+        _uiState.update { state ->
+            (state as? LivePlayerState.Success)?.copy(
+                playUrl = url,
+                allPlayUrls = candidate.urls,
+                currentUrlIndex = urlIndex,
+                currentQuality = candidate.currentQuality,
+                qualityList = candidate.qualityList,
+                playbackRevision = revision
+            ) ?: state
+        }
     }
 
     private fun publishResolvedPlayback(
@@ -817,9 +893,9 @@ class LivePlayerViewModel : ViewModel() {
         anchorInfo: AnchorInfo,
         isFollowing: Boolean,
         redPocketInfo: LiveRedPocketInfo?,
-        danmakuPermission: LiveDanmakuPermission
+        danmakuPermission: LiveDanmakuPermission,
+        audioOnly: Boolean = currentAudioOnly,
     ): Boolean {
-        val danmakuEnabled = (_uiState.value as? LivePlayerState.Success)?.isDanmakuEnabled ?: true
         val resolved = resolveLivePlayback(data, requestedQn)?.let { playback ->
             val plugin = PluginManager.getEnabledPlugins(PlaybackCdnPlugin::class).firstOrNull()
                 ?: return@let playback
@@ -839,25 +915,32 @@ class LivePlayerViewModel : ViewModel() {
         val selected = resolved?.candidates?.getOrNull(preferredIndex)
         val primaryUrl = selected?.urls?.firstOrNull()
         if (resolved != null && selected != null && primaryUrl != null) {
+            currentAudioOnly = audioOnly
             resolvedPlayback = resolved
             activeCandidateIndex = preferredIndex
             activeUrlIndex = 0
-            _uiState.value = LivePlayerState.Success(
-                playUrl = primaryUrl,
-                allPlayUrls = selected.urls,
-                currentUrlIndex = 0,
-                currentQuality = selected.currentQuality,
-                qualityList = selected.qualityList,
-                roomInfo = roomInfo,
-                anchorInfo = anchorInfo,
-                isFollowing = isFollowing,
-                isDanmakuEnabled = danmakuEnabled,
-                isAudioOnly = currentAudioOnly,
-                redPocketInfo = redPocketInfo,
-                danmakuPermission = danmakuPermission,
-                playbackRevision = ++nextPlaybackRevision
-            )
-            updateLiveHeartbeatForRoom(roomInfo)
+            val revision = ++nextPlaybackRevision
+            var resolvedRoom = roomInfo
+            _uiState.update { state ->
+                val latest = (state as? LivePlayerState.Success)?.takeIf { it.roomInfo.roomId == roomInfo.roomId }
+                resolvedRoom = latest?.roomInfo ?: roomInfo
+                LivePlayerState.Success(
+                    playUrl = primaryUrl,
+                    allPlayUrls = selected.urls,
+                    currentUrlIndex = 0,
+                    currentQuality = selected.currentQuality,
+                    qualityList = selected.qualityList,
+                    roomInfo = resolvedRoom,
+                    anchorInfo = latest?.anchorInfo?.takeIf { it.uid > 0L } ?: anchorInfo,
+                    isFollowing = latest?.isFollowing ?: isFollowing,
+                    isDanmakuEnabled = latest?.isDanmakuEnabled ?: true,
+                    isAudioOnly = currentAudioOnly,
+                    redPocketInfo = latest?.redPocketInfo ?: redPocketInfo,
+                    danmakuPermission = latest?.danmakuPermission ?: danmakuPermission,
+                    playbackRevision = revision
+                )
+            }
+            updateLiveHeartbeatForRoom(resolvedRoom)
             return true
         }
 
@@ -929,7 +1012,7 @@ class LivePlayerViewModel : ViewModel() {
             items.filter { shouldRenderLiveDanmaku(it.text, it.emoticonUrl) }.forEach { seed ->
                 currentCoroutineContext().ensureActive()
                 if (danmakuFilter.blocks(seed.uid, seed.text)) return@forEach
-                appendChatHistory(
+                recordChatHistory(
                     LiveDanmakuItem(
                         text = seed.text,
                         uid = seed.uid,
@@ -951,6 +1034,7 @@ class LivePlayerViewModel : ViewModel() {
                     )
                 )
             }
+            publishChatHistory()
         }
         if (!superChatEnabled) return
         LiveRepository.getLiveSuperChatMessages(roomId).onSuccess { items ->
@@ -985,8 +1069,9 @@ class LivePlayerViewModel : ViewModel() {
                     superChatEndTime = endTime
                 )
                 if (persistSuperChats || remainingLiveSuperChatSeconds(endTime, nowSeconds) > 0) prefetchedSuperChats += item
-                appendChatHistory(item)
+                recordChatHistory(item)
             }
+            publishChatHistory()
         }
         if (prefetchedSuperChats.isNotEmpty()) {
             _superChatItems.value = prefetchedSuperChats.take(MAX_ACTIVE_SUPER_CHAT_ITEMS)
@@ -999,7 +1084,7 @@ class LivePlayerViewModel : ViewModel() {
         if (!enabled) {
             superChatMenuPauses.clear()
             _superChatItems.value = emptyList()
-            _chatHistory.update { entries -> entries.filterNot { it.item.isSuperChat } }
+            if (recentChatMessages.removeAll { it.item.isSuperChat }) publishChatHistory()
             scheduleSuperChatExpiry()
         }
     }
@@ -1035,17 +1120,31 @@ class LivePlayerViewModel : ViewModel() {
         if (roomId != currentRoomId || id <= 0L) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (paused) {
-            superChatMenuPauses.open(id, now)
+            superChatMenuPauses.open(id, now, System.currentTimeMillis() / 1_000L)
         } else {
             val extraSeconds = superChatMenuPauses.close(id, now) ?: return
             fun LiveDanmakuItem.resume(): LiveDanmakuItem = if (superChatId == id) {
                 copy(superChatEndTime = superChatEndTime + extraSeconds)
             } else this
             _superChatItems.update { items -> items.map { it.resume() } }
-            _chatHistory.update { history -> history.map { it.copy(item = it.item.resume()) } }
+            var historyChanged = false
+            for (index in recentChatMessages.indices) {
+                val entry = recentChatMessages[index]
+                if (entry.item.superChatId == id) {
+                    recentChatMessages[index] = entry.copy(item = entry.item.resume())
+                    historyChanged = true
+                }
+            }
+            if (historyChanged) publishChatHistory()
         }
         scheduleSuperChatExpiry()
     }
+
+    internal fun superChatRemainingSeconds(item: LiveDanmakuItem, nowEpochSeconds: Long): Int =
+        remainingLiveSuperChatSeconds(
+            item.superChatEndTime,
+            superChatMenuPauses.countdownTime(item.superChatId, nowEpochSeconds),
+        )
 
     private fun scheduleSuperChatExpiry() {
         superChatExpiryJob?.cancel()
@@ -1120,7 +1219,7 @@ class LivePlayerViewModel : ViewModel() {
                     // 记录发送的弹幕（用于去重）
                     recentSentDanmaku = text
                     recentSentTime = System.currentTimeMillis()
-                    if (_replyTarget.value === reply) _replyTarget.value = null
+                    _replyTarget.update { if (it === reply) null else it }
                     _events.tryEmit(LivePlayerEvent.DanmakuSent(text))
 
                     // 发送成功，模拟一条本地弹幕立即上屏（沿用所选颜色与模式）
@@ -1137,6 +1236,7 @@ class LivePlayerViewModel : ViewModel() {
                     )
                     emitOwnLiveChatItem(item)
                 }.onFailure { e ->
+                    if (e is CancellationException) throw e
                     if (currentRoomId != roomId) return@onFailure
                     android.util.Log.e("LivePlayer", "Send danmaku failed: ${e.message}")
                     _events.tryEmit(LivePlayerEvent.Toast(e.message ?: "弹幕发送失败"))
@@ -1165,7 +1265,7 @@ class LivePlayerViewModel : ViewModel() {
                     if (currentRoomId != roomId) return@onSuccess
                     recentSentDanmaku = item.displayText
                     recentSentTime = System.currentTimeMillis()
-                    if (item.dmType == 0 && _replyTarget.value === reply) _replyTarget.value = null
+                    if (item.dmType == 0) _replyTarget.update { if (it === reply) null else it }
                     _events.tryEmit(LivePlayerEvent.EmoticonSent)
                     val mid = com.android.purebilibili.core.store.TokenManager.midCache ?: 0L
                     emitOwnLiveChatItem(
@@ -1185,6 +1285,7 @@ class LivePlayerViewModel : ViewModel() {
                         )
                     )
                 }.onFailure { e ->
+                    if (e is CancellationException) throw e
                     if (currentRoomId != roomId) return@onFailure
                     _events.tryEmit(LivePlayerEvent.Toast(e.message ?: "表情发送失败"))
                 }
@@ -1267,15 +1368,12 @@ class LivePlayerViewModel : ViewModel() {
             if (currentRoomId != roomId || generation != shieldRequestGeneration) return@onSuccess
             _shieldInfo.value = info
             danmakuFilter = LiveDanmakuFilterPolicy(info)
-            synchronized(chatHistoryLock) {
-                _chatHistory.update { history ->
-                    history.filterNot { message ->
-                        val item = message.item
-                        !item.isSelf && !item.isSystem && !item.isSuperChat &&
-                            danmakuFilter.blocks(item.uid, item.text)
-                    }
-                }
+            val removed = recentChatMessages.removeAll { message ->
+                val item = message.item
+                !item.isSelf && !item.isSystem && !item.isSuperChat &&
+                    danmakuFilter.blocks(item.uid, item.text)
             }
+            if (removed || chatHistoryPublishJob != null) publishChatHistory()
         }
     }
 
@@ -1404,12 +1502,14 @@ class LivePlayerViewModel : ViewModel() {
             is LiveRealtimeAction.RoomUnavailable -> {
                 pauseLiveHeartbeat()
                 liveStreamLoadJob?.cancel()
+                liveRoomInfoJob?.cancel()
                 _uiState.value = LivePlayerState.Error(action.message)
                 CrashReporter.markLivePlaybackStage("live_room_unavailable")
             }
             is LiveRealtimeAction.RoomBlocked -> {
                 pauseLiveHeartbeat()
                 liveStreamLoadJob?.cancel()
+                liveRoomInfoJob?.cancel()
                 _uiState.value = LivePlayerState.Error(action.message)
                 CrashReporter.reportLiveError(
                     roomId = currentRoomId,
@@ -1425,18 +1525,18 @@ class LivePlayerViewModel : ViewModel() {
                 if (!superChatEnabled) return
                 if (!persistSuperChats && shouldExpireLiveSuperChat(action.item.superChatEndTime, System.currentTimeMillis() / 1000L)) return
                 val roomBoundItem = action.item.copy(originRoomId = currentRoomId)
-                _superChatItems.value = (
-                    listOf(roomBoundItem) + _superChatItems.value
-                        .filterNot { it.superChatId > 0L && it.superChatId == action.id }
-                ).take(MAX_ACTIVE_SUPER_CHAT_ITEMS)
+                _superChatItems.update { items ->
+                    (listOf(roomBoundItem) + items.filterNot { it.superChatId > 0L && it.superChatId == action.id })
+                        .take(MAX_ACTIVE_SUPER_CHAT_ITEMS)
+                }
                 scheduleSuperChatExpiry()
                 emitLiveChatItem(roomBoundItem)
                 _superChatFlashFlow.tryEmit(roomBoundItem)
             }
             is LiveRealtimeAction.RemoveSuperChats -> {
                 val ids = action.ids.toSet()
-                _superChatItems.value = _superChatItems.value.filterNot {
-                    it.superChatId > 0L && it.superChatId in ids
+                _superChatItems.update { items ->
+                    items.filterNot { it.superChatId > 0L && it.superChatId in ids }
                 }
             }
             is LiveRealtimeAction.RecallDanmaku -> {
@@ -1450,15 +1550,16 @@ class LivePlayerViewModel : ViewModel() {
             }
             is LiveRealtimeAction.RefreshRedPocket -> refreshLiveRedPocket(action.message)
             is LiveRealtimeAction.UpdateVote -> {
-                val previous = _voteSnapshot.value
-                _voteSnapshot.value = previous.copy(
-                    current = action.vote,
-                    history = if (action.vote.isActive) previous.history else {
-                        listOf(action.vote) + previous.history.filterNot {
-                            it.interactionId > 0L && it.interactionId == action.vote.interactionId
-                        }
-                    }.take(10)
-                )
+                _voteSnapshot.update { previous ->
+                    previous.copy(
+                        current = action.vote,
+                        history = if (action.vote.isActive) previous.history else {
+                            listOf(action.vote) + previous.history.filterNot {
+                                it.interactionId > 0L && it.interactionId == action.vote.interactionId
+                            }
+                        }.take(10)
+                    )
+                }
                 emitLiveChatItem(action.announcement)
             }
         }
@@ -1475,8 +1576,11 @@ class LivePlayerViewModel : ViewModel() {
         val roomId = currentRoomId.takeIf { it > 0L } ?: return
         viewModelScope.launch {
             LiveRepository.getLiveRedPocketInfo(roomId).onSuccess { info ->
-                val current = _uiState.value as? LivePlayerState.Success ?: return@onSuccess
-                _uiState.value = current.copy(redPocketInfo = info)
+                _uiState.update { state ->
+                    val current = state as? LivePlayerState.Success ?: return@update state
+                    if (current.roomInfo.roomId != roomId) return@update current
+                    current.copy(redPocketInfo = info)
+                }
             }
         }
     }
@@ -1492,53 +1596,64 @@ class LivePlayerViewModel : ViewModel() {
             android.util.Log.d("LivePlayer", "🔄 Skipped duplicate self-sent danmaku: ${item.text}")
             return
         }
-        val resolved = resolveLiveMessageEmoteResources(item, _emoticonPackages.value).copy(originRoomId = currentRoomId)
+        val resolved = messageEmoteResolver.resolve(item).copy(originRoomId = currentRoomId)
         appendChatHistory(resolved)
         if (!resolved.isSuperChat) _danmakuFlow.tryEmit(resolved)
     }
 
     private fun appendChatHistory(item: LiveDanmakuItem) {
-        synchronized(chatHistoryLock) {
-            val entry = LiveChatMessage(++nextChatSequence, item)
-            _chatHistory.update { current -> (current + entry).takeLast(200) }
+        recordChatHistory(item)
+        if (item.isSelf || item.isSuperChat || item.isSystem) {
+            publishChatHistory()
+        } else if (chatHistoryPublishJob == null) {
+            chatHistoryPublishJob = viewModelScope.launch {
+                delay(CHAT_HISTORY_PUBLISH_INTERVAL_MS)
+                chatHistoryPublishJob = null
+                publishChatHistory()
+            }
         }
+    }
+
+    private fun recordChatHistory(item: LiveDanmakuItem) {
+        if (recentChatMessages.size == MAX_CHAT_HISTORY_ITEMS) recentChatMessages.removeFirst()
+        recentChatMessages.addLast(LiveChatMessage(++nextChatSequence, item))
+    }
+
+    private fun publishChatHistory() {
+        chatHistoryPublishJob?.cancel()
+        chatHistoryPublishJob = null
+        _chatHistory.value = recentChatMessages.toList()
     }
 
     private fun clearChatHistory() {
-        synchronized(chatHistoryLock) {
-            _chatHistory.value = emptyList()
-            nextChatSequence = 0L
-        }
+        recentChatMessages.clear()
+        nextChatSequence = 0L
+        _liveRoomStats.value = LiveRoomDynamicStats()
+        publishChatHistory()
     }
 
     private fun emitOwnLiveChatItem(item: LiveDanmakuItem) {
-        val resolved = resolveLiveMessageEmoteResources(item, _emoticonPackages.value).copy(originRoomId = currentRoomId)
+        val resolved = messageEmoteResolver.resolve(item).copy(originRoomId = currentRoomId)
         appendChatHistory(resolved)
         _danmakuFlow.tryEmit(resolved)
     }
 
     private fun updateRoomWatchedText(text: String) {
         if (text.isBlank()) return
-        val current = _uiState.value as? LivePlayerState.Success ?: return
-        _uiState.value = current.copy(
-            roomInfo = current.roomInfo.copy(watchedText = text)
-        )
+        _liveRoomStats.update { it.copy(watchedText = text) }
     }
 
     private fun updateRoomOnlineRank(count: Long) {
         if (count < 0L) return
-        val current = _uiState.value as? LivePlayerState.Success ?: return
-        _uiState.value = current.copy(
-            roomInfo = current.roomInfo.copy(onlineRankText = "高能观众(${formatLiveCompactCount(count)})")
-        )
+        _liveRoomStats.update { it.copy(onlineRankText = "高能观众(${formatLiveCompactCount(count)})") }
     }
 
     private fun updateRoomTitle(title: String) {
         if (title.isBlank()) return
-        val current = _uiState.value as? LivePlayerState.Success ?: return
-        _uiState.value = current.copy(
-            roomInfo = current.roomInfo.copy(title = title)
-        )
+        _uiState.update { state ->
+            val current = state as? LivePlayerState.Success ?: return@update state
+            current.copy(roomInfo = current.roomInfo.copy(title = title))
+        }
     }
 
     private fun formatLiveCompactCount(value: Long): String =
@@ -1610,6 +1725,7 @@ class LivePlayerViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         liveStreamLoadJob?.cancel()
+        liveRoomInfoJob?.cancel()
         danmakuConnectJob?.cancel()
         danmakuCollectJob?.cancel()
         liveHeartbeatJob?.cancel()

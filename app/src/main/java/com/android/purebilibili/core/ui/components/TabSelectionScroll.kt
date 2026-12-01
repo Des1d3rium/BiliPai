@@ -133,7 +133,9 @@ internal fun KeepScrollableTabSelectionVisible(
                         entranceAnimationEnabled = entranceAnimationEnabled && initialSelectionPositioned.value,
                     )
                 ) {
-                    TabSelectionRailScrollMode.LOCK_STEP -> scrollState.scrollTo(target)
+                    TabSelectionRailScrollMode.LOCK_STEP -> {
+                        if (scrollState.value != target) scrollState.scrollTo(target)
+                    }
                     TabSelectionRailScrollMode.ANIMATE -> scrollState.animateScrollTo(target)
                     TabSelectionRailScrollMode.INSTANT -> scrollState.scrollTo(target)
                 }
@@ -142,43 +144,96 @@ internal fun KeepScrollableTabSelectionVisible(
     }
 }
 
-/** Home's equal-width LazyRow uses the same centered selection, clamped by LazyListState. */
+/** Resolve the actual scroll target before observing it so sub-pixel changes do not remeasure the row. */
+internal fun resolveLazyTabRailTarget(
+    focus: Float,
+    selectedIndex: Int,
+    continuous: Boolean,
+    geometry: TabRailGeometry,
+): LazyTabRailTarget? {
+    val itemWidth = geometry.itemWidthPx
+    val itemCount = geometry.itemCount
+    val viewportWidth = geometry.viewportWidthPx
+    if (itemWidth <= 0 || itemCount <= 0 || viewportWidth <= 0) return null
+
+    val itemStride = itemWidth + geometry.itemSpacingPx
+    val contentWidth = itemCount * itemStride - geometry.itemSpacingPx +
+        geometry.beforePaddingPx + geometry.afterPaddingPx
+    val maxScroll = contentWidth - viewportWidth
+    if (maxScroll <= 0) return null
+
+    val position = (if (continuous && focus.isFinite()) focus else selectedIndex.toFloat())
+        .coerceIn(0f, (itemCount - 1).toFloat())
+    val leadingSpace = resolveTabSelectionLeadingSpacePx(itemWidth.toFloat(), viewportWidth.toFloat())
+    val baseIndex = position.toInt()
+    val fractionPx = ((position - baseIndex) * itemStride).roundToInt()
+    val scrollPx = (baseIndex * itemStride + fractionPx + geometry.beforePaddingPx - leadingSpace)
+        .coerceIn(0, maxScroll)
+    val index = (scrollPx / itemStride).coerceAtMost(itemCount - 1)
+    return LazyTabRailTarget(index, scrollPx - index * itemStride)
+}
+
 @Composable
 internal fun KeepLazyTabSelectionVisible(
     listState: LazyListState,
     selectedIndex: Int,
+    focusPosition: (() -> Float)? = null,
+    continuousFollow: (() -> Boolean)? = null,
 ) {
     val animate = LocalAppThemeConfig.current.uiEntranceAnimationEnabled
-    LaunchedEffect(listState, selectedIndex, animate) {
+    val selectedIndexLatest by rememberUpdatedState(selectedIndex)
+    val focusPositionLatest by rememberUpdatedState(focusPosition)
+    val continuousFollowLatest by rememberUpdatedState(continuousFollow)
+    LaunchedEffect(listState, animate) {
         snapshotFlow {
             val info = listState.layoutInfo
             // Observe geometry, not offsets: dragging the row must remain under user control.
-            TabRailGeometry(
+            val geometry = TabRailGeometry(
                 viewportWidthPx = info.viewportSize.width,
                 itemWidthPx = info.visibleItemsInfo.firstOrNull()?.size ?: 0,
-                contentPaddingPx = info.beforeContentPadding,
+                beforePaddingPx = info.beforeContentPadding,
+                afterPaddingPx = info.afterContentPadding,
+                itemSpacingPx = info.mainAxisItemSpacing,
                 itemCount = info.totalItemsCount,
             )
-        }.filter { it.viewportWidthPx > 0 && it.itemWidthPx > 0 && it.itemCount > 0 }
-            .collectLatest { geometry ->
-                if (!listState.canScrollBackward && !listState.canScrollForward) return@collectLatest
-                val target = selectedIndex.coerceIn(0, geometry.itemCount - 1)
-                val offset = geometry.contentPaddingPx - resolveTabSelectionLeadingSpacePx(
-                    geometry.itemWidthPx.toFloat(), geometry.viewportWidthPx.toFloat(),
-                )
-                if (animate) {
-                    listState.animateScrollToItem(target, scrollOffset = offset)
-                } else {
-                    listState.scrollToItem(target, scrollOffset = offset)
-                }
+            val followsPager = continuousFollowLatest?.invoke() == true
+            val focus = focusPositionLatest?.invoke() ?: selectedIndexLatest.toFloat()
+            val continuous = followsPager && focus.isFinite()
+            val target = resolveLazyTabRailTarget(focus, selectedIndexLatest, continuous, geometry)
+                ?: return@snapshotFlow null
+            LazyTabRailRequest(
+                target = target,
+                animated = animate && !continuous,
+            )
+        }.collectLatest { request ->
+            val (target, animated) = request ?: return@collectLatest
+            if (listState.firstVisibleItemIndex == target.index &&
+                listState.firstVisibleItemScrollOffset == target.offsetPx
+            ) {
+                return@collectLatest
             }
+            if (animated) {
+                listState.animateScrollToItem(target.index, target.offsetPx)
+            } else {
+                listState.scrollToItem(target.index, target.offsetPx)
+            }
+        }
     }
 }
 
-private data class TabRailGeometry(
+private data class LazyTabRailRequest(
+    val target: LazyTabRailTarget,
+    val animated: Boolean,
+)
+
+internal data class LazyTabRailTarget(val index: Int, val offsetPx: Int)
+
+internal data class TabRailGeometry(
     val viewportWidthPx: Int,
     val itemWidthPx: Int,
-    val contentPaddingPx: Int,
+    val beforePaddingPx: Int,
+    val afterPaddingPx: Int,
+    val itemSpacingPx: Int,
     val itemCount: Int,
 )
 

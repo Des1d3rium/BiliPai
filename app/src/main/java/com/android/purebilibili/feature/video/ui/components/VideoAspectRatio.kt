@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntRect
@@ -70,6 +71,13 @@ enum class VideoAspectRatio(
     }
 }
 
+internal fun VideoAspectRatio.toDanmakuMaskScaleMode(): com.android.purebilibili.danmaku.engine.DanmakuMaskScaleMode =
+    when (this) {
+        VideoAspectRatio.FILL -> com.android.purebilibili.danmaku.engine.DanmakuMaskScaleMode.CENTER_CROP
+        VideoAspectRatio.STRETCH -> com.android.purebilibili.danmaku.engine.DanmakuMaskScaleMode.FILL
+        else -> com.android.purebilibili.danmaku.engine.DanmakuMaskScaleMode.FIT_CENTER
+    }
+
 internal data class VideoViewportLayout(
     val width: Int,
     val height: Int
@@ -80,6 +88,31 @@ internal fun resolveSafeVideoAspectRatio(
     preferred: VideoAspectRatio,
     @Suppress("UNUSED_PARAMETER") isVerticalVideo: Boolean,
 ): VideoAspectRatio = preferred
+
+/**
+ * 竖屏半屏（非全屏）统一使用 [VideoAspectRatio.FIT] 保持源视频比例；
+ * 全屏选择的比例（含「固定全屏画面比例」设置）只在全屏生效，避免退出全屏后
+ * 3:4 / 4:3 等非 16:9 视频在半屏容器内被裁切或拉伸，同时保证三材质行为一致。
+ */
+internal fun resolvePlayerViewportAspectRatio(
+    isFullscreen: Boolean,
+    selectedAspectRatio: VideoAspectRatio,
+): VideoAspectRatio = if (isFullscreen) selectedAspectRatio else VideoAspectRatio.FIT
+
+/** 交接截图跟随当前视口比例模式，避免横屏截图在竖屏半屏容器内被 FillBounds 拉伸变形。 */
+internal fun resolvePlayerHandoffContentScale(
+    aspectRatio: VideoAspectRatio,
+): ContentScale = when (aspectRatio) {
+    VideoAspectRatio.FILL -> ContentScale.Crop
+    VideoAspectRatio.STRETCH -> ContentScale.FillBounds
+    VideoAspectRatio.FIT,
+    VideoAspectRatio.RATIO_16_9,
+    VideoAspectRatio.RATIO_4_3,
+    VideoAspectRatio.FIT_WIDTH,
+    VideoAspectRatio.FIT_HEIGHT,
+    VideoAspectRatio.ORIGINAL,
+    VideoAspectRatio.SCALE_DOWN -> ContentScale.Fit
+}
 
 internal fun resolveVideoViewportLayout(
     containerWidth: Int,
@@ -133,6 +166,74 @@ internal fun shouldUseFillMaxPlayerViewport(aspectRatio: VideoAspectRatio): Bool
 }
 
 /**
+ * Media3 1.11.1's internal Compose surface sync workaround only runs on SDK 34 (`== 34`).
+ * On Android 14–17+ (API 34+), resizing or reattaching a Compose-hosted [SurfaceView]
+ * (e.g. tablet companion split-pane -> fullscreen) can leave the BLAST SurfaceControl transform
+ * stuck at the previous pane bounds unless we synchronize Draw + RenderThread position updates
+ * via [android.window.SurfaceSyncGroup] and explicitly invalidate the [SurfaceView].
+ */
+internal fun shouldRunComposeSurfaceSyncWorkaround(
+    sdkInt: Int,
+    isSurfaceView: Boolean,
+): Boolean = sdkInt >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE && isSurfaceView
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun invalidatePlayerSurfaceHierarchy(playerView: androidx.media3.ui.PlayerView) {
+    val contentFrame = playerView.findViewById<android.view.View>(
+        androidx.media3.ui.R.id.exo_content_frame,
+    )
+    playerView.videoSurfaceView?.invalidate()
+    contentFrame?.invalidate()
+    playerView.invalidate()
+    (playerView.parent as? android.view.View)?.invalidate()
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class ComposeSurfaceSyncCoordinator(
+    private val playerView: androidx.media3.ui.PlayerView,
+) {
+    private var pendingPost: Runnable? = null
+
+    fun requestSync() {
+        val surfaceView = playerView.videoSurfaceView as? android.view.SurfaceView ?: return
+        if (!shouldRunComposeSurfaceSyncWorkaround(android.os.Build.VERSION.SDK_INT, true)) return
+        if (!surfaceView.isAttachedToWindow) return
+
+        invalidatePlayerSurfaceHierarchy(playerView)
+        if (pendingPost != null) return
+        val runnable = Runnable {
+            pendingPost = null
+            val currentSurface = playerView.videoSurfaceView as? android.view.SurfaceView ?: return@Runnable
+            if (!playerView.isAttachedToWindow || !currentSurface.isAttachedToWindow) return@Runnable
+            invalidatePlayerSurfaceHierarchy(playerView)
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@Runnable
+            val rootSurfaceControl = currentSurface.rootSurfaceControl ?: return@Runnable
+            val syncGroup = android.window.SurfaceSyncGroup("bilipai-compose-surface-sync")
+            if (syncGroup.add(rootSurfaceControl, Runnable {})) {
+                rootSurfaceControl.applyTransactionOnDraw(android.view.SurfaceControl.Transaction())
+                syncGroup.markSyncReady()
+            }
+        }
+        pendingPost = runnable
+        playerView.post(runnable)
+    }
+
+    fun completeAndClear() {
+        pendingPost?.let(playerView::removeCallbacks)
+        pendingPost = null
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun obtainComposeSurfaceSyncCoordinator(
+    playerView: androidx.media3.ui.PlayerView,
+): ComposeSurfaceSyncCoordinator {
+    val tagId = com.android.purebilibili.R.id.video_player_viewport_refresh_controller
+    return (playerView.getTag(tagId) as? PlayerViewportRefreshController)?.surfaceSyncCoordinator
+        ?: ComposeSurfaceSyncCoordinator(playerView)
+}
+
+/**
  * Apply the selected ratio. Recovery runs after Compose layout: remeasure the native children
  * against the current viewport instead of relying on another AndroidView parent traversal.
  */
@@ -141,6 +242,8 @@ internal fun applyPlayerViewResizeMode(
     playerView: androidx.media3.ui.PlayerView,
     resizeMode: Int,
     forceRelayout: Boolean,
+    expectedWidth: Int = 0,
+    expectedHeight: Int = 0,
 ) {
     val current = playerView.resizeMode
     if (current == resizeMode && !forceRelayout) return
@@ -152,21 +255,28 @@ internal fun applyPlayerViewResizeMode(
     )
     playerView.requestLayout()
     contentFrame?.requestLayout()
-    if (forceRelayout && playerView.width > 0 && playerView.height > 0) {
-        // 外框已被 AndroidView 更新时，内部相同 MeasureSpec 的缓存仍可能有效。
-        // 清除整棵视图树的测量缓存，确保画面、快门及字幕一起按当前视口布局。
+    val viewportWidth = if (expectedWidth > 0) expectedWidth else playerView.width
+    val viewportHeight = if (expectedHeight > 0) expectedHeight else playerView.height
+    if (forceRelayout && viewportWidth > 0 && viewportHeight > 0) {
+        // 使用 Compose 已测量的视口；外框尚未同步时，不能拿旧分栏尺寸再次重测。
+        // 同时清除子树测量缓存，让画面、快门及字幕按同一视口布局。
         forcePlayerViewportLayout(playerView)
         playerView.measure(
             android.view.View.MeasureSpec.makeMeasureSpec(
-                playerView.width, android.view.View.MeasureSpec.EXACTLY,
+                viewportWidth, android.view.View.MeasureSpec.EXACTLY,
             ),
             android.view.View.MeasureSpec.makeMeasureSpec(
-                playerView.height, android.view.View.MeasureSpec.EXACTLY,
+                viewportHeight, android.view.View.MeasureSpec.EXACTLY,
             ),
         )
-        playerView.layout(playerView.left, playerView.top, playerView.right, playerView.bottom)
+        playerView.layout(
+            playerView.left, playerView.top,
+            playerView.left + viewportWidth, playerView.top + viewportHeight,
+        )
+        obtainComposeSurfaceSyncCoordinator(playerView).requestSync()
+    } else {
+        invalidatePlayerSurfaceHierarchy(playerView)
     }
-    playerView.invalidate()
 }
 
 private fun forcePlayerViewportLayout(view: android.view.View) {
@@ -188,6 +298,34 @@ internal fun shouldRefreshMeasuredPlayerViewport(
     return expectedWidth != measuredWidth || expectedHeight != measuredHeight
 }
 
+/**
+ * 优先使用与当前 Compose 视口布局一致的实测像素；若实测值仍停留在切换前的
+ * 横屏/竖屏尺寸（或尚未重新测量），改用当前 layout 尺寸，避免把旧全屏尺寸写回小屏 PlayerView。
+ */
+internal fun resolveExpectedPlayerViewportSize(
+    measuredWidth: Int,
+    measuredHeight: Int,
+    layoutWidth: Int,
+    layoutHeight: Int,
+): VideoViewportLayout {
+    val hasMeasured = measuredWidth > 0 && measuredHeight > 0
+    val hasLayout = layoutWidth > 0 && layoutHeight > 0
+    if (hasMeasured && hasLayout) {
+        val matchesLayout = kotlin.math.abs(measuredWidth - layoutWidth) <= 2 &&
+            kotlin.math.abs(measuredHeight - layoutHeight) <= 2
+        return if (matchesLayout) {
+            VideoViewportLayout(measuredWidth, measuredHeight)
+        } else {
+            VideoViewportLayout(layoutWidth, layoutHeight)
+        }
+    }
+    return if (hasLayout) {
+        VideoViewportLayout(layoutWidth, layoutHeight)
+    } else {
+        VideoViewportLayout(measuredWidth, measuredHeight)
+    }
+}
+
 /** Coalesce viewport recovery on the View, without retaining disposed players globally. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class PlayerViewportRefreshController(
@@ -202,27 +340,81 @@ private class PlayerViewportRefreshController(
         val player: androidx.media3.common.Player?,
     )
 
+    val surfaceSyncCoordinator = ComposeSurfaceSyncCoordinator(playerView)
     private var requested: Request? = null
     private var completed: Request? = null
     private var pending: Runnable? = null
     private var pendingPreDraw: androidx.core.view.OneShotPreDrawListener? = null
+    private var observedSurfaceView: android.view.SurfaceView? = null
+    private val surfaceLayoutListener = android.view.View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop ||
+            left != oldLeft || top != oldTop
+        ) {
+            surfaceSyncCoordinator.requestSync()
+        }
+    }
+    private val surfaceHolderCallback = object : android.view.SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+            val req = requested
+            if (req != null && playerView.isAttachedToWindow) {
+                completed = null
+                enqueue(req, retry = false)
+            } else {
+                surfaceSyncCoordinator.requestSync()
+            }
+        }
+
+        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+            surfaceSyncCoordinator.requestSync()
+        }
+
+        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+            surfaceSyncCoordinator.completeAndClear()
+        }
+    }
 
     init {
         playerView.addOnAttachStateChangeListener(this)
         playerView.addOnLayoutChangeListener(this)
+        attachSurfaceObserverIfNeeded()
     }
 
-    fun schedule(mode: Int, width: Int, height: Int, videoWidth: Int, videoHeight: Int) {
+    private fun attachSurfaceObserverIfNeeded() {
+        val currentSurfaceView = playerView.videoSurfaceView as? android.view.SurfaceView
+        if (observedSurfaceView === currentSurfaceView) return
+        observedSurfaceView?.let { old ->
+            old.removeOnLayoutChangeListener(surfaceLayoutListener)
+            old.holder.removeCallback(surfaceHolderCallback)
+        }
+        observedSurfaceView = currentSurfaceView
+        currentSurfaceView?.let { sv ->
+            sv.addOnLayoutChangeListener(surfaceLayoutListener)
+            sv.holder.addCallback(surfaceHolderCallback)
+        }
+    }
+
+    fun schedule(
+        mode: Int,
+        width: Int,
+        height: Int,
+        videoWidth: Int,
+        videoHeight: Int,
+        force: Boolean = false,
+    ) {
+        attachSurfaceObserverIfNeeded()
         val request = Request(mode, width, height, videoWidth, videoHeight, playerView.player)
-        if (requested == request && (pending != null || pendingPreDraw != null)) return
+        if (!force && requested == request && (pending != null || pendingPreDraw != null)) return
         // Pager callers may omit expected dimensions: do not cache those as a known
         // completed viewport, since their next request can represent a new View size.
-        if (completed == request && playerView.resizeMode == mode && !playerView.isLayoutRequested &&
+        if (!force && completed == request && playerView.resizeMode == mode && !playerView.isLayoutRequested &&
             width > 0 && height > 0 && !shouldRefreshMeasuredPlayerViewport(
                 width, height, playerView.width, playerView.height,
             )
         ) return
         cancelPending()
+        if (force) {
+            completed = null
+        }
         requested = request
         // A real mode change is applied immediately; same-mode recovery waits for layout.
         applyPlayerViewResizeMode(playerView, mode, forceRelayout = false)
@@ -233,13 +425,19 @@ private class PlayerViewportRefreshController(
         val callback = Runnable {
             pending = null
             if (requested != request || !playerView.isAttachedToWindow) return@Runnable
-            applyPlayerViewResizeMode(playerView, request.resizeMode, forceRelayout = true)
+            applyPlayerViewResizeMode(
+                playerView, request.resizeMode, forceRelayout = true,
+                expectedWidth = request.width, expectedHeight = request.height,
+            )
             // postOnAnimation 早于本帧布局；保留一次绘制前校正，避免随后原生
             // 父布局只改外框，内部画面继续保留分栏尺寸。此回调不逐帧循环。
             pendingPreDraw = androidx.core.view.OneShotPreDrawListener.add(playerView) {
                 pendingPreDraw = null
                 if (requested == request && playerView.isAttachedToWindow) {
-                    applyPlayerViewResizeMode(playerView, request.resizeMode, forceRelayout = true)
+                    applyPlayerViewResizeMode(
+                        playerView, request.resizeMode, forceRelayout = true,
+                        expectedWidth = request.width, expectedHeight = request.height,
+                    )
                 }
             }
             // At most one follow-up, and only when there is a known size mismatch.
@@ -262,6 +460,7 @@ private class PlayerViewportRefreshController(
         pending = null
         pendingPreDraw?.removeListener()
         pendingPreDraw = null
+        surfaceSyncCoordinator.completeAndClear()
     }
 
     fun cancel() {
@@ -275,10 +474,18 @@ private class PlayerViewportRefreshController(
         left: Int, top: Int, right: Int, bottom: Int,
         oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
     ) {
+        attachSurfaceObserverIfNeeded()
         if (right - left == oldRight - oldLeft && bottom - top == oldBottom - oldTop) return
+        surfaceSyncCoordinator.requestSync()
         val request = requested ?: return
         completed = null
-        schedule(request.resizeMode, right - left, bottom - top, request.videoWidth, request.videoHeight)
+        // 原生布局回调只触发恢复，不能覆盖 Compose 已提交的目标视口。
+        // 未提供目标尺寸的调用保持 0，恢复时继续读取当前 View，避免把旧布局固化为目标。
+        schedule(
+            request.resizeMode,
+            request.width, request.height,
+            request.videoWidth, request.videoHeight,
+        )
     }
 
     override fun onViewDetachedFromWindow(view: android.view.View) {
@@ -287,7 +494,11 @@ private class PlayerViewportRefreshController(
     }
 
     override fun onViewAttachedToWindow(view: android.view.View) {
-        requested?.let { enqueue(it, retry = false) }
+        attachSurfaceObserverIfNeeded()
+        requested?.let {
+            completed = null
+            enqueue(it, retry = false)
+        }
     }
 }
 
@@ -300,11 +511,12 @@ internal fun schedulePlayerViewViewportRefresh(
     expectedHeight: Int = 0,
     videoWidth: Int = 0,
     videoHeight: Int = 0,
+    force: Boolean = false,
 ) {
     val tagId = com.android.purebilibili.R.id.video_player_viewport_refresh_controller
     val controller = playerView.getTag(tagId) as? PlayerViewportRefreshController
         ?: PlayerViewportRefreshController(playerView).also { playerView.setTag(tagId, it) }
-    controller.schedule(resizeMode, expectedWidth, expectedHeight, videoWidth, videoHeight)
+    controller.schedule(resizeMode, expectedWidth, expectedHeight, videoWidth, videoHeight, force)
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

@@ -3,7 +3,7 @@ package com.android.purebilibili.feature.settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +42,7 @@ fun FullscreenActionCountPreference(modifier: Modifier = Modifier) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     FullscreenActionCount.entries.forEach { count ->
                         AppSwitchPreference(
+                            icon = rememberSettingsSemanticIcon(SettingsIconRole.PLAYER_ACTION_COUNTS),
                             title = count.title,
                             checked = visible?.contains(count) == true,
                             enabled = visible != null,

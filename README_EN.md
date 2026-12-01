@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [English](README_EN.md)
 
-<img src="https://img.shields.io/badge/Source-0.7.8%20%28551%29-007AFF?style=flat-square" alt="Source 0.7.8 (551)" />
+<img src="https://img.shields.io/badge/Source-0.11.0%20%28631%29-007AFF?style=flat-square" alt="Source 0.11.0 (631)" />
 <img src="https://img.shields.io/badge/Android-8.0%2B-34C759?style=flat-square" alt="Android 8.0+" />
 <img src="https://img.shields.io/badge/License-GPLv3-FF3B30?style=flat-square" alt="GPLv3" />
 
@@ -87,7 +87,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ## Build
 
-Use JDK 21 and Android SDK 37.
+Use JDK 21 and Android SDK Platforms 37.0 and 37.2.
 
 ```bash
 git clone https://github.com/jay3-yy/BiliPai.git
@@ -115,11 +115,14 @@ Share bugs and ideas through [Issues](https://github.com/jay3-yy/BiliPai/issues/
 - [Compose Rich Editor](https://github.com/MohamedRejeb/Compose-Rich-Editor) — rich text editing
 - [DanmakuRenderEngine](https://github.com/bytedance/DanmakuRenderEngine) — danmaku rendering engine
 - [BiliBili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect) — BiliBili API reference
+- [大肥鱼消除计划](https://github.com/liyupi/dafeiyu-cleaner) — AI bot detection rules for comment sections
 - [BiliBiliSponsorBlock](https://github.com/hanydd/BilibiliSponsorBlock) — sponsor-skip data and API
 - [Miuix](https://github.com/compose-miuix-ui/miuix) — UI component library
 - [Haze](https://github.com/chrisbanes/haze) — blur effects
 - [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) — overall app interaction reference
 - [Bili Pilot](https://github.com/siwei-yuan/bili-pilot) — CDN routing reference
+- [ITGSA SharedViewKit](https://gitee.com/itgsa_sharedviewkit/SharedViewDemo) — system-level video-card transition SDK and integration reference
+- Xiaomi HyperOS system motion — motion parameter reference
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for all other dependencies and sources.
 
@@ -131,6 +134,6 @@ This is an unofficial client and is not affiliated with BiliBili. Content belong
 
 <div align="center">
 
-<sub>Source version 0.7.8 (551) · Updated 2026-11-05 · Made by [YangY](https://x.com/YangY_0x00)</sub>
+<sub>Source version 0.11.0 (631) · Updated 2026-12-01 · Made by [YangY](https://x.com/YangY_0x00)</sub>
 
 </div>

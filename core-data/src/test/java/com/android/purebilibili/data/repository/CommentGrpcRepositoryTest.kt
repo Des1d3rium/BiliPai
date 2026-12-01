@@ -4,8 +4,22 @@ import com.android.purebilibili.core.network.grpc.ProtoWire
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 
 class CommentGrpcRepositoryTest {
+
+    @Test
+    fun `input disabled empty main list does not trigger empty payload fallback`() {
+        val subject = ProtoWire.message(ProtoWire.bool(13, true))
+        val data = CommentGrpcRepository.parseMainListReply(ProtoWire.message(
+            ProtoWire.bytes(1, ProtoWire.message(ProtoWire.bool(4, true))),
+            ProtoWire.bytes(3, subject),
+        ))
+        assertEquals(true, data.control?.inputDisable)
+        assertEquals(true, data.cursor.isEnd)
+        assertFalse(shouldFallbackHotCommentReadOnEmptySuccess(1, 3, 0, data))
+        assertFalse(shouldFallbackCommentReadOnEmptyRenderableSuccess(0, data))
+    }
 
     @Test
     fun `main list keeps curated title and empty guidance without triggering fallback`() {
@@ -78,6 +92,7 @@ class CommentGrpcRepositoryTest {
         val member = ProtoWire.message(
             ProtoWire.int64(1, 42L),
             ProtoWire.string(2, "测试用户"),
+            ProtoWire.string(3, "男"),
             ProtoWire.string(4, "https://example.com/avatar.jpg"),
             ProtoWire.int64(5, 6L),
             ProtoWire.int64(6, 1L),
@@ -159,6 +174,7 @@ class CommentGrpcRepositoryTest {
         assertEquals(777L, first.rpid)
         assertEquals(1, first.action)
         assertEquals("测试用户", first.member.uname)
+        assertEquals("男", first.member.sex)
         assertEquals(6, first.member.levelInfo.currentLevel)
         assertEquals(1, first.member.officialVerify.type)
         assertEquals(1, first.member.vip?.vipStatus)
@@ -169,29 +185,6 @@ class CommentGrpcRepositoryTest {
         assertEquals("UP主觉得很赞", first.cardLabels?.firstOrNull()?.textContent)
         assertEquals(12345L, first.content.atNameToMid["路人"])
         assertEquals("视频标题", first.content.urls["https://b23.tv/demo"]?.title)
-    }
-
-    @Test
-    fun `buildDetailListRequest keeps both sort modes target and pagination offset`() {
-        for (mode in listOf(CommentGrpcRepository.MODE_TIME, CommentGrpcRepository.MODE_HOT)) {
-            val request = CommentGrpcRepository.buildDetailListRequest(
-                oid = 100L,
-                type = 1,
-                root = 777L,
-                rpid = 888L,
-                mode = mode,
-                nextOffset = "reply-offset"
-            )
-            val fields = ProtoWire.parseFields(request)
-            assertEquals(100L, fields.first { it.number == 1 }.varint)
-            assertEquals(1L, fields.first { it.number == 2 }.varint)
-            assertEquals(777L, fields.first { it.number == 3 }.varint)
-            assertEquals(888L, fields.first { it.number == 4 }.varint)
-            assertEquals(0L, fields.first { it.number == 6 }.varint)
-            assertEquals(mode.toLong(), fields.first { it.number == 7 }.varint)
-            val pagination = ProtoWire.parseFields(fields.first { it.number == 8 }.bytes)
-            assertEquals("reply-offset", ProtoWire.stringValue(pagination.first { it.number == 2 }))
-        }
     }
 
     @Test
@@ -290,5 +283,34 @@ class CommentGrpcRepositoryTest {
         val data = CommentGrpcRepository.parseMainListReply(response)
 
         assertEquals("🔹倒数第四集", data.replies.orEmpty().first().content.message)
+    }
+
+    @Test
+    fun `parseDetailListReply and parseDialogListReply map subject upMid to upper`() {
+        val subjectWithUp = ProtoWire.message(
+            ProtoWire.int64(1, 888999L),
+            ProtoWire.int64(16, 2L)
+        )
+        val subjectWithoutUp = ProtoWire.message(
+            ProtoWire.int64(16, 2L)
+        )
+
+        val detailWithUp = CommentGrpcRepository.parseDetailListReply(
+            ProtoWire.message(ProtoWire.bytes(2, subjectWithUp))
+        )
+        val detailWithoutUp = CommentGrpcRepository.parseDetailListReply(
+            ProtoWire.message(ProtoWire.bytes(2, subjectWithoutUp))
+        )
+        val dialogWithUp = CommentGrpcRepository.parseDialogListReply(
+            ProtoWire.message(ProtoWire.bytes(2, subjectWithUp))
+        )
+        val dialogWithoutUp = CommentGrpcRepository.parseDialogListReply(
+            ProtoWire.message(ProtoWire.bytes(2, subjectWithoutUp))
+        )
+
+        assertEquals(888999L, detailWithUp.upper?.mid)
+        assertNull(detailWithoutUp.upper)
+        assertEquals(888999L, dialogWithUp.upper?.mid)
+        assertNull(dialogWithoutUp.upper)
     }
 }

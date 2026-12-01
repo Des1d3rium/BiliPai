@@ -85,4 +85,170 @@ class DataManagerTimelineTest {
         assertEquals(listOf(next), data.getData())
         assertEquals(0, data.getRemainDanmakuCount())
     }
+
+    @Test
+    fun `speed changes between frames preserve elapsed media time and due items`() {
+        var clock = 0L
+        val config = DanmakuConfig()
+        val data = DataManager(config) { clock }
+        val first = text(1_000)
+        val next = text(3_000)
+        data.setData(listOf(first, next))
+        data.onPlay(1_000)
+        assertEquals(listOf(first), data.queryDanmaku().toList())
+
+        // A blank renderer can sleep for seconds without sampling the media clock.
+        clock = 1_000
+        config.common.playSpeed = 200
+        data.onPlaySpeedChanged()
+        assertEquals(2_000L, data.queryPlayTime())
+        assertTrue(data.queryDanmaku().isEmpty())
+        clock = 1_500
+        assertEquals(3_000L, data.queryPlayTime())
+        assertEquals(listOf(next), data.queryDanmaku().toList())
+        assertTrue(data.queryDanmaku().isEmpty())
+
+        clock = 1_750
+        config.common.playSpeed = 50
+        data.onPlaySpeedChanged()
+        assertEquals(3_500L, data.queryPlayTime())
+        clock = 2_750
+        assertEquals(4_000L, data.queryPlayTime())
+        assertTrue(data.queryDanmaku().isEmpty())
+    }
+
+    @Test
+    fun `rapid speed toggles without draws do not accumulate clock lag`() {
+        var clock = 0L
+        val config = DanmakuConfig()
+        val data = DataManager(config) { clock }
+        data.onPlay(10_000)
+        repeat(10) {
+            clock += 100
+            config.common.playSpeed = 200
+            data.onPlaySpeedChanged()
+            clock += 100
+            config.common.playSpeed = 100
+            data.onPlaySpeedChanged()
+        }
+        assertEquals(13_000L, data.queryPlayTime())
+    }
+
+    @Test
+    fun `paused speed changes retain the position at pause until resumed`() {
+        var clock = 0L
+        val config = DanmakuConfig()
+        val data = DataManager(config) { clock }
+        data.onPlay(1_000)
+        clock = 500
+        data.onPause()
+        assertEquals(1_500L, data.queryPlayTime())
+        clock = 2_000
+        config.common.playSpeed = 200
+        data.onPlaySpeedChanged()
+        clock = 3_000
+        assertEquals(1_500L, data.queryPlayTime())
+        data.onPlay(data.queryPlayTime())
+        clock = 3_500
+        assertEquals(2_500L, data.queryPlayTime())
+    }
+
+    @Test
+    fun `media position remains authoritative while requested speed takes effect`() {
+        var clock = 0L
+        var mediaPosition = 1_000L
+        val config = DanmakuConfig()
+        val data = DataManager(config) { clock }
+        val next = text(2_000)
+        data.setData(listOf(next))
+        data.setPlaybackPositionProvider { mediaPosition }
+        data.onPlay(mediaPosition)
+
+        config.common.playSpeed = 300
+        data.onPlaySpeedChanged()
+        clock = 1_000
+        mediaPosition = 1_500
+        assertEquals(1_500L, data.queryPlayTime())
+        assertTrue(data.queryDanmaku().isEmpty())
+
+        config.common.playSpeed = 50
+        data.onPlaySpeedChanged()
+        clock = 1_400
+        mediaPosition = 2_100
+        assertEquals(2_100L, data.queryPlayTime())
+        assertEquals(listOf(next), data.queryDanmaku().toList())
+        assertTrue(data.queryDanmaku().isEmpty())
+        data.onPause()
+        mediaPosition = 3_000
+        clock = 5_000
+        assertEquals(2_100L, data.queryPlayTime())
+    }
+
+    @Test
+    fun `detaching a media clock preserves position and consumed items`() {
+        var clock = 0L
+        var mediaPosition = 1_000L
+        val config = DanmakuConfig().apply { common.playSpeed = 200 }
+        val data = DataManager(config) { clock }
+        val first = text(1_000)
+        val next = text(2_000)
+        data.setData(listOf(first, next))
+        data.setPlaybackPositionProvider { mediaPosition }
+        data.onPlay(mediaPosition)
+        assertEquals(listOf(first), data.queryDanmaku().toList())
+        clock = 500
+        mediaPosition = 1_400
+        data.setPlaybackPositionProvider(null)
+        mediaPosition = 9_000
+        clock = 800
+        assertEquals(2_000L, data.queryPlayTime())
+        assertEquals(listOf(next), data.queryDanmaku().toList())
+        data.setPlaybackPositionProvider { 2_200L }
+        assertEquals(2_200L, data.queryPlayTime())
+        assertTrue(data.queryDanmaku().isEmpty())
+    }
+
+    @Test
+    fun `background render thread extrapolates from main-thread anchor without invoking position provider`() {
+        var clock = 0L
+        var mediaPosition = 1_000L
+        var onMainThread = true
+        var providerReads = 0
+        val config = DanmakuConfig().apply { common.playSpeed = 200 }
+        val data = DataManager(
+            mConfig = config,
+            clockMs = { clock },
+            canQueryPositionProviderOnCurrentThread = { onMainThread },
+        )
+        val first = text(1_000)
+        val second = text(1_400)
+        val third = text(2_000)
+        data.setData(listOf(first, second, third))
+        data.setPlaybackPositionProvider {
+            providerReads++
+            mediaPosition
+        }
+        data.onPlay(mediaPosition)
+        val readsAfterStart = providerReads
+
+        // 模拟独立弹幕渲染线程逐帧查询：绝不跨线程调用 provider，而是按锚点与倍速外推。
+        onMainThread = false
+        clock = 200
+        assertEquals(1_400L, data.queryPlayTime())
+        assertEquals(readsAfterStart, providerReads)
+        assertEquals(listOf(first, second), data.queryDanmaku().toList())
+
+        // 主线程周期性校准锚点后，后台线程基于新锚点继续平滑外推且不重放已消费弹幕。
+        onMainThread = true
+        clock = 500
+        mediaPosition = 1_800L
+        data.refreshPlaybackAnchorFromProvider()
+        assertEquals(readsAfterStart + 1, providerReads)
+
+        onMainThread = false
+        clock = 600
+        assertEquals(2_000L, data.queryPlayTime())
+        assertEquals(readsAfterStart + 1, providerReads)
+        assertEquals(listOf(third), data.queryDanmaku().toList())
+    }
 }

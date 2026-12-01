@@ -64,7 +64,8 @@ internal fun isVideoCardReturnTargetRoute(route: String?): Boolean {
         routeBase == ScreenRoutes.Partition.route ||
         routeBase.startsWith("category/") ||
         routeBase.startsWith("season_series_detail/") ||
-        routeBase.startsWith("space/")
+        routeBase.startsWith("space/") ||
+        routeBase.startsWith("chat/")
 }
 
 internal fun shouldMarkNavigationLeaveBeforeVideoExit(
@@ -80,17 +81,18 @@ internal fun resolveAudioNowPlayingBarExpandRoute(
     bvid: String,
     cid: Long,
     coverUrl: String,
+    title: String,
 ): String = if (opensAudioMode) {
     ScreenRoutes.AudioMode.createRoute(bvid = bvid, cid = cid)
 } else {
-    VideoRoute.createRoute(bvid = bvid, cid = cid, coverUrl = coverUrl)
+    VideoRoute.createRoute(bvid = bvid, cid = cid, coverUrl = coverUrl, title = title)
 }
 
 internal fun shouldEnableVideoDetailSharedTransition(
     cardTransitionEnabled: Boolean,
     sourceRoute: String?,
 ): Boolean {
-    return cardTransitionEnabled && !isVideoDetailRoute(sourceRoute?.substringBefore("?"))
+    return cardTransitionEnabled && !sourceRoute?.substringBefore("?").isNullOrBlank()
 }
 
 internal fun shouldShareAudioModeViewModelWithPreviousEntry(

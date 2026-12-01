@@ -14,11 +14,8 @@ import com.android.purebilibili.core.store.DanmakuPanelWidthMode
 import com.android.purebilibili.core.store.DanmakuSettingsScope
 import com.android.purebilibili.core.store.PortraitDanmakuDisplayAreaMode
 import com.android.purebilibili.feature.video.danmaku.DanmakuBlockRuleSections
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncStatus
-import com.android.purebilibili.feature.video.danmaku.DanmakuCloudSyncUiState
 import com.android.purebilibili.feature.video.danmaku.DanmakuBlockRuleImportResult
 import com.android.purebilibili.feature.video.danmaku.parseDanmakuBlockRuleImport
-import com.android.purebilibili.feature.video.danmaku.resolveDanmakuCloudSyncToggleSubtitle
 import com.android.purebilibili.feature.video.danmaku.mergeDanmakuBlockRuleSections
 import com.android.purebilibili.feature.video.danmaku.normalizeDanmakuRegexManagerInput
 import com.android.purebilibili.feature.video.danmaku.normalizeDanmakuUserHashManagerInput
@@ -43,8 +40,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.filled.*
@@ -70,7 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.android.purebilibili.core.ui.AppPredictiveDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import java.io.IOException
@@ -153,20 +150,6 @@ internal fun resolveDanmakuSettingsPanelSurfaceColors(
             colorScheme.surfaceContainerLow
         }
     )
-}
-
-internal fun resolveDanmakuSyncStatusBadgeText(syncUiState: DanmakuCloudSyncUiState): String {
-    return when (syncUiState.status) {
-        DanmakuCloudSyncStatus.IDLE -> "未同步"
-        DanmakuCloudSyncStatus.PENDING -> "待同步"
-        DanmakuCloudSyncStatus.SYNCING -> "同步中"
-        DanmakuCloudSyncStatus.SUCCESS -> "已同步"
-        DanmakuCloudSyncStatus.FAILURE -> "同步失败"
-    }
-}
-
-internal fun shouldShowDanmakuSyncRetry(status: DanmakuCloudSyncStatus): Boolean {
-    return status == DanmakuCloudSyncStatus.FAILURE
 }
 
 internal fun resolveDanmakuBlockManagerSections(blockRulesRaw: String): DanmakuBlockRuleSections {
@@ -279,6 +262,9 @@ fun DanmakuSettingsPanel(
     showAdvancedSection: Boolean = false,
     fontWeight: Int = 5,
     speed: Float,
+    timeOffsetMs: Long = 0L,
+    onTimeOffsetMsChange: (Long) -> Unit = {},
+    onExportDanmaku: ((com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat) -> Unit)? = null,
     displayArea: Float = 0.5f,
     strokeWidth: Float = 1.5f,
     lineHeight: Float = 1.6f,
@@ -299,14 +285,11 @@ fun DanmakuSettingsPanel(
     hideInteractiveCommands: Boolean = false,
     showBlockRuleEditor: Boolean = false,
     showSmartOcclusionSection: Boolean = false,
-    showSyncSection: Boolean = false,
-    cloudSyncEnabled: Boolean = true,
     blockRulesRaw: String = "",
     smartOcclusion: Boolean = true,
     fullscreenWidthMode: DanmakuPanelWidthMode = DanmakuPanelWidthMode.THIRD,
     portraitDisplayAreaMode: PortraitDanmakuDisplayAreaMode =
         PortraitDanmakuDisplayAreaMode.SCREEN_TOP,
-    syncUiState: DanmakuCloudSyncUiState = DanmakuCloudSyncUiState(),
     onSliderPreview: ((DanmakuSliderParameter, Float) -> Unit)? = null,
     onOpacityChange: (Float) -> Unit,
     onFontScaleChange: (Float) -> Unit,
@@ -334,8 +317,6 @@ fun DanmakuSettingsPanel(
     onSmartOcclusionChange: (Boolean) -> Unit = {},
     onFullscreenWidthModeChange: (DanmakuPanelWidthMode) -> Unit = {},
     onPortraitDisplayAreaModeChange: (PortraitDanmakuDisplayAreaMode) -> Unit = {},
-    onCloudSyncEnabledChange: (Boolean) -> Unit = {},
-    onSyncNowClick: () -> Unit = {},
     onShowDanmakuPool: (() -> Unit)? = null,
     inlineFontScale: Float = fontScale,
     fullscreenFontScale: Float = fontScale,
@@ -361,7 +342,6 @@ fun DanmakuSettingsPanel(
     val colorScheme = MaterialTheme.colorScheme
     val panelColors = rememberDanmakuPanelColors(colorScheme)
     val isFullscreenStyle = false
-    val syncShape = AppShapes.container(ContainerLevel.Field)
     val showSectionBasic = true
     val showSectionAdvanced = true
     val showSectionBlocking = true
@@ -382,6 +362,7 @@ fun DanmakuSettingsPanel(
         isFullscreen = isFullscreen,
         layoutPolicy = layoutPolicy,
         onDismiss = onDismiss,
+        blurContainerOnly = isFullscreen && layoutPolicy.anchor == DanmakuSettingsPanelAnchor.End,
     ) { requestPanelDismiss ->
             DanmakuSettingsPanelFrame(
                 layoutPolicy = layoutPolicy,
@@ -430,55 +411,81 @@ fun DanmakuSettingsPanel(
                             com.android.purebilibili.core.ui.components.AppFilterChip(staticDanmakuToScroll, { onStaticDanmakuToScrollChange(!staticDanmakuToScroll) }, label = { AppText("固定转滚动") })
                             com.android.purebilibili.core.ui.components.AppFilterChip(scrollFixedVelocity, { onScrollFixedVelocityChange(!scrollFixedVelocity) }, label = { AppText("滚动弹幕固定速度") })
                         }
-                        DanmakuSliderItem("显示区域", displayArea, 0.1f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onDisplayAreaChange, colors = panelColors, resetValue = 0.5f, steps = 8, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.DISPLAY_AREA, next) } })
-                        DanmakuSliderItem("不透明度", opacity, 0f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onOpacityChange, colors = panelColors, resetValue = 1f, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.OPACITY, next) } })
+                        DanmakuSliderItem("显示区域", displayArea, 0.1f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onDisplayAreaChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_DISPLAY_AREA, steps = 8, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.DISPLAY_AREA, next) } })
+                        DanmakuSliderItem("不透明度", opacity, 0f..1f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onOpacityChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_OPACITY, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.OPACITY, next) } })
                         DanmakuSliderItem(
                             "滚动速度", speed, 0.5f..3f,
                             displayValue = { "${(it * 100).roundToInt()}%" },
-                            onValueChange = onSpeedChange, colors = panelColors, resetValue = 1f,
+                            onValueChange = onSpeedChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SPEED,
                             onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SPEED, next) } },
                         )
-                        DanmakuSliderItem("字体粗细", fontWeight.toFloat(), 1f..9f, displayValue = { "${it.roundToInt()}" }, onValueChange = { onFontWeightChange(it.roundToInt()) }, colors = panelColors, resetValue = 6f, steps = 7, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_WEIGHT, next) } })
-                        DanmakuSliderItem("描边粗细", strokeWidth, 0f..5f, displayValue = { "$it" }, onValueChange = onStrokeWidthChange, colors = panelColors, resetValue = 1.5f, steps = 9, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STROKE_WIDTH, next) } })
-                        DanmakuSliderItem("字体大小", inlineFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onInlineFontScaleChange ?: onFontScaleChange, colors = panelColors, resetValue = 1f,
+                        DanmakuSliderItem("字体粗细", fontWeight.toFloat(), 1f..9f, displayValue = { "${it.roundToInt()}" }, onValueChange = { onFontWeightChange(it.roundToInt()) }, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT.toFloat(), steps = 7, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_WEIGHT, next) } })
+                        DanmakuSliderItem("描边粗细", strokeWidth, 0f..5f, displayValue = { "$it" }, onValueChange = onStrokeWidthChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH, steps = 9, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STROKE_WIDTH, next) } })
+                        DanmakuSliderItem("字体大小", inlineFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = onInlineFontScaleChange ?: onFontScaleChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE,
                             onValuePreview = if (onInlineFontScaleChange == null) onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.FONT_SCALE, next) } } else null)
                         onFullscreenFontScaleChange?.let { change ->
-                            DanmakuSliderItem("全屏字体大小", fullscreenFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = change, colors = panelColors, resetValue = 1.2f)
+                            DanmakuSliderItem("全屏字体大小", fullscreenFontScale, 0.5f..2.5f, displayValue = { "${(it * 100).roundToInt()}%" }, onValueChange = change, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_SCALE)
                         }
-                        DanmakuSliderItem("滚动弹幕时长", scrollDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onScrollDurationSecondsChange, colors = panelColors, resetValue = 7f, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SCROLL_DURATION, next) } })
-                        DanmakuSliderItem("静态弹幕时长", staticDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onStaticDurationSecondsChange, colors = panelColors, resetValue = 4f, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STATIC_DURATION, next) } })
-                        DanmakuSliderItem("弹幕行高", lineHeight, 1f..3f, displayValue = { "$it" }, onValueChange = onLineHeightChange, colors = panelColors, resetValue = 1.6f, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.LINE_HEIGHT, next) } })
-                        DanmakuSettingsAction("高级设置与账号同步", onClick = { showExtraSettings = true })
+                        DanmakuSliderItem("滚动弹幕时长", scrollDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onScrollDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.SCROLL_DURATION, next) } })
+                        DanmakuSliderItem("静态弹幕时长", staticDurationSeconds, 1f..50f, displayValue = { "$it 秒" }, onValueChange = onStaticDurationSecondsChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS, steps = 48, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.STATIC_DURATION, next) } })
+                        DanmakuSliderItem("弹幕行高", lineHeight, 1f..3f, displayValue = { "$it" }, onValueChange = onLineHeightChange, colors = panelColors, resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT, onValuePreview = onSliderPreview?.let { preview -> { next -> preview(DanmakuSliderParameter.LINE_HEIGHT, next) } })
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            AppText("时间轴偏移", style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
+                            AppText(
+                                com.android.purebilibili.feature.video.danmaku.formatDanmakuTimeOffsetLabel(timeOffsetMs),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (timeOffsetMs != 0L) MaterialTheme.colorScheme.primary else panelColors.supportingColor,
+                            )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(-5000L to "-5s", -1000L to "-1s", -500L to "-0.5s", 500L to "+0.5s", 1000L to "+1s", 5000L to "+5s").forEach { (delta, label) ->
+                                com.android.purebilibili.core.ui.components.AppFilterChip(
+                                    selected = false,
+                                    onClick = { onTimeOffsetMsChange(timeOffsetMs + delta) },
+                                    label = { AppText(label) },
+                                )
+                            }
+                            if (timeOffsetMs != 0L) {
+                                com.android.purebilibili.core.ui.components.AppFilterChip(
+                                    selected = true,
+                                    onClick = { onTimeOffsetMsChange(0L) },
+                                    label = { AppText("归零") },
+                                )
+                            }
+                        }
+                        if (onExportDanmaku != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AppText("导出弹幕", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = panelColors.titleColor)
+                                com.android.purebilibili.core.ui.components.AppFilterChip(
+                                    selected = false,
+                                    onClick = { onExportDanmaku(com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.XML) },
+                                    label = { AppText("XML") },
+                                )
+                                com.android.purebilibili.core.ui.components.AppFilterChip(
+                                    selected = false,
+                                    onClick = { onExportDanmaku(com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.ASS) },
+                                    label = { AppText("ASS") },
+                                )
+                            }
+                        }
+                        DanmakuSettingsAction("高级设置", onClick = { showExtraSettings = true })
                     } else if (glass) {
                         if (onShowDanmakuPool != null) {
                             DanmakuSettingsAction("查看弹幕列表", onClick = {
                                 onDismiss()
                                 onShowDanmakuPool()
                             })
-                        }
-                        if (showSyncSection) {
-                            DanmakuSettingsSectionTitle("账号同步")
-                            DanmakuSettingsToggle("同步弹幕设置到账号", cloudSyncEnabled, onCloudSyncEnabledChange)
-                            AppText(
-                                resolveDanmakuCloudSyncToggleSubtitle(cloudSyncEnabled),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = panelColors.supportingColor,
-                            )
-                            if (cloudSyncEnabled) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(top = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AppText("账号同步状态", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                    AppText(resolveDanmakuSyncStatusBadgeText(syncUiState), style = MaterialTheme.typography.labelMedium)
-                                }
-                                syncUiState.message?.let { message ->
-                                    AppText(message, style = MaterialTheme.typography.bodySmall, color = panelColors.supportingColor)
-                                }
-                                AppTextButton(onClick = onSyncNowClick, enabled = syncUiState.status != DanmakuCloudSyncStatus.SYNCING) {
-                                    AppText(if (shouldShowDanmakuSyncRetry(syncUiState.status)) "重试同步" else "立即同步")
-                                }
-                            }
                         }
                         DanmakuSettingsSectionTitle("合并重复弹幕")
                         DanmakuSettingsToggle("合并重复弹幕", mergeDuplicates, onMergeDuplicatesChange)
@@ -491,6 +498,27 @@ fun DanmakuSettingsPanel(
                                 steps = 7, displayValue = { "${it.roundToInt()} 条" },
                                 onValueChange = { onDuplicateMergeCountThresholdChange(it.roundToInt()) }, colors = panelColors, resetValue = 2f)
                         }
+                        val duplicateSuppressThreshold by remember(settingsContext) {
+                            SettingsManager.getDanmakuDuplicateSuppressThreshold(settingsContext)
+                        }.collectAsStateWithLifecycle(initialValue = 0)
+                        DanmakuSliderItem(
+                            "屏蔽大量重复",
+                            duplicateSuppressThreshold.toFloat(),
+                            0f..20f,
+                            steps = 19,
+                            displayValue = { v ->
+                                val n = v.roundToInt()
+                                if (n < 2) "关闭" else "≥$n 条屏蔽"
+                            },
+                            onValueChange = { v ->
+                                val target = v.roundToInt().let { if (it == 1) 2 else it }
+                                settingsScopeCoroutine.launch {
+                                    SettingsManager.setDanmakuDuplicateSuppressThreshold(settingsContext, target)
+                                }
+                            },
+                            colors = panelColors,
+                            resetValue = 0f,
+                        )
                         if (showAdvancedSection || showSmartOcclusionSection) {
                             DanmakuSettingsSectionTitle("显示与避让")
                             if (showAdvancedSection) {
@@ -513,6 +541,11 @@ fun DanmakuSettingsPanel(
                                     )
                                 }
                             }
+                            AppText(
+                                text = portraitDisplayAreaMode.description,
+                                color = panelColors.supportingColor,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         DanmakuSettingsSectionTitle("互动与屏蔽")
                         DanmakuSettingsToggle("视频内互动提示", !hideInteractiveCommands, { onHideInteractiveCommandsChange(!it) })
@@ -565,112 +598,6 @@ fun DanmakuSettingsPanel(
                         Spacer(modifier = Modifier.height(12.dp))
                     }
 
-                    if (showSectionBasic && showSyncSection) {
-                        AppSurface(
-                            modifier = Modifier.fillMaxWidth().landscapeControlCenterGroup(index = 3),
-                            color = panelColors.itemColor,
-                            shape = AppShapes.container(ContainerLevel.Card)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        AppText(
-                                            text = "同步弹幕设置到账号",
-                                            color = panelColors.titleColor,
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        AppText(
-                                            text = resolveDanmakuCloudSyncToggleSubtitle(cloudSyncEnabled),
-                                            color = panelColors.supportingColor,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    AppSwitch(
-                                        checked = cloudSyncEnabled,
-                                        onCheckedChange = onCloudSyncEnabledChange
-                                    )
-                                }
-
-                                if (cloudSyncEnabled) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            AppText(
-                                                text = "账号同步状态",
-                                                color = panelColors.titleColor,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            AppText(
-                                                text = syncUiState.message
-                                                    ?: when (syncUiState.status) {
-                                                        DanmakuCloudSyncStatus.SUCCESS -> "当前基础弹幕设置已同步到账号"
-                                                        DanmakuCloudSyncStatus.SYNCING -> "正在同步当前弹幕设置"
-                                                        DanmakuCloudSyncStatus.PENDING -> "检测到设置变更，等待同步"
-                                                        DanmakuCloudSyncStatus.FAILURE -> "最近一次同步失败，可立即重试"
-                                                        DanmakuCloudSyncStatus.IDLE -> "当前设备本地设置尚未触发同步"
-                                                    },
-                                                color = panelColors.supportingColor,
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(
-                                            horizontalAlignment = Alignment.End,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .then(if (glass) Modifier.size(width = 100.dp, height = 36.dp) else Modifier)
-                                                    .clip(if (glass) syncShape else AppShapes.container(ContainerLevel.Pill))
-                                                    .background(panelColors.badgeBackgroundColor)
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                AppText(
-                                                    text = resolveDanmakuSyncStatusBadgeText(syncUiState),
-                                                    color = panelColors.badgeContentColor,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                                                )
-                                            }
-                                            DanmakuSyncButton(
-                                                onClick = onSyncNowClick,
-                                                enabled = syncUiState.status != DanmakuCloudSyncStatus.SYNCING,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                accent = panelColors.sliderActiveTrackColor
-                                            ) {
-                                                AppText(
-                                                    text = if (shouldShowDanmakuSyncRetry(syncUiState.status)) {
-                                                        "重试同步"
-                                                    } else {
-                                                        "立即同步"
-                                                    },
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-
                     // Settings Card（基础分区：字体/透明度/速度）
                     if (showSectionBasic) {
                         AppSurface(
@@ -713,7 +640,7 @@ fun DanmakuSettingsPanel(
                                     },
                                     colors = panelColors,
                                     fullscreenStyle = true,
-                                    resetValue = 7f,
+                                    resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS,
                                     tickCount = 20,
                                     valueText = { String.format("%.1f 秒", it) }
                                 )
@@ -728,7 +655,7 @@ fun DanmakuSettingsPanel(
                                     },
                                     colors = panelColors,
                                     fullscreenStyle = true,
-                                    resetValue = 4f,
+                                    resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS,
                                     tickCount = 20,
                                     valueText = { String.format("%.1f 秒", it) }
                                 )
@@ -743,7 +670,7 @@ fun DanmakuSettingsPanel(
                                     },
                                     colors = panelColors,
                                     fullscreenStyle = true,
-                                    resetValue = 1.6f,
+                                    resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT,
                                     tickCount = 14
                                 )
                             }
@@ -758,7 +685,7 @@ fun DanmakuSettingsPanel(
                                     },
                                 colors = panelColors,
                                 fullscreenStyle = isFullscreenStyle,
-                                resetValue = 1f,
+                                resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_OPACITY,
                                 tickCount = 16
                             )
                             DanmakuSliderItem(
@@ -820,7 +747,7 @@ fun DanmakuSettingsPanel(
                                     },
                                     colors = panelColors,
                                     fullscreenStyle = isFullscreenStyle,
-                                    resetValue = 5f,
+                                    resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_FONT_WEIGHT.toFloat(),
                                     tickCount = 9
                                 )
                                 DanmakuSliderItem(
@@ -834,7 +761,7 @@ fun DanmakuSettingsPanel(
                                     },
                                     colors = panelColors,
                                     fullscreenStyle = isFullscreenStyle,
-                                    resetValue = 1.5f,
+                                    resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STROKE_WIDTH,
                                     tickCount = 12
                                 )
                                 if (!isFullscreenStyle) {
@@ -849,7 +776,7 @@ fun DanmakuSettingsPanel(
                                     },
                                         colors = panelColors,
                                         fullscreenStyle = false,
-                                        resetValue = 1.6f,
+                                        resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_LINE_HEIGHT,
                                         tickCount = 14
                                     )
                                     DanmakuSliderItem(
@@ -863,7 +790,7 @@ fun DanmakuSettingsPanel(
                                     },
                                         colors = panelColors,
                                         fullscreenStyle = false,
-                                        resetValue = 7f,
+                                        resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS,
                                         tickCount = 20,
                                         valueText = { String.format("%.1f 秒", it) }
                                     )
@@ -878,7 +805,7 @@ fun DanmakuSettingsPanel(
                                     },
                                         colors = panelColors,
                                         fullscreenStyle = false,
-                                        resetValue = 4f,
+                                        resetValue = com.android.purebilibili.feature.video.danmaku.DANMAKU_DEFAULT_STATIC_DURATION_SECONDS,
                                         tickCount = 20,
                                         valueText = { String.format("%.1f 秒", it) }
                                     )
@@ -909,7 +836,7 @@ fun DanmakuSettingsPanel(
                                     fullscreenStyle = isFullscreenStyle,
                                 )
                                 AppText(
-                                    text = "根据文字、计数和按钮宽度自动显示 1～3 条完整横幅，均匀排布。普通模式按实际高度避让；海量模式不改变轨道和行数。关闭后普通弹幕照常显示。",
+                                    text = "开启时固定预留顶部一行，按文字、计数和按钮宽度自动显示 1～3 条完整横幅，均匀排布；横幅出现或消失不会推动其他弹幕。关闭后普通弹幕照常显示。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = panelColors.supportingColor,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1019,6 +946,32 @@ fun DanmakuSettingsPanel(
                                     colors = panelColors,
                                     fullscreenStyle = isFullscreenStyle,
                                     resetValue = 2f,
+                                    tickCount = 5
+                                )
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                val landscapeDuplicateSuppressThreshold by remember(settingsContext) {
+                                    SettingsManager.getDanmakuDuplicateSuppressThreshold(settingsContext)
+                                }.collectAsStateWithLifecycle(initialValue = 0)
+                                DanmakuSliderItem(
+                                    label = "屏蔽大量重复",
+                                    value = landscapeDuplicateSuppressThreshold.toFloat(),
+                                    valueRange = 0f..20f,
+                                    steps = 19,
+                                    displayValue = { v ->
+                                        val n = v.roundToInt()
+                                        if (n < 2) "关闭" else "≥$n 条屏蔽"
+                                    },
+                                    onValueChange = { v ->
+                                        val target = v.roundToInt().let { if (it == 1) 2 else it }
+                                        settingsScopeCoroutine.launch {
+                                            SettingsManager.setDanmakuDuplicateSuppressThreshold(settingsContext, target)
+                                        }
+                                    },
+                                    colors = panelColors,
+                                    fullscreenStyle = isFullscreenStyle,
+                                    resetValue = 0f,
                                     tickCount = 5
                                 )
                             }
@@ -1729,6 +1682,12 @@ private fun PortraitDanmakuDisplayAreaModeSelector(
                 text = "竖屏弹幕显示区域",
                 color = colors.titleColor,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            AppText(
+                text = currentMode.description,
+                color = colors.supportingColor,
+                style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(12.dp))
             Row(

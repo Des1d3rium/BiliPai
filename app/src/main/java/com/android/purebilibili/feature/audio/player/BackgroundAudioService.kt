@@ -42,7 +42,9 @@ import com.android.purebilibili.core.util.MediaUtils
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.feature.video.playback.audio.resolveAudioStreamSelection
 import com.android.purebilibili.feature.video.player.PlayMode
+import com.android.purebilibili.feature.video.player.SuperIslandDecoratingMediaNotificationProvider
 import com.android.purebilibili.feature.video.player.resolveActivePlaybackLaunchIntent
+import com.android.purebilibili.feature.video.player.resolveMediaItemSuperIslandShareData
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
@@ -63,6 +65,8 @@ import kotlinx.coroutines.withContext
 
 /** Owns only an audio renderer, a bounded transport queue and the system media session. */
 class BackgroundAudioService : MediaLibraryService() {
+    private var fairMemoryTrimReceiver: android.content.BroadcastReceiver? = null
+    private var memoryTerminationCheckpointed = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaLibrarySession
@@ -73,6 +77,11 @@ class BackgroundAudioService : MediaLibraryService() {
     private var errorRecovery: Job? = null
     private var retriedMediaId: String? = null
     private var pauseRelease: Job? = null
+    private var sleepTimerJob: Job? = null
+    private val sleepVolumeFadeController = PlayerVolumeFadeController()
+    private val audioEffectController = com.android.purebilibili.core.player.audio.PlayerAudioEffectController()
+    private var audioEffectPrefs = BackgroundAudioEffectPreferences()
+    private var superIslandMediaShareEnabled = false
     private var generation = 0L
     private var libraryRequestGeneration = 0L
     private var playedMs = 0L
@@ -90,9 +99,22 @@ class BackgroundAudioService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        val http = OkHttpDataSource.Factory(NetworkModule.okHttpClient).setDefaultRequestProperties(
-            mapOf("Referer" to "https://www.bilibili.com/")
+        fairMemoryTrimReceiver = com.android.purebilibili.core.lifecycle.registerFairMemoryReceiver(
+            context = this,
+            scope = scope,
+            trim = {
+                // 仅清本进程可重建的详情缓存，保持当前曲目、队列和音频缓冲连续。
+                com.android.purebilibili.data.repository.SharedContentRepository.clearDetailCache()
+            },
+            checkpoint = {
+                withContext(Dispatchers.Main.immediate) {
+                    memoryTerminationCheckpointed = true
+                    persist()
+                }
+            },
         )
+        val http = OkHttpDataSource.Factory(NetworkModule.okHttpClient)
+            .setDefaultRequestProperties(mapOf("Referer" to "https://www.bilibili.com/"))
         player = ExoPlayer.Builder(this,
             com.android.purebilibili.core.player.HiResCompatibleRenderersFactory(this)
                 .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
@@ -101,6 +123,7 @@ class BackgroundAudioService : MediaLibraryService() {
                 .setBufferDurationsMs(10_000, 30_000, 1000, 2000)
                 .setTargetBufferBytes(4 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false).build())
+            .experimentalSetDynamicSchedulingEnabled(true)
             .build().apply {
                 setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -111,8 +134,28 @@ class BackgroundAudioService : MediaLibraryService() {
             }
         session = MediaLibrarySession.Builder(this, player, callback).build()
         updateSessionActivity(null)
-        setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this)
-            .setNotificationId(NOTIFICATION_ID).setChannelId(CHANNEL_ID).build())
+        setMediaNotificationProvider(
+            SuperIslandDecoratingMediaNotificationProvider(
+                context = this,
+                delegate = DefaultMediaNotificationProvider.Builder(this)
+                    .setNotificationId(NOTIFICATION_ID)
+                    .setChannelId(CHANNEL_ID)
+                    .build(),
+                shareDataProvider = { mediaSession ->
+                    if (!superIslandMediaShareEnabled) {
+                        null
+                    } else {
+                        val currentItem = snapshot?.current
+                        resolveMediaItemSuperIslandShareData(
+                            mediaItem = mediaSession.player.currentMediaItem,
+                            fallbackBvid = currentItem?.bvid,
+                            fallbackTitle = currentItem?.title.orEmpty(),
+                            fallbackOwner = currentItem?.owner.orEmpty(),
+                        )
+                    }
+                },
+            )
+        )
         scope.launch {
             var ticks = 0
             while (isActive) {
@@ -132,6 +175,19 @@ class BackgroundAudioService : MediaLibraryService() {
             }
         }
         scope.launch {
+            SystemMediaPreferences.observeAudioEffectPreferences(this@BackgroundAudioService).collect { prefs ->
+                audioEffectPrefs = prefs
+                applyAudioHardwarePipeline()
+            }
+        }
+        scope.launch {
+            SystemMediaPreferences.observeSuperIslandMediaShareEnabled(this@BackgroundAudioService).collect { enabled ->
+                if (superIslandMediaShareEnabled == enabled) return@collect
+                superIslandMediaShareEnabled = enabled
+                triggerNotificationUpdate()
+            }
+        }
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             TokenManager.observeServiceSession(this@BackgroundAudioService) {
                 val current = snapshot
                 if (current != null && current.accountMid != TokenManager.midCache) {
@@ -227,16 +283,18 @@ class BackgroundAudioService : MediaLibraryService() {
         val reportHistory = SystemMediaPreferences.reportHistory(this)
         TokenManager.refreshServiceSession(this)
         check(request.accountMid == TokenManager.midCache && ticket == libraryRequestGeneration && !nativeReleased)
+        memoryTerminationCheckpointed = false
         val queue = request.queue.toMutableList().also { it[request.index] = selected.copy(cid = cid) }
-        snapshot = request.copy(queue = queue, audioUrl = "", reportHistory = reportHistory)
+        val next = request.copy(queue = queue, audioUrl = "", reportHistory = reportHistory)
+        snapshot = next
         committed = true
         libraryPlaybackOwned = true
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         player.volume = request.volume
         player.setPlaybackSpeed(request.speed)
-        player.repeatMode = if (request.playMode == PlayMode.REPEAT_ONE ||
-            request.queue.size == 1 && request.playMode == PlayMode.REPEAT_ALL) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        applySleepPlaybackMode(next)
+        scheduleSleepCountdown()
         updateSessionActivity(selected.bvid)
         val sameSavedPart = saved?.current?.let { it.bvid == selected.bvid && it.cid == cid } == true
         val resumePosition = if (sameSavedPart) request.positionMs else checkpoint?.positionMs ?: request.positionMs
@@ -329,12 +387,18 @@ class BackgroundAudioService : MediaLibraryService() {
                             check(snapshot != null && player.playbackState == Player.STATE_READY)
                             committed = true
                             player.seekTo(args.getLong("position_ms", player.currentPosition))
-                            player.play()
+                            if (expireSleepCountdown()) {
+                                listener.onIsPlayingChanged(false)
+                            } else {
+                                player.play()
+                            }
+                            scheduleSleepCountdown()
                             persist()
                             prefetchNext()
                         }
                         AUDIO_RETURN -> {
                             restoring?.join()
+                            expireSleepCountdown()
                             persist()
                             val state = currentSnapshot()
                             committed = false
@@ -345,6 +409,7 @@ class BackgroundAudioService : MediaLibraryService() {
                         }
                         AUDIO_SNAPSHOT -> {
                             restoring?.join()
+                            if (committed) expireSleepCountdown()
                             result.set(SessionResult(SessionResult.RESULT_SUCCESS, currentSnapshot()?.toAudioBundle() ?: Bundle.EMPTY))
                             return@launch
                         }
@@ -377,8 +442,7 @@ class BackgroundAudioService : MediaLibraryService() {
                                     player.removeMediaItems(player.currentMediaItemIndex + 1, player.mediaItemCount)
                                 }
                                 if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
-                                player.repeatMode = if (mode == PlayMode.REPEAT_ONE || next.queue.size == 1 &&
-                                    mode == PlayMode.REPEAT_ALL) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                                applySleepPlaybackMode(next)
                                 prefetchNext()
                             }
                             persist()
@@ -406,9 +470,12 @@ class BackgroundAudioService : MediaLibraryService() {
         if (committed) persist()
         TokenManager.refreshServiceSession(this)
         check(request.accountMid == TokenManager.midCache)
+        memoryTerminationCheckpointed = false
         generation++
         nextLoad?.cancel()
         errorRecovery?.cancel()
+        sleepTimerJob?.cancel()
+        sleepVolumeFadeController.cancelAndRestore(player)
         snapshot = request
         committed = resume
         val item = request.current ?: error("Missing audio entry")
@@ -419,10 +486,105 @@ class BackgroundAudioService : MediaLibraryService() {
         player.volume = request.volume.coerceIn(0f, 1f)
         player.setMediaItem(media, request.positionMs.coerceAtLeast(0L))
         player.setPlaybackSpeed(request.speed.coerceIn(0.25f, 4f))
-        player.repeatMode = if (request.playMode == PlayMode.REPEAT_ONE ||
-            request.queue.size == 1 && request.playMode == PlayMode.REPEAT_ALL) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.playWhenReady = resume
+        applySleepPlaybackMode(request)
+        player.playWhenReady = resume && !expireSleepCountdown()
+        scheduleSleepCountdown()
         player.prepare()
+    }
+
+    private fun applySleepPlaybackMode(state: BackgroundAudioSnapshot) {
+        val stopAfterCurrent = state.sleepTimer is PlaybackSleepTimer.AfterCurrent
+        player.setPauseAtEndOfMediaItems(stopAfterCurrent)
+        val repeatCurrent = state.playMode == PlayMode.REPEAT_ONE ||
+            (state.queue.size == 1 && state.playMode == PlayMode.REPEAT_ALL)
+        player.repeatMode = if (!stopAfterCurrent && repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    private fun scheduleSleepCountdown() {
+        sleepTimerJob?.cancel()
+        sleepVolumeFadeController.cancelAndRestore(player)
+        val currentSnapshot = snapshot
+        val timer = currentSnapshot?.sleepTimer as? PlaybackSleepTimer.Countdown
+        if (!committed || timer == null) {
+            com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+                .cancelSleepTimerNotification(this)
+            sleepTimerJob = null
+            return
+        }
+        sleepTimerJob = scope.launch {
+            val remainingBeforeFade = (timer.deadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val deadlineEpochMs = System.currentTimeMillis() + remainingBeforeFade
+            val remainingMinutes = ((remainingBeforeFade + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            val currentTitle = currentSnapshot.current?.title.orEmpty()
+            val launchIntent = PendingIntent.getActivity(
+                this@BackgroundAudioService,
+                43_022,
+                resolveActivePlaybackLaunchIntent(this@BackgroundAudioService, currentSnapshot.current?.bvid),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+                .postSleepTimerNotification(
+                    context = this@BackgroundAudioService,
+                    state = com.android.purebilibili.core.notification.liveupdate.LiveUpdateSleepTimerState(
+                        title = currentTitle,
+                        deadlineEpochMs = deadlineEpochMs,
+                        remainingMinutes = remainingMinutes,
+                        fadingOut = false,
+                    ),
+                    contentIntent = launchIntent,
+                )
+            val configuredFadeMs = normalizeSleepTimerFadeDurationSec(currentSnapshot.sleepTimerFadeDurationSec) * 1_000L
+            val fadeWindowMs = resolveSleepTimerFadeWindowMs(
+                remainingMs = remainingBeforeFade,
+                fadeEnabled = currentSnapshot.sleepTimerFadeEnabled,
+                configuredFadeMs = configuredFadeMs,
+            )
+            val waitMs = (remainingBeforeFade - fadeWindowMs).coerceAtLeast(0L)
+            if (waitMs > 0L) delay(waitMs)
+            val activeState = snapshot
+            if (activeState?.sleepTimer != timer) return@launch
+            val actualFadeMs = resolveSleepTimerFadeWindowMs(
+                remainingMs = (timer.deadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L),
+                fadeEnabled = activeState.sleepTimerFadeEnabled,
+                configuredFadeMs = normalizeSleepTimerFadeDurationSec(activeState.sleepTimerFadeDurationSec) * 1_000L,
+            )
+            if (actualFadeMs > 0L) {
+                com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+                    .postSleepTimerNotification(
+                        context = this@BackgroundAudioService,
+                        state = com.android.purebilibili.core.notification.liveupdate.LiveUpdateSleepTimerState(
+                            title = activeState.current?.title.orEmpty(),
+                            deadlineEpochMs = System.currentTimeMillis() + actualFadeMs,
+                            remainingMinutes = 1,
+                            fadingOut = true,
+                        ),
+                        contentIntent = launchIntent,
+                    )
+            }
+            sleepVolumeFadeController.fadeOutAndFinish(player, actualFadeMs) {
+                expireSleepCountdown(toleranceMs = 500L)
+            }
+        }
+    }
+
+    private fun expireSleepCountdown(toleranceMs: Long = 0L): Boolean {
+        val state = snapshot ?: return false
+        val timer = state.sleepTimer as? PlaybackSleepTimer.Countdown ?: return false
+        if (timer.deadlineMs - android.os.SystemClock.elapsedRealtime() > toleranceMs) return false
+        snapshot = state.copy(sleepTimer = null)
+        com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+            .cancelSleepTimerNotification(this)
+        player.pause()
+        return true
+    }
+
+    private fun finishSleepAfterCurrent() {
+        val state = snapshot ?: return
+        if (state.sleepTimer !is PlaybackSleepTimer.AfterCurrent) return
+        val stopped = state.copy(sleepTimer = null)
+        snapshot = stopped
+        player.pause()
+        applySleepPlaybackMode(stopped)
     }
 
     private fun mediaItem(index: Int, entry: com.android.purebilibili.feature.video.player.PlaylistItem, url: String): MediaItem =
@@ -498,11 +660,16 @@ class BackgroundAudioService : MediaLibraryService() {
             if (snapshot != null && events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
                 com.android.purebilibili.feature.widget.PlaybackWidgetProvider.publish(this@BackgroundAudioService, player)
+                com.android.purebilibili.feature.tile.BackgroundAudioTileService.requestListeningState(this@BackgroundAudioService)
+            }
+            if (events.containsAny(Player.EVENT_AUDIO_SESSION_ID, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) {
+                applyAudioHardwarePipeline()
             }
         }
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED && committed) {
+                finishSleepAfterCurrent()
                 prefetchNext()
                 onIsPlayingChanged(false)
             }
@@ -558,9 +725,14 @@ class BackgroundAudioService : MediaLibraryService() {
                 .takeIf { current.queue.getOrNull(it)?.bvid == bvid } ?: return
             if (index !in current.queue.indices) return
             val cid = media.mediaMetadata.extras?.getLong("cid") ?: 0L
-            snapshot = current.copy(index = index, queue = current.queue.toMutableList().also {
+            val timer = current.sleepTimer
+            val changedSleepTarget = timer is PlaybackSleepTimer.AfterCurrent &&
+                (timer.bvid != bvid || (timer.cid > 0L && timer.cid != cid))
+            val next = current.copy(index = index, queue = current.queue.toMutableList().also {
                 it[index] = it[index].copy(cid = cid)
-            }, audioUrl = "")
+            }, audioUrl = "", sleepTimer = timer.takeUnless { changedSleepTarget })
+            snapshot = next
+            if (changedSleepTarget) applySleepPlaybackMode(next)
             updateSessionActivity(bvid)
             generation++
             nextLoad?.cancel()
@@ -571,6 +743,12 @@ class BackgroundAudioService : MediaLibraryService() {
             if (committed) prefetchNext()
         }
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && committed) {
+                finishSleepAfterCurrent()
+            }
+            if (playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                memoryTerminationCheckpointed = false
+            }
             if (committed && playWhenReady && player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
                 player.prepare()
             }
@@ -646,7 +824,9 @@ class BackgroundAudioService : MediaLibraryService() {
 
     private suspend fun persist(): Unit = persistenceMutex.withLock {
         if (nativeReleased) return@withLock
-        val state = currentSnapshot() ?: return@withLock
+        val state = currentSnapshot()?.let {
+            if (memoryTerminationCheckpointed) it.copy(playing = false) else it
+        } ?: return@withLock
         if (committed && player.playbackState != Player.STATE_IDLE) {
             state.current?.let { item ->
                 com.android.purebilibili.core.store.AudioPlaybackProgressStore.save(
@@ -659,6 +839,7 @@ class BackgroundAudioService : MediaLibraryService() {
             }
         }
         stateStore.edit {
+            // 终止后的恢复由用户重新进入触发，避免 START_STICKY 自动重播并再次占用资源。
             it[snapshotKey] = backgroundAudioJson.encodeToString(BackgroundAudioSnapshot.serializer(), state.forPersistence())
             if (committed) it[stringPreferencesKey("library_snapshot")] = backgroundAudioJson.encodeToString(
                 BackgroundAudioSnapshot.serializer(), state.forPersistence().copy(playing = false, audioUrl = ""))
@@ -683,6 +864,8 @@ class BackgroundAudioService : MediaLibraryService() {
             nextLoad?.cancel()
             errorRecovery?.cancel()
             pauseRelease?.cancel()
+            sleepTimerJob?.cancel()
+            sleepVolumeFadeController.cancelAndRestore(player)
             snapshot = null
             player.pause()
             player.stop()
@@ -695,14 +878,49 @@ class BackgroundAudioService : MediaLibraryService() {
             }
         } finally {
             com.android.purebilibili.feature.widget.PlaybackWidgetProvider.requestUpdate(this)
+            com.android.purebilibili.feature.tile.BackgroundAudioTileService.requestListeningState(this)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
+    private fun applyAudioHardwarePipeline() {
+        if (nativeReleased || !::player.isInitialized) return
+        val offloadEnabled = com.android.purebilibili.core.player.audio.shouldEnableBackgroundAudioOffload(
+            speed = player.playbackParameters.speed,
+            preset = audioEffectPrefs.preset,
+            amplification = audioEffectPrefs.amplification,
+        )
+        val offloadPrefs = androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(
+                if (offloadEnabled) {
+                    androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                } else {
+                    androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                }
+            )
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+        val currentParams = player.trackSelectionParameters
+        if (currentParams.audioOffloadPreferences != offloadPrefs) {
+            player.trackSelectionParameters = currentParams.buildUpon()
+                .setAudioOffloadPreferences(offloadPrefs)
+                .build()
+        }
+        audioEffectController.bindOrUpdate(
+            sessionId = player.audioSessionId,
+            preset = audioEffectPrefs.preset,
+            amplification = audioEffectPrefs.amplification,
+        )
+    }
+
     private fun releaseNativeResources() {
         if (nativeReleased) return
         nativeReleased = true
+        audioEffectController.release()
+        com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+            .cancelSleepTimerNotification(this)
         preparing?.set(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
         preparing = null
         session.release()
@@ -727,6 +945,8 @@ class BackgroundAudioService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        fairMemoryTrimReceiver?.let { unregisterReceiver(it) }
+        fairMemoryTrimReceiver = null
         if (!nativeReleased && committed && player.playbackState != Player.STATE_IDLE) {
             val state = currentSnapshot()
             val item = state?.current

@@ -25,7 +25,7 @@ upstream files.
 | `app/.../feature/video/viewmodel/VideoPlaybackViewModel.kt` | `BtrTransport.registerTracks(...)` after the CDN rewrite; `BtrPlaybackMonitor.attach(player)` and `BtrTransport.addressRefresher` in `attachPlayer`; the refresher (`btrAddressRefresher`) and its reset in `onCleared` |
 | `app/.../feature/video/ui/pager/PortraitVideoLoadPolicy.kt` | `BtrTransport.registerTracks(...)` |
 | `app/.../feature/bangumi/BangumiPlayerViewModel.kt` | `BtrTransport.registerTracks(...)` |
-| `app/.../feature/video/state/VideoPlayerState.kt` | deepen `resolvePlayerBufferPolicy(...)` with `BtrTransport.bufferFloor()` (anti-jitter buffer) |
+| `app/.../feature/video/state/VideoDetailPlayerFactory.kt` | deepen `resolvePlayerBufferPolicy(...)` with `BtrTransport.bufferFloor()` (anti-jitter buffer) |
 
 ## Following a new upstream release
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -141,6 +142,8 @@ fun <T> AppLiquidAwareTabRow(
     liquidGlassAnimateLabelWidthChanges: Boolean = false,
     // Fixed slots apply to all renderers only when explicitly requested by a page.
     forceEqualWidth: Boolean = false,
+    // Applies only to the glass shell, independently of the native tab container.
+    glassContainerColor: Color? = null,
 ) {
     if (options.isEmpty()) return
     // Material boundary: glass-only spacing, wrapping and typography must never change
@@ -191,7 +194,7 @@ fun <T> AppLiquidAwareTabRow(
         return
     }
     val labels = remember(options) { options.map { it.label } }
-    val measurementLabels = if (liquidGlassEnabled) options.map { it.measurementLabel ?: it.label } else labels
+    val measurementLabels = remember(options) { options.map { it.measurementLabel ?: it.label } }
     val resolvedMinTabWidth = resolveAppAdaptiveTabMinWidth(minTabWidth)
     val resolvedLabelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(labelFontSize)
     // Measure once before choosing the material. Glass and native renderers own
@@ -306,6 +309,7 @@ fun <T> AppLiquidAwareTabRow(
                     tapPressRefractionEnabled = tapPressRefractionEnabled,
                     onIndicatorDragStateChanged = { railIndicatorDragging = it },
                     miuixBackdrop = miuixBackdrop,
+                    containerColorOverride = glassContainerColor,
                     preferInlineContentStyle = preferInlineContentStyle,
                     compactMiuixWhenTwoOptions = compactMiuixWhenTwoOptions,
                     nativeIndicatorPresentation = nativePresentation,
@@ -351,10 +355,12 @@ fun <T> AppLiquidAwareTabRow(
             }
             // A short scrollable rail still owns fixed glass slots, even when it
             // fits without scrolling. Do not redistribute them across the viewport.
-            val rowItemWidth = if (contentSizedRail) {
-                readableTabWidth
-            } else {
-                null
+            // 玻璃等宽槽位按实测最宽标签定宽，不再把整条胶囊拉满视口，
+            // 避免少选项时长胶囊内出现大片空隙；原生 MD3/Miuix 保持填满默认。
+            val rowItemWidth = when {
+                contentSizedRail -> readableTabWidth
+                forceEqualWidth && liquidGlassEnabled -> readableTabWidth
+                else -> null
             }
             BottomBarLiquidSegmentedControl(
                 items = labels,
@@ -385,6 +391,7 @@ fun <T> AppLiquidAwareTabRow(
                 dragSelectionEnabled = resolvedDragSelectionEnabled,
                 tapPressRefractionEnabled = tapPressRefractionEnabled,
                 miuixBackdrop = miuixBackdrop,
+                containerColorOverride = glassContainerColor,
                 preferInlineContentStyle = preferInlineContentStyle,
                 compactMiuixWhenTwoOptions = compactMiuixWhenTwoOptions,
                 nativeIndicatorPresentation = nativePresentation,

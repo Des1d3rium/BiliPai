@@ -2,9 +2,13 @@
 
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import android.widget.Toast
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Star
@@ -151,7 +155,7 @@ fun BangumiReviewScreen(
             },
             onFailure = { error ->
                 if (items.isEmpty()) errorMessage = error.message ?: "点评加载失败"
-                else Toast.makeText(context, error.message ?: "点评刷新失败", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(context, error.toUserFriendlyMessage("点评刷新失败"), Toast.LENGTH_SHORT).show()
             },
         )
         loading = false
@@ -217,7 +221,7 @@ fun BangumiReviewScreen(
                             ))
                         }
                     }
-                }.onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+                }.onFailure { Toast.makeText(context, it.toUserFriendlyMessage("操作失败"), Toast.LENGTH_SHORT).show() }
             busyReviews = busyReviews - item.review_id
         }
     }
@@ -288,12 +292,12 @@ fun BangumiReviewScreen(
             AppText(
                 reviewCount?.let { "${com.android.purebilibili.core.util.FormatUtils.formatStat(it.toLong())}条点评" }.orEmpty(),
                 modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.labelMedium,
             )
             AppTextButton(onClick = { selectQuery(reviewType, 1 - sort) }, enabled = !loading) {
                 AppIcon(Icons.AutoMirrored.Outlined.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                AppText(if (sort == 0) "默认" else "最新", fontSize = 13.sp)
+                AppText(if (sort == 0) "默认" else "最新", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -322,7 +326,7 @@ fun BangumiReviewScreen(
                         Box(
                             Modifier.heightIn(min = 48.dp)
                                 .clickable {
-                                    if (selected) scope.launch { listState.animateScrollToItem(0) }
+                                    if (selected) scope.launch { listState.animateScrollToTop() }
                                     else selectQuery(type, sortByType[type] ?: 0)
                                 }
                                 .semantics { this.selected = selected },
@@ -335,7 +339,7 @@ fun BangumiReviewScreen(
                                 AppText(
                                     type.label,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else AppContentColors.secondaryText(),
                                 )
                             }
@@ -367,13 +371,20 @@ fun BangumiReviewScreen(
                                 }
                             }
                             errorMessage != null && items.isEmpty() -> item {
-                                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    AppText(errorMessage.orEmpty())
-                                    AppTextButton(onClick = { reload() }) { AppText("重试") }
-                                }
+                                AppErrorState(
+                                    title = "加载失败",
+                                    message = errorMessage,
+                                    presentation = AppContentStatePresentation.INLINE,
+                                    primaryAction = AppContentStateAction("重试") { reload() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             items.isEmpty() -> item {
-                                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { AppText("还没有点评") }
+                                AppEmptyState(
+                                    title = "还没有点评",
+                                    presentation = AppContentStatePresentation.INLINE,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             else -> items(items, key = { it.review_id.takeIf { id -> id > 0L } ?: it.article_id }) { item ->
                                 BangumiReviewCard(
@@ -460,7 +471,7 @@ fun BangumiReviewScreen(
                             if (reviewType == BangumiReviewType.SHORT) reload()
                         },
                         onFailure = { error ->
-                            Toast.makeText(context, error.message ?: "操作失败", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, error.toUserFriendlyMessage("操作失败"), Toast.LENGTH_SHORT).show()
                         }
                     )
                     submittingReview = false
@@ -486,7 +497,7 @@ fun BangumiReviewScreen(
                                     reviewCount = reviewCount?.minus(1)
                                 }
                             }
-                            .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, it.toUserFriendlyMessage("删除失败"), Toast.LENGTH_SHORT).show() }
                         busyReviews = busyReviews - review.review_id
                     }
                 }) { AppText("删除") }

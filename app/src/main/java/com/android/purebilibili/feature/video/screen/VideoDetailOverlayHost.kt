@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
@@ -58,7 +59,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ButtonDefaults
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -106,8 +107,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.android.purebilibili.data.model.response.BgmInfo
 import com.android.purebilibili.data.model.CommentFraudStatus
-import com.android.purebilibili.data.repository.resolveCommentFraudLightMessage
-import com.android.purebilibili.data.repository.shouldShowCommentFraudResultDialog
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.Player
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -200,7 +199,6 @@ import com.android.purebilibili.core.ui.transition.resolveVideoSharedTransitionS
 import com.android.purebilibili.core.ui.transition.resolveVideoSharedTransitionVisualSpec
 import com.android.purebilibili.core.ui.transition.shouldEnableVideoCoverSharedTransition
 import com.android.purebilibili.core.ui.transition.shouldUseVideoCardShellContainerTransform
-import com.android.purebilibili.core.ui.transition.videoCardShellSharedBoundsOrEmpty
 import com.android.purebilibili.core.ui.transition.videoSharedElementBoundsTransformSpec
 import com.android.purebilibili.core.ui.rememberAppCollectionIcon
 import com.android.purebilibili.core.ui.rememberAppDownloadIcon
@@ -365,75 +363,54 @@ internal fun VideoDetailPlaybackEndedDialog(
     val showPlaybackEndedDialog by viewModel.showPlaybackEndedDialog.collectAsStateWithLifecycle(
         context = kotlin.coroutines.EmptyCoroutineContext
     )
+    val completionKeepsakePrompt by viewModel.completionKeepsakePrompt.collectAsStateWithLifecycle(
+        context = kotlin.coroutines.EmptyCoroutineContext
+    )
+    completionKeepsakePrompt?.let { keepsakePrompt ->
+        com.android.purebilibili.feature.personal.CompletionKeepsakeSheet(
+            prompt = keepsakePrompt,
+            onSave = viewModel::saveCompletionKeepsake,
+            onDismiss = viewModel::dismissCompletionKeepsake,
+        )
+    }
     if (!showPlaybackEndedDialog) return
 
-    val dialogLayout = remember {
-        com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy(maxWidthDp = 420)
-    }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = { viewModel.dismissPlaybackEndedDialog() },
-        properties = com.android.purebilibili.core.ui.resolveAppContentDialogProperties(
-            usePlatformDefaultWidth = dialogLayout.usePlatformDefaultWidth,
-        ),
-    ) {
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect()
-        AppSurface(
-            modifier = Modifier.appContentDialogWidth(policy = dialogLayout),
-            shape = AppShapes.container(ContainerLevel.Dialog),
-            color = AppSurfaceTokens.surface(),
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                AppText(
-                    text = "播放完成",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                AppText(
-                    text = "选择接下来的操作",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppContentColors.secondaryText()
-                )
-                AppButton(
+    AppAlertDialog(
+        onDismissRequest = viewModel::dismissPlaybackEndedDialog,
+        title = { AppText("播放完成") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                AppText("选择接下来的操作")
+                com.android.purebilibili.core.ui.components.AppOutlinedButton(
                     onClick = {
                         viewModel.dismissPlaybackEndedDialog()
                         player.seekTo(0)
                         playPlayerFromUserAction(player)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = AppContentColors.primaryText()
-                    )
                 ) {
-                    AppText("🔄 重播当前视频")
-                }
-                AppButton(
-                    onClick = {
-                        viewModel.dismissPlaybackEndedDialog()
-                        viewModel.playNextRecommended()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
-
-                        contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme)
-                    )
-                ) {
-                    AppText("▶️ 播放下一个视频")
-                }
-                AppTextButton(
-                    onClick = { viewModel.dismissPlaybackEndedDialog() }
-                ) {
-                    AppText("暂不操作")
+                    AppText("重播当前视频")
                 }
             }
-        }
-    }
+        },
+        confirmButton = {
+            com.android.purebilibili.core.ui.AppDialogAction(
+                onClick = {
+                    viewModel.dismissPlaybackEndedDialog()
+                    viewModel.playNextRecommended()
+                },
+            ) {
+                AppText("播放下一个视频")
+            }
+        },
+        dismissButton = {
+            com.android.purebilibili.core.ui.AppDialogAction(
+                onClick = viewModel::dismissPlaybackEndedDialog,
+            ) {
+                AppText("暂不操作")
+            }
+        },
+    )
 }
 
 @Composable
@@ -911,6 +888,7 @@ internal fun ExternalPlaylistQueueSheetContent(
                     ) {
                         if (normalizedCoverUrl.isNotEmpty()) {
                             AsyncImage(
+                                colorFilter = rememberContentImageDimFilter(),
                                 model = normalizedCoverUrl,
                                 contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
@@ -997,7 +975,7 @@ internal fun DetachedVideoCommentThreadHost(
     /** 横屏期间被隐藏过：恢复时跳过进场动画，直接显示原样。 */
     instantRestore: Boolean = false,
     successState: VideoPlaybackUiState.Success?,
-    commentState: CommentUiState,
+    commentStateHandle: State<CommentUiState>,
     commentViewModel: VideoCommentViewModel,
     forceInitialize: Boolean,
     viewModel: VideoPlaybackViewModel,
@@ -1006,7 +984,7 @@ internal fun DetachedVideoCommentThreadHost(
     onSearchKeywordClick: (String) -> Unit,
     onOpenBilibiliLink: ((String) -> Unit)?,
     screenHeightPx: Int,
-    topReservedPx: Int,
+    topReservedPx: State<Int>,
     onTimestampClick: (Long) -> Unit,
     onBackToTop: () -> Unit = {},
     onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
@@ -1015,6 +993,13 @@ internal fun DetachedVideoCommentThreadHost(
     if (!visible) return
 
     val subReplyState by commentViewModel.subReplyState.collectAsStateWithLifecycle()
+    val commentSummary by remember(commentStateHandle) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val state = commentStateHandle.value
+            state.upMid to state.replyCount
+        }
+    }
+    val (upMid, replyCount) = commentSummary
 
     VideoCommentSheetHost(
         instantRestore = instantRestore,
@@ -1027,8 +1012,8 @@ internal fun DetachedVideoCommentThreadHost(
         onDismiss = { commentViewModel.closeSubReply() },
         commentViewModel = commentViewModel,
         aid = successState?.info?.aid ?: 0L,
-        upMid = commentState.upMid,
-        expectedReplyCount = commentState.replyCount,
+        upMid = upMid,
+        expectedReplyCount = replyCount,
         emoteMap = successState?.emoteMap ?: emptyMap(),
         onRootCommentClick = { viewModel.openRootCommentComposer() },
         onReplyClick = { replyItem ->
@@ -1041,7 +1026,7 @@ internal fun DetachedVideoCommentThreadHost(
         onSearchKeywordClick = onSearchKeywordClick,
         onOpenBilibiliLink = onOpenBilibiliLink,
         screenHeightPx = screenHeightPx,
-        topReservedPx = topReservedPx,
+        topReservedPx = topReservedPx.value,
         onTimestampClick = onTimestampClick,
         maxTimestampMs = successState?.videoDurationMs?.takeIf { it > 0L },
         onBackToTop = onBackToTop,

@@ -1,6 +1,6 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,9 +37,12 @@ internal const val PILI_PLAYER_PROGRESS_GAP_DP = 7
 internal const val PILI_PLAYER_PROGRESS_HEIGHT_DP = 14
 internal const val PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP = 23
 
-internal fun piliPlayerBottomControlsHeightDp(hasChapters: Boolean): Int =
+internal fun piliPlayerBottomControlsHeightDp(
+    hasChapters: Boolean,
+    compactInline: Boolean = false,
+): Int =
     PILI_PLAYER_BOTTOM_VERTICAL_PADDING_DP * 2 + PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP +
-        PILI_PLAYER_PROGRESS_GAP_DP + if (hasChapters) PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP
+        (if (compactInline) 2 else PILI_PLAYER_PROGRESS_GAP_DP) + if (hasChapters) PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP
         else PILI_PLAYER_PROGRESS_HEIGHT_DP
 
 internal fun Modifier.playerActionBounds(onBounds: (IntRect) -> Unit): Modifier =
@@ -153,7 +156,7 @@ internal fun PlayerControlIconAction(
                 modifier = Modifier.fillMaxSize().semantics {
                     contentDescription = description
                     this.selected = selected
-                }.combinedClickable(role = Role.Button, onClick = appActionWithFeedback(onClick), onLongClick = onLongClick),
+                }.appCombinedClickable(role = Role.Button, onClick = appActionWithFeedback(onClick), onLongClick = onLongClick),
                 contentAlignment = Alignment.Center,
             ) {
                 AppIcon(
@@ -184,7 +187,7 @@ internal fun PlayerControlTextAction(
                 modifier = Modifier.height(height).semantics {
                     contentDescription = description
                     this.selected = selected
-                }.combinedClickable(role = Role.Button, onClick = appActionWithFeedback(onClick))
+                }.appCombinedClickable(role = Role.Button, onClick = appActionWithFeedback(onClick))
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {

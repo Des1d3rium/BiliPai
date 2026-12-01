@@ -9,8 +9,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppSwitch as Switch
 import com.android.purebilibili.core.ui.components.AppText as Text
+import com.android.purebilibili.core.ui.components.appScrollBoundaryHaptics
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,12 +41,16 @@ fun ChapterListPanel(
         draggable = true, useGlassSurface = useGlassSurface,
     ) { requestDismiss ->
         Row(modifier.fillMaxWidth().height(45.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("分段信息", fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text("分段信息", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onShowViewPointsChange != null) Switch(checked = showViewPoints, onCheckedChange = onShowViewPointsChange)
             PanelAction(Icons.Default.Close, "关闭", requestDismiss)
         }
-        LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth(), overscrollEffect = null,
-            contentPadding = PaddingValues(top = 7.dp, bottom = 100.dp)) {
+        LazyColumn(
+            state = state,
+            modifier = Modifier.weight(1f).fillMaxWidth().appScrollBoundaryHaptics(state),
+            overscrollEffect = null,
+            contentPadding = PaddingValues(top = 7.dp, bottom = 100.dp),
+        ) {
             itemsIndexed(viewPoints) { index, point ->
                 val range = "${FormatUtils.formatDuration(point.from)} - ${FormatUtils.formatDuration(point.to)}"
                 PlayerPanelMediaRow(

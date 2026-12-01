@@ -5,6 +5,9 @@ package com.android.purebilibili.feature.video.screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.AppModalBottomSheet
@@ -52,8 +55,10 @@ import com.android.purebilibili.feature.video.share.buildVideoSharePayload
 import com.android.purebilibili.feature.video.ui.components.CollectionSheet
 import com.android.purebilibili.feature.video.ui.components.PlayerEpisodeMenu
 import com.android.purebilibili.feature.video.ui.components.PlaybackSpeed
+import com.android.purebilibili.feature.video.ui.components.formatPlayerMenuTimerValue
 import com.android.purebilibili.feature.video.ui.components.SpeedSelectionMenuDialog
 import com.android.purebilibili.feature.video.ui.components.VideoCommentSheetHost
+import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.feature.video.viewmodel.VideoCommentViewModel
 import com.android.purebilibili.feature.video.viewmodel.VideoEngagementViewModel
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
@@ -163,9 +168,58 @@ internal fun AudioModeMusicPlayer(
     var showPageSelector by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showComments by remember { mutableStateOf(false) }
+    var commentSheetBlurProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
     val engagementState by engagementViewModel.uiState.collectAsStateWithLifecycle()
+    val sleepTimerMiniManager = remember(context) { MiniPlayerManager.getInstance(context) }
+    val sleepTimerFinishedEvent by sleepTimerMiniManager.sleepTimerFinishedEvent.collectAsStateWithLifecycle()
+    val nearbyHandoff = com.android.purebilibili.feature.nearby.LocalNearbyHandoff.current
+    val nearbyAudioQualityId = successState.selectedAudioQuality.takeIf { it > 0 } ?: 0
+    val nearbyAudioQualityLabel = remember(
+        successState.selectedAudioQuality,
+        successState.availableAudioQualities,
+    ) {
+        successState.availableAudioQualities
+            .firstOrNull { it.preferenceId == successState.selectedAudioQuality }
+            ?.label
+            .orEmpty()
+    }
+    val nearbyAvailableAudioQualities = remember(successState.availableAudioQualities) {
+        successState.availableAudioQualities
+            .map { it.preferenceId }
+            .filter { it > 0 }
+    }
+    DisposableEffect(
+        player,
+        info.bvid,
+        info.cid,
+        displayTitle,
+        info.pic,
+        nearbyAudioQualityId,
+        nearbyAudioQualityLabel,
+        nearbyAvailableAudioQualities,
+    ) {
+        val activePlayer = player
+        if (activePlayer != null && info.bvid.isNotBlank() && info.cid > 0L) {
+            com.android.purebilibili.feature.nearby.NearbyPlaybackBridge.bindAudioMode(
+                bvid = info.bvid,
+                cid = info.cid,
+                title = displayTitle,
+                cover = info.pic,
+                player = activePlayer,
+                audioQualityId = nearbyAudioQualityId,
+                audioQualityLabel = nearbyAudioQualityLabel,
+                availableAudioQualityIds = nearbyAvailableAudioQualities,
+                onChangeAudioQuality = viewModel::setAudioQuality,
+            )
+        }
+        onDispose {
+            if (activePlayer != null) {
+                com.android.purebilibili.feature.nearby.NearbyPlaybackBridge.unbindAudioMode(activePlayer)
+            }
+        }
+    }
 
     // ---- 播放历史记录与冷启动续播 ----
     val historyScope = rememberCoroutineScope()
@@ -208,8 +262,9 @@ internal fun AudioModeMusicPlayer(
     }
     LaunchedEffect(player) {
         if (AudioStartupAutoPlayGuard.handled) return@LaunchedEffect
+        val enabled = SettingsManager.getStartupAutoPlayEnabled(context).firstOrNull() == true
+        if (AudioStartupAutoPlayGuard.handled) return@LaunchedEffect
         AudioStartupAutoPlayGuard.handled = true
-        val enabled = SettingsManager.getStartupAutoPlayEnabledSync(context)
         if (!enabled) return@LaunchedEffect
         if (PlaylistManager.playlist.value.isNotEmpty()) return@LaunchedEffect
         val session = PlayHistoryStore.lastSession(context).firstOrNull() ?: return@LaunchedEffect
@@ -435,7 +490,12 @@ internal fun AudioModeMusicPlayer(
         }
     }
 
-    MusicPlayerContent(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .commentThreadNavigationBlur { if (showComments) commentSheetBlurProgress else 0f },
+    ) {
+        MusicPlayerContent(
         sourceState = MusicPlayerUiState(
             title = displayTitle,
             artist = info.owner.name,
@@ -460,6 +520,7 @@ internal fun AudioModeMusicPlayer(
         // Video audio mode owns this player; the position clock stays inside content.
         playbackPositionSource = player,
         playbackPositionIdentity = "${info.bvid}:${info.cid}",
+        customizeMoreMenu = true,
         onBack = onBack,
         onPlayPause = { player?.handleAudioModePlayPause() },
         onSeek = { positionMs ->
@@ -556,14 +617,17 @@ internal fun AudioModeMusicPlayer(
             AudioNowPlayingSession.dismiss()
             onVideoModeClick(info.bvid, info.cid)
         },
+        onNearbyHandoffClick = nearbyHandoff
+            ?.takeIf { com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED }
+            ?.openDevices,
         onCollectionClick = when {
             info.pages.size > 1 -> ({ showPageSelector = true })
             info.ugc_season != null -> ({ showCollectionSheet = true })
             else -> null
         },
         onSleepTimerClick = { showSleepTimerDialog = true },
-        sleepTimerLabel = if (sleepAfterCurrent) "播完当前首后停止" else formatAudioModeSleepTimerButtonLabel(sleepTimerMinutes),
-        audioQualityLabel = audioQualityPresentation.label,
+        sleepTimerValue = if (sleepAfterCurrent) "播完当前首后停止" else formatPlayerMenuTimerValue(sleepTimerMinutes),
+        audioQualityValue = audioQualityPresentation.currentLabel,
         audioQualityOptions = successState.availableAudioQualities,
         requestedAudioQuality = successState.requestedAudioQuality,
         selectedAudioQuality = successState.selectedAudioQuality,
@@ -590,7 +654,8 @@ internal fun AudioModeMusicPlayer(
             }
         },
         onCommentsClick = { showComments = true },
-        isFavorited = engagementState.isFavorited,
+        isFavorited = engagementState.subject?.aid == info.aid &&
+            engagementState.subject?.bvid == info.bvid && engagementState.isFavorited,
         onFavoriteClick = {
             when (
                 resolveVideoFavoriteAction(
@@ -606,10 +671,11 @@ internal fun AudioModeMusicPlayer(
         onDownloadClick = { viewModel.downloadAudio(context) },
         onShareClick = { showShare = true },
         onSpeedClick = { showSpeedMenu = true },
-        speedLabel = PlaybackSpeed.formatSpeed(currentSpeed),
+        speedValue = player?.let { PlaybackSpeed.formatSpeedFull(currentSpeed) },
         isInPipMode = isInPipMode,
         liquidGlassEffectsEnabled = liquidGlassEffectsEnabled
     )
+    }
 
     if (showPageSelector && info.pages.size > 1) {
         PlayerEpisodeMenu(
@@ -660,16 +726,30 @@ internal fun AudioModeMusicPlayer(
         }
     }
     if (showComments) {
-        VideoCommentSheetHost(
-            mainSheetVisible = true,
-            onDismiss = { showComments = false },
-            commentViewModel = commentViewModel,
-            aid = info.aid,
-            upMid = info.owner.mid,
-            expectedReplyCount = info.stat.reply,
-            onUserClick = {},
-            onTimestampClick = { timestampMs -> player?.seekTo(timestampMs) }
-        )
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.android.purebilibili.feature.share.LocalReplyShareContext provides
+                com.android.purebilibili.feature.share.videoReplyShareContext(
+                    bvid = info.bvid,
+                    title = displayTitle,
+                    cover = info.pic,
+                    page = info.pages.indexOfFirst { it.cid == info.cid }.coerceAtLeast(0) + 1,
+                ),
+        ) {
+            VideoCommentSheetHost(
+                mainSheetVisible = true,
+                onDismiss = {
+                    commentSheetBlurProgress = 0f
+                    showComments = false
+                },
+                onMainSheetVisibilityProgressChange = { commentSheetBlurProgress = it },
+                commentViewModel = commentViewModel,
+                aid = info.aid,
+                upMid = info.owner.mid,
+                expectedReplyCount = info.stat.reply,
+                onUserClick = {},
+                onTimestampClick = { timestampMs -> player?.seekTo(timestampMs) }
+            )
+        }
     }
 
     if (showSpeedMenu) {
@@ -721,6 +801,23 @@ internal fun AudioModeMusicPlayer(
                 viewModel.setSleepTimer(minutes)
                 showSleepTimerDialog = false
             }
+        )
+    }
+
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+    ) {
+        com.android.purebilibili.feature.video.ui.components.SleepTimerGoodnightOverlay(
+            event = sleepTimerFinishedEvent,
+            onExtend15Minutes = { sleepTimerMiniManager.extendAfterSleepTimer() },
+            onDismiss = {
+                sleepTimerFinishedEvent?.let { sleepTimerMiniManager.consumeSleepTimerFinishedEvent(it.id) }
+            },
+            extendLabel = "再听 15 分钟",
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp),
         )
     }
 }

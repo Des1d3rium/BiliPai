@@ -2,16 +2,7 @@ package com.android.purebilibili.core.lifecycle
 
 import android.content.ComponentCallbacks2
 
-/**
- * 切后台只是「用户离开了」，不等于「内存吃紧」。原来的 24 MiB / 8 MiB 预算会让回前台后
- * 每一张可见封面都必须重新磁盘解码、重新提取代表色，正好和底栏切页动画抢主线程。
- *
- * 现在只做温和收敛：切后台立即回到 [BACKGROUND_IMAGE_CACHE_LIGHT_MAX_BYTES]，
- * 长时间挂后台（[BACKGROUND_IMAGE_TRIM_DELAY_MS]）后回到 [BACKGROUND_IMAGE_CACHE_MAX_BYTES]。
- * 真正的激进释放留给系统的 TRIM_MEMORY_BACKGROUND 及以上档位。
- */
-internal const val BACKGROUND_IMAGE_TRIM_DELAY_MS = 45_000L
-internal const val BACKGROUND_IMAGE_CACHE_LIGHT_MAX_BYTES = 64L * 1024 * 1024
+/** 后台仍留少量热图片，较小的前台预算继续沿用。 */
 internal const val BACKGROUND_IMAGE_CACHE_MAX_BYTES = 32L * 1024 * 1024
 
 /**
@@ -20,25 +11,6 @@ internal const val BACKGROUND_IMAGE_CACHE_MAX_BYTES = 32L * 1024 * 1024
  * 因此即使真实内存压力下也只收敛到这个上限。
  */
 internal const val BACKGROUND_COVER_COLOR_CACHE_MAX_ENTRIES = 64
-
-internal fun resolveBackgroundImageCacheTrimTargetBytes(
-    cacheSizeBytes: Long,
-    backgroundElapsedMs: Long,
-): Long {
-    val budget = if (backgroundElapsedMs >= BACKGROUND_IMAGE_TRIM_DELAY_MS) {
-        BACKGROUND_IMAGE_CACHE_MAX_BYTES
-    } else {
-        BACKGROUND_IMAGE_CACHE_LIGHT_MAX_BYTES
-    }
-    return cacheSizeBytes.coerceIn(0L, budget)
-}
-
-internal fun shouldTrimImageCacheAfterBackgroundDelay(
-    isInBackground: Boolean,
-    isPipActiveOrPending: Boolean,
-    backgroundElapsedMs: Long,
-): Boolean = isInBackground && !isPipActiveOrPending &&
-    backgroundElapsedMs >= BACKGROUND_IMAGE_TRIM_DELAY_MS
 
 /**
  * 应用级后台内存编排计划。
@@ -88,14 +60,15 @@ internal fun resolveBackgroundMemoryTrimPlan(level: Int): BackgroundMemoryTrimPl
             releaseIdleNetworkConnections = true
         )
 
-        // 进程已进入后台候选区：此时用户看不到界面，可以放心释放全部可重建资源。
+        // 进程已进入后台候选区：Android 14+ 后台裁剪收敛至 TRIM_MEMORY_BACKGROUND，
+        // 此时用户不可见界面，直接释放可重建资源并允许闲置播放器执行 stop 释放（后台音频仍受保护）。
         ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
         ComponentCallbacks2.TRIM_MEMORY_MODERATE,
         ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> BackgroundMemoryTrimPlan(
             imageCacheTrimLevel = ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             clearImageMemoryCache = true,
             notifyPlayerHeavyOptimization = true,
-            requestIdlePlaybackRelease = level != ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            requestIdlePlaybackRelease = true,
             releaseDerivedCaches = true,
             releaseIdleNetworkConnections = true
         )

@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.following
 
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -10,20 +13,21 @@ import com.android.purebilibili.core.ui.AppSpacingTokens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import com.android.purebilibili.core.ui.AppShapes
+import com.android.purebilibili.core.ui.ContainerLevel
 import androidx.compose.foundation.shape.RoundedCornerShape
 //  Cupertino Icons - iOS SF Symbols 风格图标
 import androidx.compose.material.icons.Icons
@@ -39,8 +43,6 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -95,16 +97,44 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.android.purebilibili.core.util.PinyinUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.collections.immutable.toPersistentSet
 
 // UI 状态
+@Immutable
 sealed class FollowingListUiState {
+    @Immutable
     object Loading : FollowingListUiState()
+
+    @Immutable
     data class Success(
-        val users: List<FollowingUser>,
+        val users: ImmutableList<FollowingUser>,
         val total: Int,
         val isLoadingMore: Boolean = false,
         val hasMore: Boolean = true
-    ) : FollowingListUiState()
+    ) : FollowingListUiState() {
+        constructor(
+            users: List<FollowingUser>,
+            total: Int,
+            isLoadingMore: Boolean = false,
+            hasMore: Boolean = true
+        ) : this(
+            users = (users as? ImmutableList<FollowingUser>) ?: users.toImmutableList(),
+            total = total,
+            isLoadingMore = isLoadingMore,
+            hasMore = hasMore
+        )
+    }
+
+    @Immutable
     data class Error(val message: String) : FollowingListUiState()
 }
 
@@ -136,9 +166,10 @@ internal fun buildBatchUnfollowResultMessage(successCount: Int, failedCount: Int
     }
 }
 
+@Immutable
 data class BatchFollowGroupDialogData(
-    val tags: List<RelationTagItem>,
-    val initialSelection: Set<Long>,
+    val tags: ImmutableList<RelationTagItem>,
+    val initialSelection: ImmutableSet<Long>,
     val hasMixedSelection: Boolean
 )
 
@@ -218,7 +249,7 @@ class FollowingListViewModel : ViewModel() {
     private val _isBatchUnfollowing = MutableStateFlow(false)
     val isBatchUnfollowing = _isBatchUnfollowing.asStateFlow()
 
-    private val _followGroupTags = MutableStateFlow<List<RelationTagItem>>(emptyList())
+    private val _followGroupTags = MutableStateFlow<ImmutableList<RelationTagItem>>(persistentListOf())
     val followGroupTags = _followGroupTags.asStateFlow()
     private var preferredGroupOrder: Pair<AccountSessionIdentity, List<Long>>? = null
     private var groupOrderRevision = 0L
@@ -236,17 +267,21 @@ class FollowingListViewModel : ViewModel() {
         val deletedIds = _followGroupTags.value.filter { isSortableFollowGroup(it.tagid) && it.tagid !in validIds }.map { it.tagid }.toSet()
         groupOrderRevision++
         preferredGroupOrder = identity to ordered.map { it.tagid }
-        _followGroupTags.update { current -> orderForCurrentAccount(replaceSavedFollowGroups(current, ordered)) }
+        _followGroupTags.update { current ->
+            orderForCurrentAccount(replaceSavedFollowGroups(current, ordered)).toImmutableList()
+        }
         if (deletedIds.isNotEmpty()) {
             // 旧成员查询可能仍携带已删除分组，先停止回填，再清理现有映射。
             followGroupRefreshJob?.cancel()
             followGroupRefreshJob = null
             _isFollowGroupMetaLoading.value = false
-            _userFollowGroupIds.update { mappings -> mappings.mapValues { (_, ids) -> ids - deletedIds } }
+            _userFollowGroupIds.update { mappings ->
+                mappings.mapValues { (_, ids) -> (ids - deletedIds).toImmutableSet() }.toImmutableMap()
+            }
         }
     }
 
-    private val _userFollowGroupIds = MutableStateFlow<Map<Long, Set<Long>>>(emptyMap())
+    private val _userFollowGroupIds = MutableStateFlow<ImmutableMap<Long, ImmutableSet<Long>>>(persistentMapOf())
     val userFollowGroupIds = _userFollowGroupIds.asStateFlow()
 
     private val _isFollowGroupMetaLoading = MutableStateFlow(false)
@@ -276,12 +311,12 @@ class FollowingListViewModel : ViewModel() {
         loadRemainingPagesJob = null
         followingCacheSaveJob?.cancel()
         followingCacheSaveJob = null
-        _userFollowGroupIds.value = emptyMap()
+        _userFollowGroupIds.value = persistentMapOf()
         _isFollowGroupMetaLoading.value = false
 
-        val restoredFromCache = restoreFollowingListFromPersistentCache(mid, forceRefresh)
-
         viewModelScope.launch {
+            val restoredFromCache = restoreFollowingListFromPersistentCache(mid, forceRefresh)
+            if (generation != followingGeneration) return@launch
             if (!restoredFromCache) {
                 _uiState.value = FollowingListUiState.Loading
             }
@@ -297,7 +332,7 @@ class FollowingListViewModel : ViewModel() {
                         .filterNot { removedUserMids.contains(it.mid) }
                     val total = checkedResponseData.total
                     _uiState.value = FollowingListUiState.Success(
-                        users = initialUsers,
+                        users = initialUsers.toImmutableList(),
                         total = total,
                         hasMore = initialUsers.size < total // 还有更多数据需要加载
                     )
@@ -328,9 +363,11 @@ class FollowingListViewModel : ViewModel() {
         }
     }
 
-    private fun restoreFollowingListFromPersistentCache(mid: Long, forceRefresh: Boolean): Boolean {
+    private suspend fun restoreFollowingListFromPersistentCache(mid: Long, forceRefresh: Boolean): Boolean {
         val context = NetworkModule.appContext ?: return false
-        val snapshot = FollowingCacheStore.getSnapshot(context, mid) ?: return false
+        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            FollowingCacheStore.getSnapshot(context, mid)
+        } ?: return false
         if (!shouldUseFollowingPersistentCache(
                 forceRefresh = forceRefresh,
                 requestMid = mid,
@@ -347,7 +384,7 @@ class FollowingListViewModel : ViewModel() {
         if (users.isEmpty()) return false
 
         _uiState.value = FollowingListUiState.Success(
-            users = users,
+            users = users.toImmutableList(),
             total = snapshot.total.coerceAtLeast(users.size),
             isLoadingMore = false,
             hasMore = false
@@ -376,7 +413,9 @@ class FollowingListViewModel : ViewModel() {
         val current = _uiState.value as? FollowingListUiState.Success ?: return false
         if (generation != followingGeneration || followingRequestActive || !current.hasMore) return false
         followingRequestActive = true
-        _uiState.value = current.copy(isLoadingMore = true)
+        _uiState.update { state ->
+            (state as? FollowingListUiState.Success)?.copy(isLoadingMore = true) ?: state
+        }
         val mid = currentMid
         val page = nextFollowingPage
         try {
@@ -391,7 +430,7 @@ class FollowingListViewModel : ViewModel() {
             if (generation != followingGeneration) return false
             nextFollowingPage = page + 1
             publishFollowingUsers(mid, data.total, merged, isLoadingMore = false)
-            val published = _uiState.value as? FollowingListUiState.Success ?: return false
+            if (_uiState.value !is FollowingListUiState.Success) return false
             // 只有「本页有内容」且「合并后确有新增」才继续，避免服务器重复返回同一页时无限翻页。
             val hasProgress = shouldContinueFollowingPagination(
                 previousCount = previousCount,
@@ -399,7 +438,9 @@ class FollowingListViewModel : ViewModel() {
                 incomingCount = incoming.size,
                 total = data.total
             )
-            _uiState.value = published.copy(hasMore = hasProgress)
+            _uiState.update { state ->
+                (state as? FollowingListUiState.Success)?.copy(hasMore = hasProgress) ?: state
+            }
             refreshFollowGroupMetadata(merged)
             return true
         } catch (e: CancellationException) {
@@ -409,8 +450,8 @@ class FollowingListViewModel : ViewModel() {
         } finally {
             if (generation == followingGeneration) {
                 followingRequestActive = false
-                (_uiState.value as? FollowingListUiState.Success)?.let {
-                    _uiState.value = it.copy(isLoadingMore = false)
+                _uiState.update { state ->
+                    (state as? FollowingListUiState.Success)?.copy(isLoadingMore = false) ?: state
                 }
             }
         }
@@ -450,7 +491,7 @@ class FollowingListViewModel : ViewModel() {
     ) {
         val safeTotal = total.coerceAtLeast(users.size)
         _uiState.value = FollowingListUiState.Success(
-            users = users.toList(),
+            users = users.toImmutableList(),
             total = safeTotal,
             hasMore = isFollowingListIncomplete(users.size, safeTotal),
             isLoadingMore = isLoadingMore
@@ -518,17 +559,22 @@ class FollowingListViewModel : ViewModel() {
     }
 
     private fun applyRemovedUsers(removedMids: Set<Long>) {
-        val current = _uiState.value as? FollowingListUiState.Success ?: return
-        val remainingUsers = current.users.filterNot { removedMids.contains(it.mid) }
-        val reducedTotal = (current.total - removedMids.size).coerceAtLeast(remainingUsers.size)
+        if (_uiState.value !is FollowingListUiState.Success) return
         _userFollowGroupIds.update { currentMap ->
-            currentMap - removedMids
+            (currentMap - removedMids).toImmutableMap()
         }
-        _uiState.value = current.copy(
-            users = remainingUsers,
-            total = reducedTotal
-        )
-        persistFollowingCache(mid = currentMid, total = reducedTotal, users = remainingUsers)
+        _uiState.update { state ->
+            val current = state as? FollowingListUiState.Success ?: return@update state
+            val remainingUsers = current.users.filterNot { removedMids.contains(it.mid) }.toImmutableList()
+            val reducedTotal = (current.total - removedMids.size).coerceAtLeast(remainingUsers.size)
+            current.copy(
+                users = remainingUsers,
+                total = reducedTotal
+            )
+        }
+        (_uiState.value as? FollowingListUiState.Success)?.let { updated ->
+            persistFollowingCache(mid = currentMid, total = updated.total, users = updated.users)
+        }
     }
 
     private fun persistFollowingCache(mid: Long, total: Int, users: List<FollowingUser>) {
@@ -564,7 +610,7 @@ class FollowingListViewModel : ViewModel() {
                     if (requestIdentity != TokenManager.accountIdentity.value || requestMid != currentMid || requestOrderRevision != groupOrderRevision) return@onSuccess
                     _followGroupTags.value = orderForCurrentAccount(tags
                         .filter { it.tagid != DEFAULT_FOLLOW_TAG_ID }
-                        .sortedBy { it.tagid != SPECIAL_FOLLOW_TAG_ID })
+                        .sortedBy { it.tagid != SPECIAL_FOLLOW_TAG_ID }).toImmutableList()
                 }
             }
 
@@ -578,7 +624,7 @@ class FollowingListViewModel : ViewModel() {
 
                 // 每轮重建当前列表的“已命中分组”映射，避免旧结果残留。
                 _userFollowGroupIds.update { currentMap ->
-                    currentMap - userMidSet
+                    (currentMap - userMidSet).toImmutableMap()
                 }
 
                 var allTagsFetched = true
@@ -594,9 +640,9 @@ class FollowingListViewModel : ViewModel() {
                             mids.forEach { mid ->
                                 val existing = mutable[mid].orEmpty().toMutableSet()
                                 existing.add(tagId)
-                                mutable[mid] = existing
+                                mutable[mid] = existing.toImmutableSet()
                             }
-                            mutable
+                            mutable.toImmutableMap()
                         }
                     }.onFailure { error ->
                         allTagsFetched = false
@@ -619,10 +665,10 @@ class FollowingListViewModel : ViewModel() {
                             .toMutableMap()
                         users.forEach { user ->
                             if (!mutable.containsKey(user.mid)) {
-                                mutable[user.mid] = emptySet()
+                                mutable[user.mid] = persistentSetOf()
                             }
                         }
-                        mutable
+                        mutable.toImmutableMap()
                     }
                 }
             } finally {
@@ -637,8 +683,8 @@ class FollowingListViewModel : ViewModel() {
             val mids = targetMids.toSet().toList()
             if (mids.isEmpty()) {
                 return@runCatching BatchFollowGroupDialogData(
-                    tags = emptyList(),
-                    initialSelection = emptySet(),
+                    tags = persistentListOf(),
+                    initialSelection = persistentSetOf(),
                     hasMixedSelection = false
                 )
             }
@@ -667,14 +713,15 @@ class FollowingListViewModel : ViewModel() {
                 }
             }
             if (fetched.isNotEmpty()) {
-                _userFollowGroupIds.update { it + fetched }
+                val immutableFetched = fetched.mapValues { (_, ids) -> ids.toImmutableSet() }
+                _userFollowGroupIds.update { (it + immutableFetched).toImmutableMap() }
             }
             val mergedGroups = _userFollowGroupIds.value + fetched
             val groupSets = mids.map { mid -> mergedGroups[mid] ?: emptySet() }
 
             BatchFollowGroupDialogData(
-                tags = tags,
-                initialSelection = resolveFollowGroupInitialSelection(groupSets),
+                tags = tags.toImmutableList(),
+                initialSelection = resolveFollowGroupInitialSelection(groupSets).toImmutableSet(),
                 hasMixedSelection = hasMixedFollowGroupSelection(groupSets)
             )
         }
@@ -724,12 +771,12 @@ fun FollowingListScreen(
     var showBatchGroupDialog by remember { mutableStateOf(false) }
     var groupDialogLoading by remember { mutableStateOf(false) }
     var groupDialogSaving by remember { mutableStateOf(false) }
-    var groupDialogTags by remember { mutableStateOf<List<RelationTagItem>>(emptyList()) }
-    var groupDialogSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var groupDialogTags by remember { mutableStateOf<ImmutableList<RelationTagItem>>(persistentListOf()) }
+    var groupDialogSelection by remember { mutableStateOf<ImmutableSet<Long>>(persistentSetOf()) }
     var groupDialogMixed by remember { mutableStateOf(false) }
 
     val successState = uiState as? FollowingListUiState.Success
-    val followedUsers = successState?.users.orEmpty()
+    val followedUsers = successState?.users ?: persistentListOf()
     val usersByGroup = remember(followedUsers, selectedGroupFilter, userFollowGroupIds) {
         filterUsersBySelectedFollowGroup(
             users = followedUsers,
@@ -1004,7 +1051,7 @@ fun FollowingListScreen(
                                         } else {
                                     // 统计信息
                                     item {
-                                        AnimatedBlurFadeText(
+                                        AnimatedFollowingCountText(
                                             targetText = when {
                                                 isEditMode -> "已选 $selectedCount 人"
                                                 searchQuery.isEmpty() && (selectedGroupFilter == null || selectedGroupFilter == Long.MIN_VALUE) ->
@@ -1038,7 +1085,7 @@ fun FollowingListScreen(
                                                         (selectedGroupFilter == null && chip.tagid == Long.MIN_VALUE),
                                                     onClick = { selectedGroupFilter = chipFilterId },
                                                     label = {
-                                                        AnimatedBlurFadeText(targetText = "${chip.name} ${chip.count}") { text, modifier ->
+                                                        AnimatedFollowingCountText(targetText = "${chip.name} ${chip.count}") { text, modifier ->
                                                             AppText(text = text, modifier = modifier)
                                                         }
                                                     }
@@ -1208,9 +1255,9 @@ fun FollowingListScreen(
                                                             .fillMaxWidth()
                                                             .clickable {
                                                                 groupDialogSelection = if (groupDialogSelection.contains(tag.tagid)) {
-                                                                    groupDialogSelection - tag.tagid
+                                                                    groupDialogSelection.toPersistentSet().remove(tag.tagid)
                                                                 } else {
-                                                                    groupDialogSelection + tag.tagid
+                                                                    groupDialogSelection.toPersistentSet().add(tag.tagid)
                                                                 }
                                                             }
                                                             .padding(vertical = AppSpacingTokens.ExtraSmall + AppSpacingTokens.Micro),
@@ -1220,9 +1267,9 @@ fun FollowingListScreen(
                                                             checked = groupDialogSelection.contains(tag.tagid),
                                                             onCheckedChange = { checked ->
                                                                 groupDialogSelection = if (checked == true) {
-                                                                    groupDialogSelection + tag.tagid
+                                                                    groupDialogSelection.toPersistentSet().add(tag.tagid)
                                                                 } else {
-                                                                    groupDialogSelection - tag.tagid
+                                                                    groupDialogSelection.toPersistentSet().remove(tag.tagid)
                                                                 }
                                                             }
                                                         )
@@ -1303,29 +1350,18 @@ fun FollowingListScreen(
 }
 
 @Composable
-private fun AnimatedBlurFadeText(
+private fun AnimatedFollowingCountText(
     targetText: String,
     modifier: Modifier = Modifier,
     content: @Composable (String, Modifier) -> Unit
 ) {
-    val blurAnim = remember { Animatable(0f) }
-    val alphaAnim = remember { Animatable(1f) }
-    val standardMotionSpec = AppMotionTokens.standardSpec<Float>()
-
-    LaunchedEffect(targetText) {
-        blurAnim.snapTo(6f)
-        alphaAnim.snapTo(0.55f)
-        launch {
-            blurAnim.animateTo(
-                targetValue = 0f,
-                animationSpec = standardMotionSpec
-            )
-        }
-        alphaAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = standardMotionSpec
-        )
+    if (!com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current ||
+        com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
+    ) {
+        content(targetText, modifier)
+        return
     }
+    val standardMotionSpec = AppMotionTokens.standardSpec<Float>()
 
     AnimatedContent(
         targetState = targetText,
@@ -1334,13 +1370,11 @@ private fun AnimatedBlurFadeText(
                 fadeOut(animationSpec = standardMotionSpec)) using
                 SizeTransform(clip = false)
         },
-        label = "following-count-blur-fade"
+        label = "following-count-fade"
     ) { text ->
         content(
             text,
             modifier
-                .alpha(alphaAnim.value)
-                .blur(blurAnim.value.dp)
         )
     }
 }
@@ -1411,81 +1445,91 @@ private fun FollowingUserItem(
     val followingSinceLabel = remember(user.mtime) {
         formatFollowingSinceLabel(user.mtime)
     }
+    val userControl = if (isEditMode) null else rememberSystemWindowNavigationControl(
+        BiliPaiNavKey.Space(user.mid),
+        AppShapes.container(ContainerLevel.Card),
+        onClick,
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .clickable(onClick = userControl?.onClick ?: onClick)
             .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Medium),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 头像
-        Box(modifier = Modifier.size(AppSpacingTokens.TripleExtraLarge)) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(FormatUtils.fixImageUrl(user.face))
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            )
-            if (officialBadge != null) {
-                OfficialVerifyAvatarBadge(
-                    badge = officialBadge,
-                    modifier = Modifier.align(Alignment.BottomEnd)
+        Row(
+            modifier = Modifier.weight(1f).then(userControl?.modifier ?: Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 头像
+            Box(modifier = Modifier.size(AppSpacingTokens.TripleExtraLarge)) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(FormatUtils.fixImageUrl(user.face))
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
-            } else {
-                UserAvatarCornerMarkBadge(
-                    mark = resolveUserAvatarCornerMark(
-                        officialType = null,
-                        vipStatus = user.vip?.vipStatus,
-                    ),
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                    badgeSize = 14.dp,
-                )
+                if (officialBadge != null) {
+                    OfficialVerifyAvatarBadge(
+                        badge = officialBadge,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                } else {
+                    UserAvatarCornerMarkBadge(
+                        mark = resolveUserAvatarCornerMark(
+                            officialType = null,
+                            vipStatus = user.vip?.vipStatus,
+                        ),
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        badgeSize = 14.dp,
+                    )
+                }
             }
-        }
 
-        Spacer(Modifier.width(AppSpacingTokens.Medium))
+            Spacer(Modifier.width(AppSpacingTokens.Medium))
 
-        // 用户信息
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AppText(
-                    text = user.uname,
-                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                    fontWeight = FontWeight.Medium,
-                    color = AppContentColors.primaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-            }
-            if (followingSinceLabel.isNotEmpty()) {
-                Spacer(Modifier.height(AppSpacingTokens.ExtraSmall))
-                AppText(
-                    text = followingSinceLabel,
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    color = AppContentColors.accent(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (user.sign.isNotEmpty()) {
-                Spacer(Modifier.height(AppSpacingTokens.ExtraSmall))
-                AppText(
-                    text = user.sign,
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    color = AppContentColors.secondaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // 用户信息
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AppText(
+                        text = user.uname,
+                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                        fontWeight = FontWeight.Medium,
+                        color = AppContentColors.primaryText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (followingSinceLabel.isNotEmpty()) {
+                    Spacer(Modifier.height(AppSpacingTokens.ExtraSmall))
+                    AppText(
+                        text = followingSinceLabel,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = AppContentColors.accent(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (user.sign.isNotEmpty()) {
+                    Spacer(Modifier.height(AppSpacingTokens.ExtraSmall))
+                    AppText(
+                        text = user.sign,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = AppContentColors.secondaryText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -1495,7 +1539,12 @@ private fun FollowingUserItem(
                 onCheckedChange = { onClick() }
             )
         } else {
-            AppTextButton(onClick = onFansClick) { AppText("粉丝") }
+            val fans = rememberSystemWindowNavigationControl(
+                BiliPaiNavKey.Following(user.mid, fans = true),
+                CircleShape,
+                onFansClick,
+            )
+            AppTextButton(onClick = fans.onClick, modifier = fans.modifier) { AppText("粉丝") }
         }
     }
 }

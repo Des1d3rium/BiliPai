@@ -1,29 +1,31 @@
 package com.android.purebilibili.data.repository
 
 import com.android.purebilibili.core.network.AppSignUtils
+import com.android.purebilibili.core.network.policy.HD_SIGNED_HOME_FEED_MOBI_APP
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.feature.home.HomeFeedMergePolicy
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 
-internal enum class HomeFeedSource { WEB, MOBILE, HD }
+internal enum class HomeFeedSource { WEB, MOBILE }
+
+@Serializable
+internal data class HomeStartupFeedKey(
+    val mainAccountMid: Long?,
+    val recommendationScope: String,
+    val source: String,
+    val anonymousWeb: Boolean,
+    val wideMobileCovers: Boolean = false,
+)
 
 /** 来源随本次结果一起缓存、消费，不通过全局状态跨请求传递。 */
 internal data class HomeFeedPage(
     val videos: List<VideoItem>,
     val sources: Set<HomeFeedSource>,
-    val fallbackMessage: String? = null,
-) {
-    val notice: String?
-        get() = fallbackMessage ?: when {
-            HomeFeedSource.HD !in sources -> null
-            HomeFeedSource.WEB in sources -> "当前推荐来自网页端与平板端，平板端与登录授权匹配"
-            else -> "当前使用与登录授权匹配的平板端推荐"
-        }
-}
-
-/** 请求时统一声明的列数，用于让服务端按较大版面下发卡量。 */
-internal const val HOME_FEED_REQUEST_COLUMN = 7
+    val notice: String? = null,
+    val startupFeedKey: HomeStartupFeedKey? = null,
+)
 
 /** 首次进入 / 冷启动。 */
 internal const val HOME_FEED_FLUSH_DEFAULT = 5
@@ -32,16 +34,55 @@ internal const val HOME_FEED_FLUSH_PULL_DOWN = 6
 /** 上滑加载更多。 */
 internal const val HOME_FEED_FLUSH_PULL_UP = 8
 
-internal fun homeMobileFeedSource(platform: String): HomeFeedSource =
-    if (platform == TokenManager.ACCESS_TOKEN_PLATFORM_ANDROID_HD) HomeFeedSource.HD else HomeFeedSource.MOBILE
+// The mobile feed selects its cover asset by card type. Single-column cards
+// carry the wide cover, regardless of how the client lays out the returned videos.
+private const val MOBILE_FEED_WIDE_COVER_COLUMN = "1"
+
+internal fun buildSignedHomeHdCredentialFeedParams(
+    pageIndex: Int,
+    accessToken: String?,
+    timestampSec: Long = AppSignUtils.getTimestamp(),
+): Map<String, String> {
+    val params = buildMap {
+        put("build", "8430300")
+        put("c_locale", "zh_CN")
+        put("channel", "master")
+        put("column", MOBILE_FEED_WIDE_COVER_COLUMN)
+        put("device", "phone")
+        put("device_name", "android")
+        put("device_type", "0")
+        put("disable_rcmd", "0")
+        put("flush", "8")
+        put("fnval", "976")
+        put("fnver", "0")
+        put("force_host", "2")
+        put("fourk", "1")
+        put("guidance", "1")
+        put("https_url_req", "1")
+        put("idx", pageIndex.toString())
+        put("mobi_app", HD_SIGNED_HOME_FEED_MOBI_APP)
+        put("network", "wifi")
+        put("platform", "android")
+        put("player_net", "1")
+        put("pull", (pageIndex == 0).toString())
+        put("qn", "32")
+        put("recsys_mode", "0")
+        put("s_locale", "zh_CN")
+        put("splash_id", "")
+        put("statistics", """{"appId":1,"platform":3,"version":"8.43.0","abtest":""}""")
+        put("ts", timestampSec.toString())
+        put("voice_balance", "0")
+        if (accessToken != null) put("access_key", accessToken)
+    }
+    return AppSignUtils.signForAndroidHdLogin(params)
+        .mapValues { (_, value) -> AppSignUtils.percentEncode(value) }
+}
 
 /** 手机端请求保留独立参数；签名必须使用颁发当前凭证的密钥。 */
 internal fun buildSignedHomePhoneFeedParams(
     idx: Int,
     accessToken: String,
     platform: String,
-    /** 当前网格列数，服务端据此决定按几列排版和下发多少卡。 */
-    columns: Int = 4,
     /** 请求场景：5=首次进入，6=下拉刷新，8=上滑加载更多。 */
     flush: Int = HOME_FEED_FLUSH_DEFAULT,
     timestampSec: Long = AppSignUtils.getTimestamp(),
@@ -52,11 +93,8 @@ internal fun buildSignedHomePhoneFeedParams(
     val android = platform == TokenManager.ACCESS_TOKEN_PLATFORM_ANDROID
     val params = mapOf(
         "idx" to idx.toString(),
-        "pull" to if (idx == 0) "1" else "0",
-        // 固定 7：服务端按这个值决定下发量，实测给 4 时只返回 8~10 条，
-        // 填不满手机一屏之外还要等下一页。统一按 7 列要，回来多出来的卡
-        // 由本地列表照常排布（网格列数仍按用户实际设置渲染）。
-        "column" to HOME_FEED_REQUEST_COLUMN.toString(),
+        "pull" to if (flush == HOME_FEED_FLUSH_PULL_UP) "false" else "true",
+        "column" to MOBILE_FEED_WIDE_COVER_COLUMN,
         "flush" to flush.toString(),
         "autoplay_card" to "11",
         "access_key" to accessToken,
@@ -72,7 +110,6 @@ internal fun buildSignedHomePhoneFeedParams(
 internal fun mergeHomeFeedResults(
     web: Result<List<VideoItem>>,
     mobile: Result<List<VideoItem>>,
-    mobileSource: HomeFeedSource,
 ): Result<HomeFeedPage> {
     listOf(web, mobile).forEach { result ->
         (result.exceptionOrNull() as? CancellationException)?.let { throw it }
@@ -85,13 +122,11 @@ internal fun mergeHomeFeedResults(
     }
     val sources = buildSet {
         if (webVideos.isNotEmpty()) add(HomeFeedSource.WEB)
-        if (mobileVideos.isNotEmpty()) add(mobileSource)
+        if (mobileVideos.isNotEmpty()) add(HomeFeedSource.MOBILE)
     }
     val fallbackMessage = when {
         mobileVideos.isEmpty() -> "手机端推荐不可用，当前仅使用网页端推荐"
-        webVideos.isEmpty() -> if (mobileSource == HomeFeedSource.HD) {
-            "网页端推荐不可用，当前仅使用与登录授权匹配的平板端推荐"
-        } else "网页端推荐不可用，当前仅使用手机端推荐"
+        webVideos.isEmpty() -> "网页端推荐不可用，当前仅使用手机端推荐"
         else -> null
     }
     return Result.success(HomeFeedPage(

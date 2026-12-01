@@ -58,6 +58,7 @@ data class VideoEngagementSeed(
     val isDisliked: Boolean = false,
     val likeCount: Int = 0,
     val coinCount: Int = 0,
+    val totalCoinCount: Int = 0,
     val favoriteCount: Int = 0,
     val isInWatchLater: Boolean = false,
     val isRepost: Boolean = false,
@@ -77,13 +78,13 @@ internal fun VideoEngagementUiState.authoritativeSnapshot(): VideoEngagementAuth
         isLiked = isLiked, likeStatusKnown = likeStatusKnown,
         isFollowing = isFollowing, followStatusKnown = followStatusKnown,
         relationshipStatusKnown = true, isDisliked = isDisliked, isFavorited = isFavorited,
-        likeCount = likeCount, favoriteCount = favoriteCount, coinCount = coinCount,
+        likeCount = likeCount, favoriteCount = favoriteCount, coinCount = coinCount, totalCoinCount = totalCoinCount,
         isInWatchLater = isInWatchLater, isRepost = isRepost,
         followingMids = if (isFollowing) setOf(owner.ownerMid) else emptySet(),
     ))
 }
 
-enum class VideoMaidAction { DISLIKE, SHARE, COIN }
+enum class VideoActionIndicator { DISLIKE, SHARE, COIN }
 
 data class VideoEngagementUiState(
     val subject: VideoSubjectSnapshot? = null,
@@ -101,6 +102,7 @@ data class VideoEngagementUiState(
     val isDisliked: Boolean = false,
     val likeCount: Int = 0,
     val coinCount: Int = 0,
+    val totalCoinCount: Int = 0,
     val favoriteCount: Int = 0,
     val isInWatchLater: Boolean = false,
     val isRepost: Boolean = false,
@@ -110,8 +112,8 @@ data class VideoEngagementUiState(
     val likeBurstVisible: Boolean = false,
     // 每次成功点赞自增；overlay 以此为 key 重挂动画，连续点赞也能重播
     val likeBurstId: Long = 0L,
-    val maidAction: VideoMaidAction? = null,
-    val maidActionId: Long = 0L,
+    val actionIndicator: VideoActionIndicator? = null,
+    val actionIndicatorId: Long = 0L,
     val tripleCelebrationVisible: Boolean = false,
     val tripleCelebrationId: Long = 0L,
     val tripleCelebrationFinished: Boolean = false
@@ -285,7 +287,7 @@ class VideoEngagementViewModel(
         _uiState.value = VideoEngagementUiState(
             subject = subject,
             likeBurstId = previous.likeBurstId,
-            maidActionId = previous.maidActionId,
+            actionIndicatorId = previous.actionIndicatorId,
             isLoggedIn = seed.isLoggedIn,
             isVip = seed.isVip,
             isFollowing = seed.isFollowing,
@@ -298,6 +300,7 @@ class VideoEngagementViewModel(
             isDisliked = seed.isDisliked,
             likeCount = seed.likeCount,
             coinCount = seed.coinCount,
+            totalCoinCount = seed.totalCoinCount,
             favoriteCount = seed.favoriteCount,
             isInWatchLater = seed.isInWatchLater,
             isRepost = seed.isRepost,
@@ -326,6 +329,7 @@ class VideoEngagementViewModel(
                 likeCount = if (VideoEngagementField.LIKE in locallyModifiedFields) current.likeCount else seed.likeCount,
                 coinCount = if (VideoEngagementField.COIN in locallyModifiedFields ||
                     (current.relationshipStatusKnown && !seed.relationshipStatusKnown)) current.coinCount else seed.coinCount,
+                totalCoinCount = if (VideoEngagementField.COIN in locallyModifiedFields) current.totalCoinCount else seed.totalCoinCount,
                 isInWatchLater = if (VideoEngagementField.WATCH_LATER in locallyModifiedFields) current.isInWatchLater else seed.isInWatchLater,
                 isRepost = seed.isRepost,
                 followingMids = if (VideoEngagementField.FOLLOWING_MIDS in locallyModifiedFields ||
@@ -358,44 +362,52 @@ class VideoEngagementViewModel(
     }
 
     private fun applyAuthoritativeSnapshot(snapshot: VideoEngagementAuthoritativeSnapshot) {
-        val target = _uiState.value
-        val targetSubject = target.subject ?: return
         val owner = snapshot.subject
         val source = snapshot.seed
-        if (handoffSession != interactionSession() || boundSession != handoffSession ||
-            targetSubject.bvid != owner.bvid || targetSubject.aid != owner.aid) return
+        if (handoffSession != interactionSession() || boundSession != handoffSession) return
+        val targetSubject = _uiState.value.subject ?: return
+        if (targetSubject.bvid != owner.bvid || targetSubject.aid != owner.aid) return
         val sameOwner = targetSubject.ownerMid == owner.ownerMid
         locallyModifiedFields = locallyModifiedFields + setOf(
             VideoEngagementField.LIKE, VideoEngagementField.DISLIKE,
             VideoEngagementField.FAVORITE, VideoEngagementField.COIN,
         ) + if (sameOwner) setOf(VideoEngagementField.FOLLOWING, VideoEngagementField.FOLLOWING_MIDS) else emptySet()
-        _uiState.value = target.copy(
-            isLiked = source.isLiked,
-            likeStatusKnown = source.likeStatusKnown,
-            isDisliked = source.isDisliked,
-            isFavorited = source.isFavorited,
-            likeCount = source.likeCount,
-            favoriteCount = source.favoriteCount,
-            coinCount = source.coinCount,
-            relationshipStatusKnown = true,
-            isRepost = source.isRepost,
-            isFollowing = if (sameOwner) source.isFollowing else target.isFollowing,
-            followStatusKnown = if (sameOwner) source.followStatusKnown else target.followStatusKnown,
-            followingMids = if (sameOwner) {
-                (target.followingMids - owner.ownerMid) + if (source.isFollowing) setOf(owner.ownerMid) else emptySet()
-            } else target.followingMids,
-        )
+        _uiState.update { target ->
+            val currentSubject = target.subject ?: return@update target
+            if (currentSubject.bvid != owner.bvid || currentSubject.aid != owner.aid) return@update target
+            val currentSameOwner = currentSubject.ownerMid == owner.ownerMid
+            target.copy(
+                isLiked = source.isLiked,
+                likeStatusKnown = source.likeStatusKnown,
+                isDisliked = source.isDisliked,
+                isFavorited = source.isFavorited,
+                likeCount = source.likeCount,
+                favoriteCount = source.favoriteCount,
+                coinCount = source.coinCount,
+                totalCoinCount = source.totalCoinCount,
+                relationshipStatusKnown = true,
+                isRepost = source.isRepost,
+                isFollowing = if (currentSameOwner) source.isFollowing else target.isFollowing,
+                followStatusKnown = if (currentSameOwner) source.followStatusKnown else target.followStatusKnown,
+                followingMids = if (currentSameOwner) {
+                    (target.followingMids - owner.ownerMid) + if (source.isFollowing) setOf(owner.ownerMid) else emptySet()
+                } else target.followingMids,
+            )
+        }
     }
 
     internal fun applyFavoriteFolderResult(aid: Long, favorited: Boolean) {
         val current = _uiState.value
         if (current.subject?.aid != aid || !isCurrent(current, boundSession)) return
         locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
-        _uiState.value = current.copy(
-            isFavorited = favorited,
-            favoriteCount = (current.favoriteCount +
-                if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1).coerceAtLeast(0),
-        )
+        _uiState.update { latest ->
+            if (latest.subject?.aid != aid || !isCurrent(latest, boundSession)) return@update latest
+            latest.copy(
+                isFavorited = favorited,
+                favoriteCount = (latest.favoriteCount +
+                    if (favorited == latest.isFavorited) 0 else if (favorited) 1 else -1).coerceAtLeast(0),
+            )
+        }
     }
 
     internal fun notifyFavoriteFoldersChanged() {
@@ -569,7 +581,7 @@ class VideoEngagementViewModel(
                                 likeCount = (current.likeCount + if (liked == current.isLiked) 0 else if (liked) 1 else -1)
                                     .coerceAtLeast(0),
                                 likeBurstVisible = liked,
-                                maidAction = null,
+                                actionIndicator = null,
                                 likeBurstId = if (liked) current.likeBurstId + 1 else current.likeBurstId
                             )
                         }
@@ -613,8 +625,8 @@ class VideoEngagementViewModel(
                             if (!isCurrent(state, session)) current else current.copy(
                                 isDisliked = disliked,
                                 likeBurstVisible = false,
-                                maidAction = if (disliked) VideoMaidAction.DISLIKE else null,
-                                maidActionId = if (disliked) current.maidActionId + 1 else current.maidActionId,
+                                actionIndicator = if (disliked) VideoActionIndicator.DISLIKE else null,
+                                actionIndicatorId = if (disliked) current.actionIndicatorId + 1 else current.actionIndicatorId,
                                 isLiked = if (disliked) false else current.isLiked,
                                 likeCount = if (disliked && current.isLiked) (current.likeCount - 1).coerceAtLeast(0)
                                     else current.likeCount,
@@ -678,7 +690,12 @@ class VideoEngagementViewModel(
                     }
                     emitMessage(if (inWatchLater) "已添加到稍后再看" else "已从稍后再看移除")
                 }
-                .onFailure { emitMessage(it.message ?: "操作失败") }
+                .onFailure {
+                    it.rethrowCancellation()
+                    if (_uiState.value.subject?.generation == subject.generation) {
+                        emitMessage(it.message ?: "操作失败")
+                    }
+                }
         }
     }
 
@@ -708,9 +725,10 @@ class VideoEngagementViewModel(
                         if (current.subject?.generation != subject.generation) current
                         else current.copy(
                             coinCount = minOf(current.coinCount + count, current.coinLimit),
+                            totalCoinCount = (current.totalCoinCount + count).coerceAtLeast(0),
                             likeBurstVisible = false,
-                            maidAction = VideoMaidAction.COIN,
-                            maidActionId = current.maidActionId + 1,
+                            actionIndicator = VideoActionIndicator.COIN,
+                            actionIndicatorId = current.actionIndicatorId + 1,
                             isLiked = current.isLiked || alsoLike,
                             likeStatusKnown = current.likeStatusKnown || alsoLike,
                             likeCount = current.likeCount + if (alsoLike && current.likeStatusKnown && !current.isLiked) 1 else 0,
@@ -796,13 +814,17 @@ class VideoEngagementViewModel(
                                     if (visual.isLiked == current.isLiked) 0 else if (visual.isLiked) 1 else -1
                                 ).coerceAtLeast(0),
                             coinCount = visual.coinCount,
+                            totalCoinCount = (
+                                current.totalCoinCount +
+                                    (visual.coinCount - current.coinCount).coerceAtLeast(0)
+                                ).coerceAtLeast(0),
                             isFavorited = visual.isFavorited,
                             favoriteCount = (
                                 current.favoriteCount +
                                     if (visual.isFavorited == current.isFavorited) 0 else if (visual.isFavorited) 1 else -1
                                 ).coerceAtLeast(0),
                             tripleCelebrationVisible = result.allSuccess,
-                            maidAction = null,
+                            actionIndicator = null,
                             likeBurstVisible = false,
                             tripleCelebrationId = celebrationId,
                             tripleCelebrationFinished = false
@@ -870,15 +892,15 @@ class VideoEngagementViewModel(
         _uiState.update {
             if (it.subject?.bvid != bvid) it else it.copy(
                 likeBurstVisible = false,
-                maidAction = VideoMaidAction.SHARE,
-                maidActionId = it.maidActionId + 1
+                actionIndicator = VideoActionIndicator.SHARE,
+                actionIndicatorId = it.actionIndicatorId + 1
             )
         }
     }
 
-    fun dismissMaidAction(expectedId: Long) {
+    fun dismissActionIndicator(expectedId: Long) {
         _uiState.update {
-            if (it.maidActionId == expectedId) it.copy(maidAction = null) else it
+            if (it.actionIndicatorId == expectedId) it.copy(actionIndicator = null) else it
         }
     }
 
@@ -934,6 +956,7 @@ internal fun VideoPlaybackUiState.Success.toEngagementSeed(): VideoEngagementSee
         isDisliked = currentAccount && isDisliked,
         likeCount = info.stat.like,
         coinCount = if (currentAccount) coinCount else 0,
+        totalCoinCount = info.stat.coin,
         favoriteCount = info.stat.favorite,
         isInWatchLater = currentAccount && isInWatchLater,
         isRepost = info.isRepost,
@@ -962,6 +985,7 @@ internal fun VideoPlaybackUiState.Success.withEngagementUiState(
         info = info.copy(
             stat = info.stat.copy(
                 like = engagement.likeCount,
+                coin = if (engagement.totalCoinCount > 0 || info.stat.coin == 0) engagement.totalCoinCount else info.stat.coin,
                 favorite = engagement.favoriteCount
             )
         )

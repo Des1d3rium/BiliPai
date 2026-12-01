@@ -2,10 +2,17 @@ package com.android.purebilibili.feature.search
 
 import com.android.purebilibili.core.ui.AppContentColors
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,26 +26,44 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import coil3.compose.AsyncImage
+import com.android.purebilibili.R
 import com.android.purebilibili.core.database.entity.SearchHistory
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
@@ -59,6 +85,10 @@ import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 
 private const val SEARCH_HIGHLIGHT_START_TOKEN = "§hl§"
 private const val SEARCH_HIGHLIGHT_END_TOKEN = "§/hl§"
@@ -134,6 +164,70 @@ internal fun resolveSearchDiscoverOriginalCellColors(
     }
 }
 
+/** 热搜、历史和发现的更新只使落地页失效，不重新组织页面导航和结果 Pager。 */
+@Composable
+internal fun SearchLandingStateHost(
+    source: State<SearchUiState>,
+    historyListState: LazyListState,
+    useSplitLayout: Boolean,
+    layoutPolicy: SearchLayoutPolicy,
+    contentTopPadding: Dp,
+    bottomPadding: Dp,
+    onToggleHistoryRecording: () -> Unit,
+    showHotSection: Boolean,
+    showHistorySection: Boolean,
+    showDiscoverSection: Boolean,
+    hotSearchEnabled: Boolean,
+    discoverSectionEnabled: Boolean,
+    onToggleHotSearch: () -> Unit,
+    onToggleDiscoverSection: () -> Unit,
+    onRefreshHot: () -> Unit,
+    onOpenTrending: () -> Unit,
+    onRefreshDiscover: () -> Unit,
+    onKeywordClick: (String) -> Unit,
+    historyTransfer: () -> Unit,
+    onClearHistory: () -> Unit,
+    onDeleteHistory: (SearchHistory) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val state by remember(source) {
+        derivedStateOf(structuralEqualityPolicy()) { source.value.toSearchLandingState() }
+    }
+    SearchLandingContent(
+        hotList = state.hotList,
+        hotListError = state.hotListError,
+        isRefreshingHotList = state.isRefreshingHotList,
+        discoverTitle = state.discoverTitle,
+        discoverList = state.discoverList,
+        discoverListError = state.discoverListError,
+        isRefreshingDiscoverList = state.isRefreshingDiscoverList,
+        historyList = state.historyList,
+        recordSearchHistory = state.recordSearchHistory,
+        globalPrivacyMode = state.globalPrivacyMode,
+        historyListState = historyListState,
+        useSplitLayout = useSplitLayout,
+        layoutPolicy = layoutPolicy,
+        contentTopPadding = contentTopPadding,
+        bottomPadding = bottomPadding,
+        onToggleHistoryRecording = onToggleHistoryRecording,
+        showHotSection = showHotSection,
+        showHistorySection = showHistorySection,
+        showDiscoverSection = showDiscoverSection,
+        hotSearchEnabled = hotSearchEnabled,
+        discoverSectionEnabled = discoverSectionEnabled,
+        onToggleHotSearch = onToggleHotSearch,
+        onToggleDiscoverSection = onToggleDiscoverSection,
+        onRefreshHot = onRefreshHot,
+        onOpenTrending = onOpenTrending,
+        onRefreshDiscover = onRefreshDiscover,
+        onKeywordClick = onKeywordClick,
+        historyTransfer = historyTransfer,
+        onClearHistory = onClearHistory,
+        onDeleteHistory = onDeleteHistory,
+        modifier = modifier,
+    )
+}
+
 @Composable
 fun SearchLandingContent(
     historyListState: LazyListState,
@@ -163,6 +257,7 @@ fun SearchLandingContent(
     onOpenTrending: () -> Unit,
     onRefreshDiscover: () -> Unit,
     onKeywordClick: (String) -> Unit,
+    historyTransfer: () -> Unit,
     onClearHistory: () -> Unit,
     onDeleteHistory: (SearchHistory) -> Unit,
     modifier: Modifier = Modifier
@@ -202,18 +297,59 @@ fun SearchLandingContent(
         )
     }
 
-    @Composable
-    fun HistorySection() {
-        SearchHistorySectionModern(
-            historyList = historyList,
-            recordSearchHistory = recordSearchHistory,
-            globalPrivacyMode = globalPrivacyMode,
-            onToggleHistoryRecording = onToggleHistoryRecording,
-            columns = layoutPolicy.hotSearchColumns,
-            onItemClick = onKeywordClick,
-            onClear = onClearHistory,
-            onDelete = onDeleteHistory
-        )
+    val historyColumns = resolveSearchKeywordSectionColumns(
+        layoutPolicy.hotSearchColumns,
+        showTrendingAction = false,
+    )
+    val historyRows = remember(historyList, historyColumns) { historyList.chunked(historyColumns) }
+    var historyExpanded by rememberSaveable { mutableStateOf(true) }
+
+    fun LazyListScope.historySection() {
+        item(key = SearchLandingSection.HISTORY.name) {
+            SearchHistoryHeader(
+                hasHistory = historyRows.isNotEmpty(),
+                expanded = historyExpanded,
+                onToggleExpanded = { historyExpanded = !historyExpanded },
+                recordSearchHistory = recordSearchHistory,
+                globalPrivacyMode = globalPrivacyMode,
+                onToggleHistoryRecording = onToggleHistoryRecording,
+                onTransfer = historyTransfer,
+                onClear = onClearHistory,
+            )
+        }
+        if (historyRows.isNotEmpty()) {
+            item(key = "history:content") {
+                AnimatedVisibility(
+                    visible = historyExpanded,
+                    enter = expandVertically(
+                        animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.emphasizedSpec(),
+                        expandFrom = Alignment.Top,
+                    ) + fadeIn(
+                        animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec(),
+                    ),
+                    exit = shrinkVertically(
+                        animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.emphasizedSpec(),
+                        shrinkTowards = Alignment.Top,
+                    ) + fadeOut(
+                        animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec(),
+                    ),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        historyRows.forEach { row ->
+                            key("history:${row.first().keyword}") {
+                                SearchHistoryRow(
+                                    rowItems = row,
+                                    columns = historyColumns,
+                                    onItemClick = onKeywordClick,
+                                    onDelete = onDeleteHistory,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (useSplitLayout) {
@@ -249,7 +385,7 @@ fun SearchLandingContent(
                     end = layoutPolicy.splitOuterPaddingDp.dp
                 )
             ) {
-                item { HistorySection() }
+                historySection()
             }
         }
     } else {
@@ -264,20 +400,22 @@ fun SearchLandingContent(
                 start = layoutPolicy.resultHorizontalPaddingDp.dp,
                 end = layoutPolicy.resultHorizontalPaddingDp.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            sectionOrder.forEach { section ->
-                val visible = when (section) {
+            val visibleSections = sectionOrder.filter { section ->
+                when (section) {
                     SearchLandingSection.TRENDING -> showHotSection
                     SearchLandingSection.HISTORY -> showHistorySection
                     SearchLandingSection.DISCOVER -> showDiscoverSection
                 }
-                if (visible) item(key = section.name) {
-                    when (section) {
-                        SearchLandingSection.TRENDING -> TrendingSection()
-                        SearchLandingSection.HISTORY -> HistorySection()
-                        SearchLandingSection.DISCOVER -> DiscoverSection()
-                    }
+            }
+            visibleSections.forEachIndexed { index, section ->
+                if (index > 0) {
+                    item(key = "spacing:${section.name}") { Spacer(Modifier.height(16.dp)) }
+                }
+                when (section) {
+                    SearchLandingSection.TRENDING -> item(key = section.name) { TrendingSection() }
+                    SearchLandingSection.HISTORY -> historySection()
+                    SearchLandingSection.DISCOVER -> item(key = section.name) { DiscoverSection() }
                 }
             }
         }
@@ -359,11 +497,11 @@ private fun SearchKeywordSection(
         SearchKeywordSectionHeader(
             title = title,
             enabled = enabled,
-            useOriginalDiscoverStyle = useOriginalDiscoverStyle,
             showTrendingAction = showTrendingAction,
             onToggleEnabled = onToggleEnabled,
             onOpenTrending = onOpenTrending,
-            onRefresh = onRefresh
+            onRefresh = onRefresh,
+            modifier = if (showTrendingAction) Modifier.padding(top = AppSpacingTokens.ExtraSmall) else Modifier,
         )
         val sectionMode = resolveSearchLandingSectionMode(
             enabled = enabled,
@@ -373,11 +511,12 @@ private fun SearchKeywordSection(
         )
         when (sectionMode) {
             SearchLandingSectionMode.CONTENT -> {
+                val rows = remember(items, safeColumns) { items.chunked(safeColumns) }
                 Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
                 Column(
                     verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall)
                 ) {
-                    items.chunked(safeColumns).forEach { rowItems ->
+                    rows.forEach { rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)
@@ -483,109 +622,138 @@ private fun SearchInlineMessage(
 private fun SearchKeywordSectionHeader(
     title: String,
     enabled: Boolean,
-    useOriginalDiscoverStyle: Boolean,
     showTrendingAction: Boolean,
     onRefresh: () -> Unit,
     onToggleEnabled: (() -> Unit)?,
-    onOpenTrending: (() -> Unit)?
-) {
-    val outline = MaterialTheme.colorScheme.outline
-    val secondary = MaterialTheme.colorScheme.secondary
-    val useCompactActions = shouldUseCompactSearchSectionActions(
-        widthDp = LocalConfiguration.current.screenWidthDp,
-        fontScale = LocalDensity.current.fontScale,
-    )
+    onOpenTrending: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) = NavigationControlMotionGroup {
+    val actionColor = AppContentColors.secondaryText()
+    val refreshLabel = stringResource(R.string.common_refresh)
+    val iconActionSize = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
+        top.yukonga.miuix.kmp.basic.IconButtonDefaults.MinHeight
+    } else 48.dp
+    val openTrending = onOpenTrending.takeIf { showTrendingAction && enabled }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val useCompactActions = shouldUseCompactSearchSectionActions(
+            widthDp = maxWidth.value.toInt(),
+            fontScale = LocalDensity.current.fontScale,
+        )
+        val trending = openTrending?.let { open ->
+            val shape = if (useCompactActions) CircleShape else ButtonDefaults.textShape
+            rememberSystemWindowNavigationControl(BiliPaiNavKey.SearchTrending, shape, open)
+        }
         Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            AppText(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!useCompactActions && showTrendingAction && enabled && onOpenTrending != null) {
-                Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
-                AppTextButton(onClick = onOpenTrending) {
-                    AppText(
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Medium),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppText(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!useCompactActions && trending != null) {
+                    SearchKeywordHeaderTextAction(
                         text = "完整榜单",
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        onClick = trending.onClick,
+                        modifier = trending.modifier,
                     )
-                    AppIcon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (useCompactActions && trending != null) {
+                    AppIconButton(onClick = trending.onClick, modifier = Modifier.size(iconActionSize).then(trending.modifier)) {
+                        AppIcon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "完整榜单",
+                            tint = actionColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (enabled) {
+                    val refreshMotion = if (trending != null) rememberSystemWindowControlNeighborModifier() else Modifier
+                    if (useCompactActions) {
+                        AppIconButton(onClick = onRefresh, modifier = Modifier.size(iconActionSize).then(refreshMotion)) {
+                            AppIcon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = refreshLabel,
+                                tint = actionColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        SearchKeywordHeaderTextAction(
+                            text = refreshLabel,
+                            icon = Icons.Rounded.Refresh,
+                            iconAtStart = true,
+                            onClick = onRefresh,
+                            modifier = refreshMotion,
+                        )
+                    }
+                }
+                val showVisibilityToggle = shouldShowSearchKeywordSectionVisibilityToggle(
+                    hasToggleHandler = onToggleEnabled != null,
+                )
+                if (showVisibilityToggle && onToggleEnabled != null) {
+                    val toggleMotion = if (trending != null) rememberSystemWindowControlNeighborModifier() else Modifier
+                    AppIconButton(onClick = onToggleEnabled, modifier = Modifier.size(iconActionSize).then(toggleMotion)) {
+                        AppIcon(
+                            imageVector = if (enabled) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = resolveSearchKeywordSectionToggleContentDescription(enabled, title),
+                            tint = actionColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
+    }
+}
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (useCompactActions && showTrendingAction && enabled && onOpenTrending != null) {
-                AppIconButton(onClick = onOpenTrending, modifier = Modifier.size(48.dp)) {
-                    AppIcon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "完整榜单",
-                        tint = AppContentColors.secondaryText(),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            if (enabled) {
-                if (useCompactActions) {
-                    AppIconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                        AppIcon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新",
-                            tint = AppContentColors.secondaryText(),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                } else {
-                    AppTextButton(onClick = onRefresh) {
-                        AppIcon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        AppText(
-                            text = "刷新",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-            }
-            val showVisibilityToggle = shouldShowSearchKeywordSectionVisibilityToggle(
-                hasToggleHandler = onToggleEnabled != null,
-            )
-            if (showVisibilityToggle && onToggleEnabled != null) {
-                AppIconButton(onClick = onToggleEnabled, modifier = Modifier.size(48.dp)) {
-                    AppIcon(
-                        imageVector = if (enabled) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        contentDescription = resolveSearchKeywordSectionToggleContentDescription(
-                            enabled = enabled,
-                            title = title,
-                        ),
-                        tint = AppContentColors.secondaryText(),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+@Composable
+private fun SearchKeywordHeaderTextAction(
+    text: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconAtStart: Boolean = false,
+) {
+    AppTextButton(
+        onClick = onClick,
+        modifier = modifier,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = AppContentColors.secondaryText(),
+        ),
+        contentPadding = PaddingValues(horizontal = AppSpacingTokens.ExtraSmall),
+    ) {
+        if (iconAtStart) {
+            AppIcon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(AppSpacingTokens.ExtraSmall))
+        }
+        AppText(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+        )
+        if (!iconAtStart) {
+            Spacer(Modifier.width(AppSpacingTokens.Micro))
+            AppIcon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -661,10 +829,11 @@ private fun SearchKeywordCell(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasTrailing = item.iconUrl != null || item.showLiveBadge || !item.subtitle.isNullOrBlank()
     Row(
         modifier = modifier
             .appActionClickable(onClick = onClick)
-            .padding(vertical = 5.dp, horizontal = 2.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AppText(
@@ -674,25 +843,28 @@ private fun SearchKeywordCell(
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
-        when {
-            item.iconUrl != null -> AsyncImage(
-                model = item.iconUrl,
-                contentDescription = null,
-                modifier = Modifier.size(width = 20.dp, height = 15.dp)
-            )
-            item.showLiveBadge -> SearchKeywordBadge(
-                text = "直播中",
-                containerColor = AppContentColors.error(),
-                contentColor = MaterialTheme.colorScheme.onError
-            )
-            !item.subtitle.isNullOrBlank() -> AppText(
-                text = item.subtitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.outline,
-                style = MaterialTheme.typography.bodyMedium
-            )
+        if (hasTrailing) {
+            Spacer(modifier = Modifier.width(3.dp))
+            when {
+                item.iconUrl != null -> AsyncImage(
+                    model = item.iconUrl,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    modifier = Modifier.height(14.dp).widthIn(max = 20.dp)
+                )
+                item.showLiveBadge -> SearchKeywordBadge(
+                    text = "直播中",
+                    containerColor = AppContentColors.error(),
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
+                !item.subtitle.isNullOrBlank() -> AppText(
+                    text = item.subtitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.outline,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
     }
 }
@@ -721,32 +893,49 @@ internal fun SearchKeywordBadge(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchHistorySectionModern(
-    historyList: List<SearchHistory>,
+private fun SearchHistoryHeader(
+    hasHistory: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     recordSearchHistory: Boolean,
     globalPrivacyMode: Boolean,
     onToggleHistoryRecording: () -> Unit,
-    columns: Int,
-    onItemClick: (String) -> Unit,
+    onTransfer: () -> Unit,
     onClear: () -> Unit,
-    onDelete: (SearchHistory) -> Unit
+    modifier: Modifier = Modifier,
 ) {
-    val safeColumns = resolveSearchKeywordSectionColumns(columns, showTrendingAction = false)
-
-    Column {
-        Row(
+    val expandArrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else 180f,
+        animationSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec(),
+        label = "searchHistoryExpandArrow",
+    )
+    Column(modifier) {
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            AppText(
-                text = "搜索历史",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(
+                    text = "搜索历史",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                AppIconButton(onClick = onTransfer) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.SwapVert,
+                        contentDescription = stringResource(R.string.search_history_transfer),
+                    )
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 AppTextButton(
                     onClick = onToggleHistoryRecording,
                     enabled = !globalPrivacyMode,
@@ -767,7 +956,7 @@ private fun SearchHistorySectionModern(
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
-                if (historyList.isNotEmpty()) {
+                if (hasHistory) {
                     AppTextButton(onClick = onClear) {
                         AppIcon(
                             imageVector = Icons.Outlined.ClearAll,
@@ -777,61 +966,77 @@ private fun SearchHistorySectionModern(
                         Spacer(modifier = Modifier.width(2.dp))
                         AppText(text = "清空", style = MaterialTheme.typography.labelLarge)
                     }
+                    AppIconButton(onClick = onToggleExpanded) {
+                        AppIcon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = if (expanded) "收起搜索历史" else "展开搜索历史",
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = expandArrowRotation },
+                        )
+                    }
                 }
             }
         }
         Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
-        if (historyList.isEmpty()) {
+        if (!hasHistory) {
             AppText(
                 text = if (recordSearchHistory && !globalPrivacyMode) "暂无搜索历史" else "新搜索不会记录到历史，已有记录会保留",
                 style = MaterialTheme.typography.bodyMedium,
                 color = AppContentColors.secondaryText(),
             )
         }
-        // 与「搜索发现」同构的两列网格，正文使用 bodyMedium，保留删除入口。
-        historyList.chunked(safeColumns).forEach { rowItems ->
+    }
+}
+
+@Composable
+private fun SearchHistoryRow(
+    rowItems: List<SearchHistory>,
+    columns: Int,
+    onItemClick: (String) -> Unit,
+    onDelete: (SearchHistory) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)
+    ) {
+        rowItems.forEach { history ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(AppShapes.container(ContainerLevel.Chip))
+                    .appActionClickable { onItemClick(history.keyword) }
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                rowItems.forEach { history ->
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(AppShapes.container(ContainerLevel.Chip))
-                            .appActionClickable { onItemClick(history.keyword) }
-                            .heightIn(min = 44.dp)
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppText(
-                            text = history.keyword,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = AppContentColors.primaryText(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(AppShapes.container(ContainerLevel.Chip))
-                                .appActionClickable { onDelete(history) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppIcon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "删除",
-                                tint = AppContentColors.secondaryText().copy(0.5f),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-                if (rowItems.size < safeColumns) {
-                    Spacer(modifier = Modifier.weight(1f))
+                AppText(
+                    text = history.keyword,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = AppContentColors.primaryText(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(AppShapes.container(ContainerLevel.Chip))
+                        .appActionClickable { onDelete(history) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "删除",
+                        tint = AppContentColors.secondaryText().copy(0.5f),
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
+        }
+        repeat(columns - rowItems.size) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }

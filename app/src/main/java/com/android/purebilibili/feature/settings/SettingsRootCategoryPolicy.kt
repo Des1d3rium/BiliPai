@@ -9,9 +9,14 @@ enum class SettingsRootCategory(
     val searchTarget: SettingsSearchTarget,
 ) {
     APPEARANCE_THEME(
-        title = "外观与动画",
-        subtitle = "主题、文字大小、图标、动画与振动",
+        title = "界面外观",
+        subtitle = "界面风格、主题、文字大小和图标",
         searchTarget = SettingsSearchTarget.INTERFACE_THEME,
+    ),
+    ANIMATION_HAPTICS(
+        title = "动效与反馈",
+        subtitle = "页面动效、振动反馈和液态玻璃",
+        searchTarget = SettingsSearchTarget.ANIMATION,
     ),
     PLAYBACK_QUALITY(
         title = "播放设置",
@@ -40,8 +45,13 @@ enum class SettingsRootCategory(
     ),
     PLUGINS_EXTENSIONS(
         title = "插件中心",
-        subtitle = "插件、装扮和扩展功能",
+        subtitle = "插件、装扮和已安装扩展",
         searchTarget = SettingsSearchTarget.PLUGINS,
+    ),
+    GAMEPAD_CONTROL(
+        title = "手柄控制",
+        subtitle = "Xbox / PlayStation / Switch 手柄适配、提示栏与自定义键位",
+        searchTarget = SettingsSearchTarget.GAMEPAD_CONTROL,
     ),
     SYSTEM_ABOUT(
         title = "帮助与关于",
@@ -58,7 +68,7 @@ enum class SettingsRootCategory(
 
     @Deprecated("仅用于恢复旧版本保存的设置导航状态")
     APPEARANCE_INTERACTION(
-        title = "外观与主题",
+        title = "界面外观",
         subtitle = "界面风格、主题、字体与图标",
         searchTarget = SettingsSearchTarget.INTERFACE_THEME,
     ),
@@ -87,13 +97,15 @@ internal fun canonicalSettingsRootCategory(category: SettingsRootCategory): Sett
         SettingsRootCategory.COMMENTS_CONTENT,
         SettingsRootCategory.VIDEO_DECODER -> SettingsRootCategory.PLAYBACK_QUALITY
         SettingsRootCategory.MESSAGE_NOTIFICATION -> SettingsRootCategory.PRIVACY_PERMISSION
+        SettingsRootCategory.GAMEPAD_CONTROL -> SettingsRootCategory.PLUGINS_EXTENSIONS
         SettingsRootCategory.PLAYER_DIAGNOSTICS -> SettingsRootCategory.SYSTEM_ABOUT
-        SettingsRootCategory.GLASS_ADVANCED -> SettingsRootCategory.APPEARANCE_THEME
+        SettingsRootCategory.GLASS_ADVANCED -> SettingsRootCategory.ANIMATION_HAPTICS
         else -> category
     }
 
 internal fun resolveSettingsRootCategoryOrder(): List<SettingsRootCategory> = listOf(
     SettingsRootCategory.APPEARANCE_THEME,
+    SettingsRootCategory.ANIMATION_HAPTICS,
     SettingsRootCategory.PLAYBACK_QUALITY,
     SettingsRootCategory.HOME_RECOMMENDATION,
     SettingsRootCategory.NAVIGATION_INTERACTION,
@@ -127,10 +139,10 @@ internal fun resolveSettingsRootCategoryForSearchTarget(
     SettingsSearchTarget.SPACE_PRIVACY,
     SettingsSearchTarget.LOGIN_ACTIVITY,
     SettingsSearchTarget.BLOCKED_LIST,
-    SettingsSearchTarget.MESSAGE_NOTIFICATION -> SettingsRootCategory.PRIVACY_PERMISSION
+    SettingsSearchTarget.MESSAGE_NOTIFICATION,
+    SettingsSearchTarget.CUSTOM_PUSH -> SettingsRootCategory.PRIVACY_PERMISSION
 
-    // 动画与触感页的导航父级是外观设置,搜索归属保持一致
-    SettingsSearchTarget.ANIMATION -> SettingsRootCategory.APPEARANCE_THEME
+    SettingsSearchTarget.ANIMATION -> SettingsRootCategory.ANIMATION_HAPTICS
 
     SettingsSearchTarget.DATA_BACKUP,
     SettingsSearchTarget.SETTINGS_SHARE,
@@ -139,7 +151,8 @@ internal fun resolveSettingsRootCategoryForSearchTarget(
     SettingsSearchTarget.IMAGE_SAVE_PATH,
     SettingsSearchTarget.CLEAR_CACHE -> SettingsRootCategory.STORAGE_BACKUP
 
-    SettingsSearchTarget.PLUGINS -> SettingsRootCategory.PLUGINS_EXTENSIONS
+    SettingsSearchTarget.PLUGINS,
+    SettingsSearchTarget.GAMEPAD_CONTROL -> SettingsRootCategory.PLUGINS_EXTENSIONS
     SettingsSearchTarget.NEARBY_HANDOFF -> SettingsRootCategory.PLAYBACK_QUALITY
 
     SettingsSearchTarget.DIAGNOSTICS,
@@ -155,7 +168,8 @@ internal fun resolveSettingsRootCategoryForSearchTarget(
     SettingsSearchTarget.TWITTER,
     SettingsSearchTarget.DONATE,
     SettingsSearchTarget.TIPS,
-    SettingsSearchTarget.OPEN_LINKS -> SettingsRootCategory.SYSTEM_ABOUT
+    SettingsSearchTarget.OPEN_LINKS,
+    SettingsSearchTarget.KEYBOARD_SHORTCUTS -> SettingsRootCategory.SYSTEM_ABOUT
 }
 
 internal fun isSceneSettingsSearchTarget(target: SettingsSearchTarget): Boolean = target in setOf(

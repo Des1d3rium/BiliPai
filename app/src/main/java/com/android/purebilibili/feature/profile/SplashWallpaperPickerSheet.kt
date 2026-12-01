@@ -38,12 +38,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.android.purebilibili.R
+import com.android.purebilibili.core.store.HomeWallpaperEffectMode
 import com.android.purebilibili.core.store.SettingsManager
 import androidx.compose.material.icons.Icons
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -87,13 +90,15 @@ fun SplashWallpaperPickerSheet(
     val saveState by viewModel.splashSaveState.collectAsStateWithLifecycle()
 
     var selectedUrl by remember { mutableStateOf<String?>(null) }
+    val offersBundledWallpaper = target == WallpaperPickerTarget.HOME
+    val bundledWallpaperSelected = selectedUrl == ALPINE_PAGE_WALLPAPER_URI
     var saveToGallery by remember { mutableStateOf(false) }
     var showSplashAdjustmentSheet by remember { mutableStateOf(false) }
     var showHomeAdjustmentSheet by remember { mutableStateOf(false) }
     val homeSelection by SettingsManager.getHomeWallpaperSelection(context)
         .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.home.HomeWallpaperSelection())
     val homeEffectMode by SettingsManager.getHomeWallpaperEffectMode(context)
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.HomeWallpaperEffectMode.SOFT_BLUR)
+        .collectAsStateWithLifecycle(initialValue = HomeWallpaperEffectMode.SOFT_BLUR)
     var isImportingWallpaper by remember { mutableStateOf(false) }
     var importedWallpaper by remember { mutableStateOf<File?>(null) }
     val importScope = rememberCoroutineScope()
@@ -105,6 +110,8 @@ fun SplashWallpaperPickerSheet(
         )
     val initialSplashTabletBias by viewModel.getSplashAlignment(true).collectAsStateWithLifecycle(initialValue = 0f
         )
+    val initialSplashMobileScale by viewModel.getSplashScale(false).collectAsStateWithLifecycle(initialValue = 1f)
+    val initialSplashTabletScale by viewModel.getSplashScale(true).collectAsStateWithLifecycle(initialValue = 1f)
     val customWallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = PickGalleryVisualMedia()
     ) { uri ->
@@ -145,18 +152,29 @@ fun SplashWallpaperPickerSheet(
     }
     val titleText = when (target) {
         WallpaperPickerTarget.SPLASH -> "选择开屏壁纸"
-        WallpaperPickerTarget.HOME -> "选择首页壁纸"
+        WallpaperPickerTarget.HOME -> stringResource(R.string.appearance_home_wallpaper_choose)
         WallpaperPickerTarget.SUBSCRIPTION_ARTICLE -> "选择正文壁纸"
     }
     val actionText = when (target) {
         WallpaperPickerTarget.SPLASH -> "设为开屏壁纸"
-        WallpaperPickerTarget.HOME -> "设为首页壁纸"
+        WallpaperPickerTarget.HOME -> stringResource(R.string.appearance_home_wallpaper_apply)
         WallpaperPickerTarget.SUBSCRIPTION_ARTICLE -> "设为正文壁纸"
     }
 
+    val dismissSheet = {
+        viewModel.clearSplashSaveError()
+        onDismiss()
+    }
+
     // 初始化加载
-    LaunchedEffect(Unit) {
+    LaunchedEffect(viewModel) {
+        viewModel.clearSplashSaveError()
         viewModel.loadOfficialWallpapers()
+    }
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.clearSplashSaveError()
+        }
     }
     LaunchedEffect(officialWallpapers) {
         val randomPool = resolveVisibleSplashWallpaperPool(officialWallpapers)
@@ -166,7 +184,7 @@ fun SplashWallpaperPickerSheet(
     }
 
     AppModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissSheet,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background,
         dragHandle = null
@@ -187,7 +205,7 @@ fun SplashWallpaperPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    AppIconButton(onClick = onDismiss) {
+                    AppIconButton(onClick = dismissSheet) {
                         AppIcon(clearIcon, contentDescription = "关闭")
                     }
 
@@ -224,7 +242,7 @@ fun SplashWallpaperPickerSheet(
                 }
             }
 
-            if (error != null && officialWallpapers.isNotEmpty()) {
+            if (error != null && (offersBundledWallpaper || officialWallpapers.isNotEmpty())) {
                 AppText(
                     text = error.orEmpty(),
                     color = AppContentColors.error(),
@@ -235,7 +253,7 @@ fun SplashWallpaperPickerSheet(
 
             // 2. 内容区
             when {
-                isLoading && officialWallpapers.isEmpty() -> {
+                !offersBundledWallpaper && isLoading && officialWallpapers.isEmpty() -> {
                     Column(
                         modifier = Modifier.fillMaxSize().weight(1f),
                         verticalArrangement = Arrangement.Center,
@@ -250,7 +268,7 @@ fun SplashWallpaperPickerSheet(
                         AdaptiveLoadingIndicator()
                     }
                 }
-                error != null && officialWallpapers.isEmpty() -> {
+                !offersBundledWallpaper && error != null && officialWallpapers.isEmpty() -> {
                     Column(
                         modifier = Modifier.fillMaxSize().weight(1f),
                         verticalArrangement = Arrangement.Center,
@@ -269,7 +287,7 @@ fun SplashWallpaperPickerSheet(
                         }
                     }
                 }
-                officialWallpapers.isEmpty() -> {
+                !offersBundledWallpaper && officialWallpapers.isEmpty() -> {
                     Column(
                         modifier = Modifier.fillMaxSize().weight(1f),
                         verticalArrangement = Arrangement.Center,
@@ -297,6 +315,23 @@ fun SplashWallpaperPickerSheet(
                                 isSelected = isUserSelectedSplashWallpaperUri(selectedUrl),
                                 onClick = openCustomWallpaperPicker
                             )
+                        }
+
+                        if (offersBundledWallpaper) {
+                            item(key = ALPINE_PAGE_WALLPAPER_URI) {
+                                WallpaperSelectionTile(
+                                    isSelected = (selectedUrl ?: homeSelection.uri) == ALPINE_PAGE_WALLPAPER_URI,
+                                    onClick = { selectedUrl = ALPINE_PAGE_WALLPAPER_URI },
+                                    title = stringResource(R.string.appearance_wallpaper_alpine_daylight),
+                                ) {
+                                    AsyncImage(
+                                        model = ALPINE_PAGE_WALLPAPER_URI,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
                         }
 
                         items(officialWallpapers, key = { resolveOfficialWallpaperDetailUrl(it) }) { item ->
@@ -371,18 +406,23 @@ fun SplashWallpaperPickerSheet(
                                 else com.android.purebilibili.core.ui.wallpaper.WallpaperTransform(),
                             initialTabletTransform = if (sameSelection) homeSelection.tabletTransform
                                 else com.android.purebilibili.core.ui.wallpaper.WallpaperTransform(),
-                            effectMode = homeEffectMode,
+                            effectMode = if (bundledWallpaperSelected && homeEffectMode == HomeWallpaperEffectMode.OFF) {
+                                HomeWallpaperEffectMode.ORIGINAL
+                            } else homeEffectMode,
                             saving = isSaving,
                             saveError = (saveState as? WallpaperSaveState.Error)?.message,
-                            onDismiss = { showHomeAdjustmentSheet = false },
+                            onDismiss = {
+                                viewModel.clearSplashSaveError()
+                                showHomeAdjustmentSheet = false
+                            },
                             onSave = { mobile, tablet ->
                                 val done = {
                                     showHomeAdjustmentSheet = false
                                     onDismiss()
                                     Toast.makeText(context, "壁纸设置成功", Toast.LENGTH_SHORT).show()
                                 }
-                                if (isUserSelectedSplashWallpaperUri(previewUri)) {
-                                    viewModel.setCustomHomeWallpaper(
+                                if (bundledWallpaperSelected || isUserSelectedSplashWallpaperUri(previewUri)) {
+                                    viewModel.setLocalHomeWallpaper(
                                         uri = previewUri,
                                         mobileTransform = mobile,
                                         tabletTransform = tablet,
@@ -406,15 +446,19 @@ fun SplashWallpaperPickerSheet(
                             imageUri = normalizeSplashWallpaperUrl(selectedUrl),
                             initialMobileBias = initialSplashMobileBias,
                             initialTabletBias = initialSplashTabletBias,
+                            initialMobileScale = initialSplashMobileScale,
+                            initialTabletScale = initialSplashTabletScale,
                             onDismiss = { showSplashAdjustmentSheet = false },
-                            onSave = { mBias, tBias ->
+                            onSave = { mBias, tBias, mScale, tScale ->
                                 showSplashAdjustmentSheet = false
                                 selectedUrl?.let { url ->
                                     if (isUserSelectedSplashWallpaperUri(url)) {
                                         viewModel.setCustomSplashWallpaper(
                                             uri = url,
                                             mobileBias = mBias,
-                                            tabletBias = tBias
+                                            tabletBias = tBias,
+                                            mobileScale = mScale,
+                                            tabletScale = tScale
                                         ) {
                                             onDismiss()
                                             Toast.makeText(context, "自定义壁纸设置成功", Toast.LENGTH_SHORT).show()
@@ -424,7 +468,9 @@ fun SplashWallpaperPickerSheet(
                                             url = url,
                                             saveToGallery = saveToGallery,
                                             mobileBias = mBias,
-                                            tabletBias = tBias
+                                            tabletBias = tBias,
+                                            mobileScale = mScale,
+                                            tabletScale = tScale
                                         ) {
                                             onDismiss()
                                             Toast.makeText(context, "开屏壁纸设置成功", Toast.LENGTH_SHORT).show()
@@ -437,7 +483,7 @@ fun SplashWallpaperPickerSheet(
 
                     // 保存到相册开关
                     AnimatedVisibility(
-                        visible = !isUserSelectedSplashWallpaperUri(selectedUrl)
+                        visible = !bundledWallpaperSelected && !isUserSelectedSplashWallpaperUri(selectedUrl)
                     ) {
                         Row(
                             modifier = Modifier

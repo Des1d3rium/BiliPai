@@ -2,6 +2,7 @@
 
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -46,6 +47,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
     useOfficialInlinePortraitDetailExperience: Boolean,
     isLandscape: Boolean,
     shouldAnimatePortraitPager: Boolean,
+    entryTransitionFinished: Boolean,
     motionSpec: StandalonePortraitPagerMotionSpec,
     initialBvidOverride: String?,
     initialStartPositionMs: Long,
@@ -55,7 +57,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
     sharedPlayer: ExoPlayer?,
     useTextureSurfaceForNavigation: Boolean,
     isPlayerSurfaceReady: Boolean = true,
-    onBack: () -> Unit,
+    onExitFullscreen: () -> Unit,
     onHomeClick: () -> Unit,
     onVideoChange: (String) -> Unit,
     onPlaybackIdentityChange: (String, Long, String) -> Unit,
@@ -63,7 +65,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
     onExitSnapshot: (String, Long, Long, String) -> Unit,
     onSearchClick: () -> Unit,
     onUserClick: (Long) -> Unit,
-    onRotateToLandscape: () -> Unit,
+    onOpenBilibiliLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val showPortraitFullscreen = shouldShowStandalonePortraitPager(
@@ -100,6 +102,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 .background(Color.Black)
         ) {
             AsyncImage(
+                colorFilter = rememberContentImageDimFilter(),
                 model = entryCoverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -119,11 +122,20 @@ internal fun VideoDetailPortraitOverlayAdapter(
             targetOffsetY = { -(it * motionSpec.exitTranslateUpFraction).roundToInt() },
         )
     }
-    val portraitOnlyVerticalRecommendations by com.android.purebilibili.core.store.SettingsManager
-        .getPortraitOnlyVerticalRecommendations(context)
-        .collectAsStateWithLifecycle(initialValue = false)
+    val portraitOnlyVerticalRecommendations by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager
+            .getPortraitOnlyVerticalRecommendations(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager
+                .peekPortraitOnlyVerticalRecommendations()
+        }
+    )
     AnimatedVisibility(
-        visible = showPortraitFullscreen && success != null,
+        visible = entryTransitionFinished &&
+            showPortraitFullscreen &&
+            success != null &&
+            portraitOnlyVerticalRecommendations != null,
         enter = if (shouldAnimatePortraitPager) {
             fadeIn(emphasizedEnterTween(motionSpec.enterDurationMillis))
         } else {
@@ -157,9 +169,10 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 initialBvid = initialBvidOverride ?: info.bvid,
                 initialInfo = info,
                 recommendations = portraitRecommendations,
-                onlyVerticalRecommendations = portraitOnlyVerticalRecommendations,
+                onlyVerticalRecommendations = portraitOnlyVerticalRecommendations == true,
                 isInPipMode = isInPipMode,
-                onBack = onBack,
+                ownsSystemBars = false,
+                onBack = onExitFullscreen,
                 onHomeClick = onHomeClick,
                 onVideoChange = onVideoChange,
                 onPlaybackIdentityChange = onPlaybackIdentityChange,
@@ -173,7 +186,8 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 onExitSnapshot = onExitSnapshot,
                 onSearchClick = onSearchClick,
                 onUserClick = onUserClick,
-                onRotateToLandscape = onRotateToLandscape,
+                onOpenBilibiliLink = onOpenBilibiliLink,
+                onExitFullscreen = onExitFullscreen,
             )
         }
     }

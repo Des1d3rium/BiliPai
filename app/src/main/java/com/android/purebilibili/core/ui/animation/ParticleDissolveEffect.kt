@@ -25,6 +25,9 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
+import com.android.purebilibili.core.store.CardRemovalDissolveMode
+import com.android.purebilibili.core.ui.animation.gl.THANOS_QUICK_TIME_SCALE
+import com.android.purebilibili.core.ui.animation.gl.THANOS_TIME_SCALE
 import com.android.purebilibili.core.ui.animation.gl.ThanosEffectView
 import com.android.purebilibili.core.ui.animation.gl.isThanosEffectSupported
 import kotlinx.coroutines.CancellationException
@@ -55,8 +58,16 @@ object DissolveAnimationManager {
 
 enum class DissolveAnimationPreset {
     CLASSIC,
-    TELEGRAM_FAST
+    TELEGRAM_FAST,
+    QUICK_PARTICLES,
 }
+
+internal val CardRemovalDissolveMode.animationPreset: DissolveAnimationPreset
+    get() = if (this == CardRemovalDissolveMode.QUICK) {
+        DissolveAnimationPreset.QUICK_PARTICLES
+    } else {
+        DissolveAnimationPreset.TELEGRAM_FAST
+    }
 
 internal fun shouldWrapWithDissolveAnimation(isDissolving: Boolean): Boolean {
     return isDissolving
@@ -100,6 +111,8 @@ fun Modifier.jiggleOnDissolve(
 ): Modifier {
     // 🚀 [性能优化] 提前检查是否需要抖动，避免不必要的状态读取和动画创建
     if (!enabled) return this
+    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
+    val observedModifier = this.then(animationGate.modifier)
     
     val isDissolving by DissolveAnimationManager.isAnyCardDissolving
     val dissolvingId by DissolveAnimationManager.dissolvingCardId
@@ -112,11 +125,11 @@ fun Modifier.jiggleOnDissolve(
     )
     
     // 🚀 [关键优化] 不抖动时直接返回，不创建任何动画对象
-    if (!shouldJiggle) return this
+    if (!shouldJiggle || !animationGate.active) return observedModifier
     
     val infiniteTransition = rememberInfiniteTransition(label = "jiggle")
     
-    val rotation by infiniteTransition.animateFloat(
+    val rotation = infiniteTransition.animateFloat(
         initialValue = -1.5f,
         targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
@@ -126,7 +139,7 @@ fun Modifier.jiggleOnDissolve(
         label = "jiggleRotation"
     )
     
-    val offsetX by infiniteTransition.animateFloat(
+    val offsetX = infiniteTransition.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -136,9 +149,9 @@ fun Modifier.jiggleOnDissolve(
         label = "jiggleOffset"
     )
     
-    return this.graphicsLayer {
-        rotationZ = rotation
-        translationX = offsetX
+    return observedModifier.graphicsLayer {
+        rotationZ = rotation.value
+        translationX = offsetX.value
     }
 }
 
@@ -156,6 +169,9 @@ fun DissolvableVideoCard(
     keepInvisibleAfterDissolve: Boolean = false,
     reflowDuringFinalTail: Boolean = false,
     onReflowStarted: () -> Unit = {},
+    /** true 时粒子自右向左消失，用于关闭按钮位于右侧的悬浮胶囊。 */
+    reverseSweep: Boolean = false,
+    originInWindow: () -> android.graphics.PointF? = { null },
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -207,7 +223,8 @@ fun DissolvableVideoCard(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessHigh
             )
-            DissolveAnimationPreset.TELEGRAM_FAST -> if (reflowDuringFinalTail) {
+            DissolveAnimationPreset.TELEGRAM_FAST,
+            DissolveAnimationPreset.QUICK_PARTICLES -> if (reflowDuringFinalTail) {
                 tween(240, easing = AppMotionEasing.M1Decelerate)
             } else {
                 tween(135, easing = AppMotionEasing.M1Standard)
@@ -276,6 +293,14 @@ fun DissolvableVideoCard(
             onComplete = { finishEffect() },
             onFinalTail = {
                 if (reflowDuringFinalTail && collapseAfterDissolve) beginCollapse()
+            },
+            sweepReversed = reverseSweep,
+            originInWindow = originInWindow(),
+            // 快速档压缩整条时间线，保持扫描、淡出与结束回调的相对顺序。
+            timeScale = if (preset == DissolveAnimationPreset.QUICK_PARTICLES) {
+                THANOS_QUICK_TIME_SCALE
+            } else {
+                THANOS_TIME_SCALE
             },
         )
         if (effectView == null) {

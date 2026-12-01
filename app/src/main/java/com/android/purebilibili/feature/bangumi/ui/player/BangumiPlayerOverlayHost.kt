@@ -16,13 +16,14 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.DanmakuSettings
 import com.android.purebilibili.core.store.resolveDanmakuSettingsScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.feature.bangumi.BangumiOverlayUnsupportedAction
 import com.android.purebilibili.data.model.response.Page
 import com.android.purebilibili.data.model.response.VideoshotData
+import com.android.purebilibili.feature.bangumi.resolveBangumiQuickSeekTargetPosition
+import com.android.purebilibili.feature.video.ui.overlay.PlayerQuickSeekForwardButton
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlayQualityLabel
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlayShareTitle
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlaySwitchableQualityIds
@@ -37,6 +38,8 @@ import com.android.purebilibili.feature.video.ui.overlay.PlaybackDebugInfo
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlay
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayState
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayActions
+import com.android.purebilibili.feature.video.ui.overlay.observeVideoPlayerProgress
+import com.android.purebilibili.feature.video.ui.overlay.rememberPlayerProgressSamplingActive
 import com.android.purebilibili.feature.video.playback.audio.AudioQualityOption
 import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import com.android.purebilibili.feature.video.playback.session.PlaybackSeekSessionState
@@ -148,17 +151,39 @@ internal fun BangumiPlayerOverlayHost(
     var seekSession by remember(player, epId, bvid, cid) {
         mutableStateOf(PlaybackSeekSessionState())
     }
-    LaunchedEffect(player, epId, bvid, cid) {
-        while (isActive) {
-            if (seekSession.isSliderMoving || seekSession.pendingSeekPositionMs != null) {
-                seekSession = syncPlaybackSeekSession(
-                    state = seekSession,
-                    playbackPositionMs = player.currentPosition,
-                    hasPlaybackResumedAfterPendingSeek = player.isPlaying || !player.playWhenReady,
-                )
-            }
-            delay(100L)
+    val samplingActive = rememberPlayerProgressSamplingActive()
+    val seekNeedsSync = seekSession.isSliderMoving || seekSession.pendingSeekPositionMs != null
+    LaunchedEffect(player, epId, bvid, cid, samplingActive, seekNeedsSync) {
+        if (!samplingActive || !seekNeedsSync) return@LaunchedEffect
+        observeVideoPlayerProgress(
+            player = player,
+            videoDuration = 0L,
+            pollingIntervalMs = 100L,
+            pollWhilePaused = true,
+        ) { progress ->
+            seekSession = syncPlaybackSeekSession(
+                state = seekSession,
+                playbackPositionMs = progress.current,
+                hasPlaybackResumedAfterPendingSeek = player.isPlaying || !player.playWhenReady,
+                playbackEnded = player.playbackState == Player.STATE_ENDED,
+            )
         }
+    }
+
+    val commitSeek: (Long) -> Unit = { position ->
+        seekHaptics.finish()
+        val result = commitPlaybackSeekInteraction(
+            state = seekSession.copy(playbackPositionMs = player.currentPosition),
+            player = player,
+            positionMs = position,
+        )
+        seekSession = result.state
+        seekPlayerFromUserAction(
+            player = player,
+            positionMs = result.committedPositionMs,
+            shouldResumePlaybackOverride = result.shouldResumePlayback,
+        )
+        danmakuManager.seekTo(result.committedPositionMs)
     }
 
     VideoPlayerOverlay(
@@ -232,6 +257,8 @@ internal fun BangumiPlayerOverlayHost(
             isFlippedHorizontal = features.isFlippedHorizontal,
             isFlippedVertical = features.isFlippedVertical,
             sleepTimerMinutes = features.sleepTimerMinutes,
+            abLoopState = features.abLoopState,
+            danmakuTimeOffsetMs = danmakuManager.timeOffsetMs,
             currentAspectRatio = currentAspectRatio,
             showDislikeAction = shouldShowBangumiOverlayDislikeAction(),
             coverUrl = coverUrl,
@@ -267,21 +294,7 @@ internal fun BangumiPlayerOverlayHost(
                 seekSession = cancelPlaybackSeekInteraction(seekSession)
                 danmakuManager.cancelSeekScrub()
             },
-            onSeekTo = { position ->
-                seekHaptics.finish()
-                val result = commitPlaybackSeekInteraction(
-                    state = seekSession.copy(playbackPositionMs = player.currentPosition),
-                    player = player,
-                    positionMs = position,
-                )
-                seekSession = result.state
-                seekPlayerFromUserAction(
-                    player = player,
-                    positionMs = result.committedPositionMs,
-                    shouldResumePlaybackOverride = result.shouldResumePlayback,
-                )
-                danmakuManager.seekTo(result.committedPositionMs)
-            },
+            onSeekTo = commitSeek,
             progressDisplayOverridePositionProvider = {
                 gestureSeekPositionProvider()
                     ?: seekSession.sliderPositionMs.takeIf { shouldUsePlaybackSeekSessionPosition(seekSession) }
@@ -300,9 +313,41 @@ internal fun BangumiPlayerOverlayHost(
             onDanmakuInputClick = features.onDanmakuInputClick,
             onLandscapeCommentClick = features.onCommentClick,
             onSleepTimerChange = features.onSleepTimerChange,
+            onSetAbLoopPointA = features.onSetAbLoopPointA,
+            onSetAbLoopPointB = features.onSetAbLoopPointB,
+            onClearAbLoop = features.onClearAbLoop,
             onDanmakuOpacityChange = onDanmakuOpacityChange,
             onDanmakuFontScaleChange = onDanmakuFontScaleChange,
             onDanmakuSpeedChange = onDanmakuSpeedChange,
+            onDanmakuTimeOffsetMsChange = { offsetMs -> danmakuManager.updateTimeOffsetMs(offsetMs) },
+            onExportDanmaku = { format ->
+                val (exportCid, items) = danmakuManager.snapshotExportableDanmaku()
+                if (items.isEmpty()) {
+                    onShowMessage("当前暂无可导出的弹幕")
+                } else {
+                    val exportTitle = resolveBangumiOverlayShareTitle(title = title, subtitle = subtitle).ifBlank { "bangumi_$epId" }
+                    settingsScope.launch {
+                        val content = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            when (format) {
+                                com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.XML ->
+                                    com.android.purebilibili.feature.video.danmaku.encodeDanmakuToBilibiliXml(exportCid, items)
+                                com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.ASS ->
+                                    com.android.purebilibili.feature.video.danmaku.encodeDanmakuToAss(exportTitle, items)
+                            }
+                        }
+                        com.android.purebilibili.feature.video.danmaku.exportDanmakuToDownloads(
+                            context = context,
+                            fileNameBase = "${exportTitle}_ep${epId}",
+                            format = format,
+                            content = content,
+                        ).onSuccess { path ->
+                            onShowMessage("已导出 ${items.size} 条弹幕至 $path")
+                        }.onFailure { error ->
+                            onShowMessage("导出弹幕失败：${error.message ?: "未知错误"}")
+                        }
+                    }
+                }
+            },
             onDanmakuDisplayAreaChange = onDanmakuDisplayAreaChange,
             onDanmakuFontWeightChange = { value -> settingsScope.launch { SettingsManager.setDanmakuFontWeight(context, value, danmakuSettingsScope) } },
             onDanmakuStrokeWidthChange = { value -> settingsScope.launch { SettingsManager.setDanmakuStrokeWidth(context, value, danmakuSettingsScope) } },
@@ -320,7 +365,7 @@ internal fun BangumiPlayerOverlayHost(
             onDanmakuWeightFilterLevelChange = { value -> settingsScope.launch { SettingsManager.setDanmakuWeightFilterLevel(context, value) } },
             onDanmakuHideInteractiveCommandsChange = { value -> settingsScope.launch { SettingsManager.setDanmakuHideInteractiveCommands(context, value) } },
             onDanmakuBlockRulesRawChange = { value -> settingsScope.launch { SettingsManager.setDanmakuBlockRulesRaw(context, value, danmakuSettingsScope) } },
-            onDanmakuSmartOcclusionChange = { value -> settingsScope.launch { SettingsManager.setDanmakuSmartOcclusion(context, value, danmakuSettingsScope) } },
+            onDanmakuSmartOcclusionChange = { value -> settingsScope.launch { SettingsManager.setDanmakuSmartOcclusion(context, value) } },
             onDanmakuFullscreenPanelWidthModeChange = { value -> settingsScope.launch { SettingsManager.setDanmakuFullscreenPanelWidthMode(context, value) } },
             onPortraitDanmakuDisplayAreaModeChange = { value -> settingsScope.launch { SettingsManager.setPortraitDanmakuDisplayAreaMode(context, value) } },
             onDoubleTapLike = { if (!isLiked) onToggleLike() },
@@ -379,5 +424,12 @@ internal fun BangumiPlayerOverlayHost(
             },
             onCoin = onCoin,
         ),
+        topBarExtraActions = if (isFullscreen && !features.isAudioOnly && !features.isInPipMode) {
+            {
+                PlayerQuickSeekForwardButton(onClick = {
+                    resolveBangumiQuickSeekTargetPosition(player.currentPosition, player.duration)?.let(commitSeek)
+                })
+            }
+        } else null,
     )
 }

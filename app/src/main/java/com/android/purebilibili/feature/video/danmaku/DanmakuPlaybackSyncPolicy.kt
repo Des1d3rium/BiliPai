@@ -12,6 +12,22 @@ private const val EXPLICIT_SEEK_RESYNC_TOLERANCE_MS = 500L
 private const val EXPLICIT_SEEK_RESYNC_WINDOW_MS = 1500L
 private const val MIN_ENGINE_PLAYBACK_SPEED = 0.1f
 private const val MAX_ENGINE_PLAYBACK_SPEED = 4.0f
+internal const val MIN_DANMAKU_TIME_OFFSET_MS = -60_000L
+internal const val MAX_DANMAKU_TIME_OFFSET_MS = 60_000L
+
+internal fun normalizeDanmakuTimeOffsetMs(offsetMs: Long): Long =
+    offsetMs.coerceIn(MIN_DANMAKU_TIME_OFFSET_MS, MAX_DANMAKU_TIME_OFFSET_MS)
+
+/** 与字幕偏移约定一致：正值延后显示，负值提前显示。 */
+internal fun applyDanmakuTimeOffsetMs(positionMs: Long, offsetMs: Long): Long =
+    (positionMs - offsetMs).coerceAtLeast(0L)
+
+internal fun formatDanmakuTimeOffsetLabel(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0.0s"
+    val seconds = kotlin.math.abs(offsetMs) / 1000.0
+    val direction = if (offsetMs > 0L) "延后" else "提前"
+    return String.format(java.util.Locale.US, "%s %.1fs", direction, seconds)
+}
 
 internal enum class DanmakuSyncAction {
     None,
@@ -226,17 +242,6 @@ internal inline fun executeExplicitDanmakuResync(
     clear()
     setData()
     start()
-}
-
-internal inline fun executeDanmakuPlaybackSpeedUpdate(
-    applyTiming: () -> Unit,
-    invalidate: () -> Unit
-) {
-    // 倍速变化不改变媒体时间位置，只更新引擎 playSpeed、滚动时长和静态弹幕
-    // 停留时长。不要复用显式 seek 的 clear/setData/start，否则长按进入和退出
-    // 倍速都会清屏，看起来像弹幕被刷新。
-    applyTiming()
-    invalidate()
 }
 
 internal inline fun executeDanmakuSeekScrubStart(

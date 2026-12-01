@@ -1,8 +1,12 @@
 // 文件路径: feature/dynamic/components/DynamicCard.kt
 package com.android.purebilibili.feature.dynamic.components
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 
+import com.android.purebilibili.core.ui.adaptive.adaptiveExternalTextDragSource
+import com.android.purebilibili.core.ui.adaptive.buildDynamicDragShareText
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.network.NetworkHeaders
@@ -21,6 +25,14 @@ import com.android.purebilibili.core.ui.resolveUserAvatarCornerMark
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.rememberAppDownloadIcon
+import com.android.purebilibili.core.ui.resolveGlobalWallpaperProtectiveColor
+import com.android.purebilibili.feature.download.BatchDownloadReportDialog
+import com.android.purebilibili.feature.download.FeedBatchDownloadModalHost
+import com.android.purebilibili.feature.download.FeedBatchDownloadReport
+import com.android.purebilibili.feature.download.FeedDownloadVideo
+import com.android.purebilibili.feature.download.summarizeBatchDownloadQueueResult
 
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
@@ -34,11 +46,15 @@ import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import androidx.compose.foundation.shape.RoundedCornerShape
 //  Material Icons
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +102,7 @@ import com.android.purebilibili.core.ui.common.TextSelectionPolicy
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import com.android.purebilibili.core.ui.common.detectTapWithSelectionFriendly
+import com.android.purebilibili.core.ui.common.rememberClipboardCopyHandler
 import com.android.purebilibili.core.ui.rememberAppMoreIcon
 import com.android.purebilibili.core.ui.rememberAppVisibilityOffIcon
 import com.android.purebilibili.core.ui.rememberAppWarningIcon
@@ -119,7 +136,19 @@ import com.android.purebilibili.data.model.response.resolveDynamicCardButtonText
 import com.android.purebilibili.data.repository.DynamicRepository
 import com.android.purebilibili.feature.dynamic.DynamicDeleteAction
 import com.android.purebilibili.feature.dynamic.resolveDynamicDeleteAction
+import com.android.purebilibili.feature.web.PublicWebLinkText
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+internal fun shareDynamicLink(context: android.content.Context, item: DynamicItem) {
+    val dynamicUrl = "https://t.bilibili.com/${item.id_str}"
+    val description = item.modules.module_dynamic?.desc?.text?.take(100).orEmpty()
+    val shareText = "${description.ifBlank { "分享动态" }}\n$dynamicUrl"
+    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+    }
+    context.startActivity(android.content.Intent.createChooser(shareIntent, "分享动态"))
+}
 
 @Immutable
 data class DynamicCardNavigationActions(
@@ -170,6 +199,7 @@ data class DynamicCardPresentation(
     val likeOverride: Boolean? = null,
     val forwardCountDelta: Int = 0,
     val detailImageLayout: DynamicDetailImageLayout = DynamicDetailImageLayout.EXPANDED,
+    val allowCopyFullText: Boolean = false,
 )
 
 /** 信息流正文最多展示 6 行，溢出后通过「展开更多」进入详情。 */
@@ -292,6 +322,8 @@ fun DynamicCardV2(
     var pendingDeleteAction by remember(item.id_str) { mutableStateOf<DynamicDeleteAction?>(null) }
     var pendingBlockAuthor by remember(item.id_str) { mutableStateOf<DynamicManageAction.BlockAuthor?>(null) }
     var pendingVoteId by remember(item.id_str) { mutableStateOf<Long?>(null) }
+    var pendingDownloadVideos by remember(item.id_str) { mutableStateOf<List<FeedDownloadVideo>?>(null) }
+    var pendingDownloadReport by remember(item.id_str) { mutableStateOf<FeedBatchDownloadReport?>(null) }
     //  附加内容卡（相关游戏 / 投稿 / 商品 / 预约 / 投票 / 赛事 / 充电抽奖）统一映射，
     //  与详情页 opus 正文段落里的 link_card 走同一个模型和同一个组件，
     //  这样信息流与详情页的版式、高度、交互完全一致，进入详情不再闪烁。
@@ -370,11 +402,18 @@ fun DynamicCardV2(
             onLiveClick = onLiveClick,
         )
     }
-    val articleContainer = if (!isDetail && onPrimaryClickOverride == null &&
-        onArticleClick != null && cardClickAction is DynamicCardPrimaryAction.OpenArticle
-    ) {
+    val primaryContainerTarget = when (val action = cardClickAction) {
+        is DynamicCardPrimaryAction.OpenArticle -> if (onArticleClick != null) {
+            com.android.purebilibili.navigation3.BiliPaiNavKey.ArticleDetail(action.articleId, action.title)
+        } else null
+        is DynamicCardPrimaryAction.OpenDynamicDetail -> if (openDynamicDetail != null) {
+            com.android.purebilibili.navigation3.BiliPaiNavKey.DynamicDetail(action.dynamicId)
+        } else null
+        else -> null
+    }
+    val primaryContainer = if (!isDetail && onPrimaryClickOverride == null && primaryContainerTarget != null) {
         com.android.purebilibili.core.ui.rememberNativeCardContainerTransition(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.ArticleDetail(cardClickAction.articleId, cardClickAction.title),
+            primaryContainerTarget,
             openPrimaryArticle,
         )
     } else null
@@ -384,6 +423,29 @@ fun DynamicCardV2(
             voteId = voteId,
             dynamicId = item.id_str,
             onDismiss = { pendingVoteId = null }
+        )
+    }
+
+    FeedBatchDownloadModalHost(
+        request = pendingDownloadVideos,
+        onDismissRequest = { pendingDownloadVideos = null },
+        onCompleted = { completed ->
+            if (completed.failures.isNotEmpty()) {
+                pendingDownloadReport = completed
+            } else {
+                android.widget.Toast.makeText(
+                    context,
+                    summarizeBatchDownloadQueueResult(completed.result),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+    )
+
+    pendingDownloadReport?.let { completed ->
+        BatchDownloadReportDialog(
+            report = completed,
+            onDismiss = { pendingDownloadReport = null },
         )
     }
 
@@ -517,10 +579,43 @@ fun DynamicCardV2(
         )
     }
 
+    val wallpaperSurface = if (!isDetail && LocalGlobalWallpaperBackdropVisible.current) {
+        Modifier
+            .padding(horizontal = AppSpacingTokens.ExtraSmall, vertical = AppSpacingTokens.ExtraSmall)
+            .background(
+                resolveGlobalWallpaperProtectiveColor(
+                    AppSurfaceTokens.chromeBackground(),
+                    lightAlpha = 0.71f,
+                    darkAlpha = 0.78f,
+                ),
+                AppShapes.container(ContainerLevel.Card),
+            )
+    } else Modifier
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = resolveDynamicCardOuterPadding())
+            .then(
+                if (!isDetail) {
+                    Modifier.adaptiveExternalTextDragSource(
+                            label = "BiliPai Dynamic",
+                            textProvider = {
+                                buildDynamicDragShareText(
+                                    dynamicId = item.id_str,
+                                    summary = visibleDynamicDesc?.text.orEmpty(),
+                                )
+                            },
+                            previewTitleProvider = {
+                                visibleDynamicDesc?.text?.takeIf { it.isNotBlank() }
+                                    ?: author?.name?.takeIf { it.isNotBlank() }?.let { "${it}的动态" }
+                                    ?: "动态 ${item.id_str}"
+                            },
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            .then(wallpaperSurface)
     ) {
         Column(
             modifier = Modifier
@@ -530,9 +625,14 @@ fun DynamicCardV2(
                     top = if (isDetail) AppSpacingTokens.Medium else AppSpacingTokens.ExtraSmall,
                     bottom = if (isDetail) AppSpacingTokens.None else AppSpacingTokens.ExtraSmall,
                 )
-                .then(articleContainer?.modifier ?: Modifier)
+                .then(primaryContainer?.modifier ?: Modifier)
                 .appActionClickable(enabled = isPrimaryClickEnabled) {
-                    if (articleContainer != null) articleContainer.onClick() else openPrimaryArticle()
+                    if (primaryContainer != null) {
+                        if (primaryContainerTarget is com.android.purebilibili.navigation3.BiliPaiNavKey.DynamicDetail) {
+                            DynamicRepository.rememberDynamicDetailSeed(item)
+                        }
+                        primaryContainer.onClick()
+                    } else openPrimaryArticle()
                 }
         ) {
         val context = LocalContext.current
@@ -557,64 +657,67 @@ fun DynamicCardV2(
                 }
             }
 
+            val authorControl = authorClickMid?.let {
+                rememberSystemWindowNavigationControl(
+                    BiliPaiNavKey.Space(it),
+                    AppShapes.container(ContainerLevel.Card),
+                    onAuthorHeaderClick,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 头像
-                DynamicAuthorFace(
-                    faceUrl = author.face,
-                    officialType = author.official_verify?.type,
-                    vipStatus = author.vip?.status,
-                    faceSize = AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.Small,
-                    modifier = Modifier
-                        .size(AppChromeSizeTokens.MinimumTouchTarget)
-                        .semantics { contentDescription = "查看${author.name}的个人主页" }
-                        .appActionClickable(enabled = authorClickMid != null || (ugcSeason != null && ugcSeason.id > 0L && onCollectionClick != null)) {
-                            onAuthorHeaderClick()
-                        },
-                )
-
-                Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText(
-                        author.name,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                        color = resolveUpNameColor(
-                            vipStatus = author.vip?.status ?: 0,
-                            vipType = author.vip?.type ?: 0,
-                            onSurface = AppContentColors.primaryText(),
-                            secondary = com.android.purebilibili.core.ui.components.userVipPink(),
-                        ),
-                        modifier = Modifier.appActionClickable(enabled = authorClickMid != null || (ugcSeason != null && ugcSeason.id > 0L && onCollectionClick != null)) {
-                            onAuthorHeaderClick()
-                        }
+                Row(
+                    modifier = Modifier.weight(1f).then(authorControl?.modifier ?: Modifier),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 头像
+                    DynamicAuthorFace(
+                        faceUrl = author.face,
+                        officialType = author.official_verify?.type,
+                        vipStatus = author.vip?.status,
+                        faceSize = AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.Small,
+                        modifier = Modifier
+                            .size(AppChromeSizeTokens.MinimumTouchTarget)
+                            .semantics { contentDescription = "查看${author.name}的个人主页" }
+                            .appActionClickable(enabled = authorClickMid != null || (ugcSeason != null && ugcSeason.id > 0L && onCollectionClick != null)) {
+                                (authorControl?.onClick ?: onAuthorHeaderClick)()
+                            },
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+
+                    Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
+
+                    Column(modifier = Modifier.weight(1f)) {
                         AppText(
-                            authorTimeText,
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = AppContentColors.secondaryText().copy(0.6f)
+                            author.name,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                            color = resolveUpNameColor(
+                                vipStatus = author.vip?.status ?: 0,
+                                vipType = author.vip?.type ?: 0,
+                                onSurface = AppContentColors.primaryText(),
+                                secondary = com.android.purebilibili.core.ui.components.userVipPink(),
+                            ),
+                            modifier = Modifier.appActionClickable(enabled = authorClickMid != null || (ugcSeason != null && ugcSeason.id > 0L && onCollectionClick != null)) {
+                                (authorControl?.onClick ?: onAuthorHeaderClick)()
+                            }
                         )
-                        if (author.pub_action.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             AppText(
-                                " · ${author.pub_action}",
+                                text = authorTimeText + author.pub_action.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                                 fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                color = AppContentColors.secondaryText().copy(0.6f)
+                                color = AppContentColors.secondaryText().copy(0.6f),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                        }
-                        // 粉丝装扮牌（作者行时间旁的小徽章）
-                        author.decorate?.card_url?.takeIf { it.isNotBlank() }?.let { badgeUrl ->
-                            PageAwareAsyncImage(
-                                model = badgeUrl,
-                                contentDescription = author.decorate?.name,
-                                modifier = Modifier
-                                    .padding(start = AppSpacingTokens.ExtraSmall)
-                                    .height(14.dp),
-                                contentScale = ContentScale.FillHeight
-                            )
+                            author.decorate?.let { decorate ->
+                                DynamicAuthorDecoration(
+                                    decorate = decorate,
+                                    modifier = Modifier.padding(start = AppSpacingTokens.ExtraSmall),
+                                )
+                            }
                         }
                     }
                 }
@@ -651,8 +754,14 @@ fun DynamicCardV2(
                 val chevronUpIcon = rememberAppChevronUpIcon()
                 val visibilityOnIcon = rememberAppVisibilityOnIcon()
                 val commentIcon = rememberAppCommentIcon()
+                val downloadIcon = rememberAppDownloadIcon()
                 val warningIcon = rememberAppWarningIcon()
                 val errorTint = AppContentColors.error()
+                val fullText = if (presentation.allowCopyFullText) {
+                    remember(item) { resolveDynamicFullText(item) }
+                } else ""
+                val copyFullText = if (fullText.isNotBlank()) rememberClipboardCopyHandler() else null
+                val offerTranslation = remember(fullText) { shouldOfferDynamicTranslation(fullText) }
                 AppWindowActionMenu(
                     groups = listOf(
                         buildList {
@@ -675,28 +784,37 @@ fun DynamicCardV2(
                                     },
                                 )
                             )
+                            if (copyFullText != null) {
+                                add(
+                                    AppWindowAction(
+                                        label = "复制全文",
+                                        icon = Icons.Outlined.ContentCopy,
+                                        onClick = { copyFullText(fullText, "动态全文") },
+                                    )
+                                )
+                            }
+                            if (offerTranslation) {
+                                add(
+                                    AppWindowAction(
+                                        label = "翻译正文",
+                                        icon = Icons.Outlined.Translate,
+                                        onClick = {
+                                            if (!launchSystemTextTranslation(context, fullText)) {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "未找到系统翻译应用",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        },
+                                    )
+                                )
+                            }
                             add(
                                 AppWindowAction(
                                     label = "分享动态",
                                     icon = shareIcon,
-                                    onClick = {
-                                        val dynamicUrl = "https://t.bilibili.com/${item.id_str}"
-                                        val descText = content?.desc?.text?.take(100).orEmpty()
-                                        val shareText = if (descText.isNotBlank()) {
-                                            "$descText\n$dynamicUrl"
-                                        } else {
-                                            "分享动态\n$dynamicUrl"
-                                        }
-                                        val shareIntent = android.content.Intent(
-                                            android.content.Intent.ACTION_SEND
-                                        ).apply {
-                                            this.type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-                                        }
-                                        context.startActivity(
-                                            android.content.Intent.createChooser(shareIntent, "分享动态")
-                                        )
-                                    },
+                                    onClick = { shareDynamicLink(context, item) },
                                 )
                             )
                             if (watchLaterAid != null && onWatchLaterClick != null) {
@@ -705,6 +823,29 @@ fun DynamicCardV2(
                                         label = "稍后再看",
                                         icon = historyIcon,
                                         onClick = { onWatchLaterClick(watchLaterAid) },
+                                    )
+                                )
+                            }
+                            val dynamicVideoForDownload = remember(item, cardClickAction) {
+                                val openAction = cardClickAction as? DynamicCardPrimaryAction.OpenVideo
+                                val bvid = openAction?.bvid?.takeIf { it.startsWith("BV", ignoreCase = true) }
+                                if (bvid == null) {
+                                    null
+                                } else {
+                                    val major = (item.orig ?: item).modules.module_dynamic?.major
+                                    val title = major?.archive?.title?.takeIf(String::isNotBlank)
+                                        ?: major?.ugc_season?.title?.takeIf(String::isNotBlank)
+                                        ?: major?.ugc_season?.archive?.title?.takeIf(String::isNotBlank)
+                                        ?: "动态视频"
+                                    FeedDownloadVideo(bvid = bvid, title = title)
+                                }
+                            }
+                            if (dynamicVideoForDownload != null) {
+                                add(
+                                    AppWindowAction(
+                                        label = "缓存视频",
+                                        icon = downloadIcon,
+                                        onClick = { pendingDownloadVideos = listOf(dynamicVideoForDownload) },
                                     )
                                 )
                             }
@@ -892,13 +1033,13 @@ fun DynamicCardV2(
         }
 
         //  风险提示条（module_dispute：如“视频内含有危险行为，请勿模仿”，点击打开 jump_url）
-        val showDispute by androidx.compose.runtime.remember(context) {
-            com.android.purebilibili.core.store.ContentDisplaySettings.observe(
-                context, com.android.purebilibili.core.store.ContentDisplaySettings.DYNAMIC_WARNING
-            )
-        }.collectAsStateWithLifecycle(initialValue = false)
-        item.modules.module_dispute?.takeIf { showDispute }?.let { dispute ->
-            if (shouldShowDynamicDispute(dispute)) {
+        item.modules.module_dispute?.takeIf(::shouldShowDynamicDispute)?.let { dispute ->
+            val showDispute by androidx.compose.runtime.remember(context) {
+                com.android.purebilibili.core.store.ContentDisplaySettings.observe(
+                    context, com.android.purebilibili.core.store.ContentDisplaySettings.DYNAMIC_WARNING
+                )
+            }.collectAsStateWithLifecycle(initialValue = false)
+            if (showDispute) {
                 val disputeColors = resolveAccessibleContainerColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                     contentColor = AppContentColors.secondaryText(),
@@ -1061,6 +1202,7 @@ fun DynamicCardV2(
                             onLinkClick = onOpenLink,
                             desc = desc,
                             collapseWebLinks = isDetail,
+                            showWebLinkPreviews = !menuCapabilities.isPrivate,
                             onUserClick = onUserClick,
                             onTopicClick = onTopicClick,
                             onTopicKeywordClick = onTopicKeywordClick,
@@ -1207,6 +1349,7 @@ fun DynamicCardV2(
             val bangumiTarget = resolveArchiveBangumiTarget(pgc)
             VideoCardLarge(
                 archive = pgc,
+                sourceIdentity = bangumiTarget?.let { "bangumi_${it.seasonId}" } ?: pgc.bvid,
                 publishTs = author?.pub_ts ?: 0L,
                 cornerBadgeText = "番剧",
                 onClick = {
@@ -1385,6 +1528,7 @@ fun DynamicCardV2(
                                         onLinkClick = onOpenLink,
                                         desc = richBlockDesc,
                                         collapseWebLinks = isDetail,
+                                        showWebLinkPreviews = !menuCapabilities.isPrivate,
                                         onUserClick = onUserClick,
                                         onTopicClick = onTopicClick,
                                         onTopicKeywordClick = onTopicKeywordClick,
@@ -1493,10 +1637,10 @@ fun DynamicCardV2(
                                 } else {
                                     16f / 9f
                                 }
-                                val dividerRequest = remember(resolvedDividerPic.url) {
+                                val dividerRequest = remember(context, resolvedDividerPic.url) {
                                     coil3.request.ImageRequest.Builder(context)
                                         .data(resolvedDividerPic.url)
-                                        .httpHeaders(NetworkHeaders.Builder().set("Referer", "https://www.bilibili.com/").build())
+                                        .httpHeaders(DYNAMIC_BILIBILI_REFERER_HEADERS)
                                         .build()
                                 }
                                 if (expandOpusDetailImages) {
@@ -1537,10 +1681,10 @@ fun DynamicCardV2(
                                     4f / 3f
                                 }
                             }
-                            val imageRequest = remember(resolvedPic.url) {
+                            val imageRequest = remember(context, resolvedPic.url) {
                                 coil3.request.ImageRequest.Builder(context)
                                     .data(resolvedPic.url)
-                                    .httpHeaders(NetworkHeaders.Builder().set("Referer", "https://www.bilibili.com/").build())
+                                    .httpHeaders(DYNAMIC_BILIBILI_REFERER_HEADERS)
                                     .build()
                             }
                             if (expandOpusDetailImages) {
@@ -1634,6 +1778,7 @@ fun DynamicCardV2(
                         initialIndex = fullContentSelectedImageIndex,
                         sourceRect = thumbnailSourceAnchor?.rect,
                         sourceRects = thumbnailSourceAnchor?.galleryRects.orEmpty(),
+                        sourceKey = thumbnailSourceAnchor?.sourceKey,
                         sourceCornerRadiusDp = thumbnailSourceAnchor?.cornerRadiusDp
                             ?: resolveDrawGridCornerRadiusDp().toFloat(),
                         textContent = opusPreviewText,
@@ -1654,14 +1799,12 @@ fun DynamicCardV2(
                         } else {
                             4f / 3f
                         }
-                        val imageRequest = remember(pic.url) {
+                        val imageRequest = remember(context, pic.url) {
+                            val cacheKey = resolveImagePreviewPlaceholderCacheKey(pic.url) ?: pic.url
                             coil3.request.ImageRequest.Builder(context)
                                 .data(pic.url)
-                                .httpHeaders(
-                                    NetworkHeaders.Builder()
-                                        .set("Referer", "https://www.bilibili.com/")
-                                        .build()
-                                )
+                                .memoryCacheKey(cacheKey)
+                                .httpHeaders(DYNAMIC_BILIBILI_REFERER_HEADERS)
                                 .build()
                         }
                         PageAwareAsyncImage(
@@ -1680,14 +1823,16 @@ fun DynamicCardV2(
                                 .alpha(if (isImagePreviewSourceHidden(expandedImageSourceRect.value)) 0f else 1f)
                                 .appActionClickable(interactionSource = null, indication = null) {
                                     selectedImageIndex = index
+                                    val sourceKey = resolveImagePreviewPlaceholderCacheKey(pic.url)
                                     val anchor = expandedImageSourceRect.value?.let {
                                         ImagePreviewSourceAnchor(
                                             rect = it,
                                             cornerRadiusDp = opusExpandedImageCornerRadiusDp,
                                             galleryRects = opusExpandedSourceRects.toMap(),
+                                            sourceKey = sourceKey,
                                         )
                                     }
-                                    prepareImagePreviewSourceTransition(anchor?.rect)
+                                    prepareImagePreviewSourceTransition(anchor?.rect, sourceKey)
                                     sourceAnchor = anchor
                                 },
                             contentScale = ContentScale.FillWidth,
@@ -1739,6 +1884,7 @@ fun DynamicCardV2(
                         initialIndex = selectedImageIndex,
                         sourceRect = sourceAnchor?.rect,
                         sourceRects = sourceAnchor?.galleryRects.orEmpty(),
+                        sourceKey = sourceAnchor?.sourceKey,
                         sourceCornerRadiusDp = sourceAnchor?.cornerRadiusDp ?: if (expandOpusFallbackImages) {
                             AppShapes.containerCornerDp(ContainerLevel.Card).value
                         } else {
@@ -1806,6 +1952,7 @@ fun DynamicCardV2(
                         initialIndex = selectedImageIndex,
                         sourceRect = sourceAnchor?.rect,
                         sourceRects = sourceAnchor?.galleryRects.orEmpty(),
+                        sourceKey = sourceAnchor?.sourceKey,
                         sourceCornerRadiusDp = sourceAnchor?.cornerRadiusDp
                             ?: resolveDrawGridCornerRadiusDp().toFloat(),
                         textContent = articlePreviewText,
@@ -1849,6 +1996,7 @@ fun DynamicCardV2(
         content?.major?.live_rcmd?.let { liveRcmd ->
             LiveCard(
                 liveRcmd = liveRcmd,
+                modifier = Modifier.fillMaxWidth(),
                 onLiveClick = { roomId, title, uname ->
                     dispatchDynamicCardPrimaryAction(
                         action = DynamicCardPrimaryAction.OpenLive(roomId, title, uname),
@@ -1867,6 +2015,7 @@ fun DynamicCardV2(
         content?.major?.live?.let { live ->
             LiveMajorCard(
                 live = live,
+                modifier = Modifier.fillMaxWidth(),
                 onLiveClick = { roomId, title, uname ->
                     dispatchDynamicCardPrimaryAction(
                         action = DynamicCardPrimaryAction.OpenLive(roomId, title, uname),
@@ -1885,6 +2034,7 @@ fun DynamicCardV2(
         content?.major?.subscription_new?.live_rcmd?.let { liveRcmd ->
             LiveCard(
                 liveRcmd = liveRcmd,
+                modifier = Modifier.fillMaxWidth(),
                 onLiveClick = { roomId, title, uname ->
                     dispatchDynamicCardPrimaryAction(
                         action = DynamicCardPrimaryAction.OpenLive(roomId, title, uname),
@@ -1996,6 +2146,7 @@ fun DynamicCardV2(
                 gifImageLoader = gifImageLoader,
                 defaultPreviewTextVisible = dynamicPreviewTextVisible,
                 collapseWebLinks = isDetail,
+                showWebLinkPreviews = !menuCapabilities.isPrivate,
                 isDetail = isDetail,
             )
             Spacer(modifier = Modifier.height(AppSpacingTokens.Medium))
@@ -2079,11 +2230,15 @@ fun DynamicCardV2(
                     if (foldUsers.isNotEmpty()) {
                         Box(modifier = Modifier.height(22.dp)) {
                             foldUsers.forEachIndexed { index, user ->
-                                PageAwareAsyncImage(
-                                    model = coil3.request.ImageRequest.Builder(LocalContext.current)
+                                val foldFaceContext = LocalContext.current
+                                val foldFaceRequest = remember(foldFaceContext, user.face) {
+                                    coil3.request.ImageRequest.Builder(foldFaceContext)
                                         .data(user.face.let { if (it.startsWith("http://")) it.replace("http://", "https://") else it })
                                         .crossfade(true)
-                                        .build(),
+                                        .build()
+                                }
+                                PageAwareAsyncImage(
+                                    model = foldFaceRequest,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .offset(x = (index * 14).dp)
@@ -2175,7 +2330,7 @@ internal fun DynamicLinkCardSlot(
                     if (com.android.purebilibili.core.store.TokenManager.accountIdentity.value == account && session.complete(result)) {
                         if (feedbackActive.get() && visualWorkAllowed) {
                             result.onFailure { error ->
-                                android.widget.Toast.makeText(context, error.message ?: "预约操作失败", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context, error.toUserFriendlyMessage("预约操作失败"), android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -2374,6 +2529,7 @@ fun RichTextContent(
     overflow: TextOverflow = TextOverflow.Clip,
     extraEmoteUrlMap: Map<String, String> = emptyMap(),
     collapseWebLinks: Boolean = false,
+    showWebLinkPreviews: Boolean = false,
     onTextTap: (() -> Unit)? = null,
     onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = {},
 ) {
@@ -2388,48 +2544,64 @@ fun RichTextContent(
     val primaryColor = AppContentColors.accent()
     val textColor = AppContentColors.primaryText()
     // 原生链接分发：BasicText 在 Text 内部处理 LinkAnnotation 点击，不再依赖
-    // 外层 pointerInput 查表，与划选/卡片长按不再竞争。每次组合重建 dispatch
-    // 闭包以捕获最新回调，并作为 remember key 同步重建富文本。
-    val dispatchDynamicLink: (String) -> Unit = { payload ->
-        dispatchDynamicRichTextLinkPayload(
-            payload = payload,
-            context = context,
-            uriHandler = uriHandler,
-            scope = scope,
-            onUserClick = onUserClick,
-            onVoteClick = onVoteClick,
-            onTopicClick = onTopicClick,
-            onTopicKeywordClick = onTopicKeywordClick,
-            onVideoClick = onVideoClick,
-            onDynamicDetailClick = onDynamicDetailClick,
-            onBangumiClick = onBangumiClick,
-            onArticleClick = onArticleClick,
-            onLiveClick = onLiveClick,
-            onMusicClick = onMusicClick,
-            onLinkClick = onLinkClick,
-        )
+    // 外层 pointerInput 查表，与划选/卡片长按不再竞争。通过 rememberUpdatedState
+    // 持有最新回调并保持 LinkInteractionListener 实例稳定，避免每次重组重建富文本与文本重排。
+    val latestLinkHandler by rememberUpdatedState<(String) -> Unit> { payload ->
+        val tap = onTextTap
+        if (tap != null) {
+            tap()
+        } else {
+            dispatchDynamicRichTextLinkPayload(
+                payload = payload,
+                context = context,
+                uriHandler = uriHandler,
+                scope = scope,
+                onUserClick = onUserClick,
+                onVoteClick = onVoteClick,
+                onTopicClick = onTopicClick,
+                onTopicKeywordClick = onTopicKeywordClick,
+                onVideoClick = onVideoClick,
+                onDynamicDetailClick = onDynamicDetailClick,
+                onBangumiClick = onBangumiClick,
+                onArticleClick = onArticleClick,
+                onLiveClick = onLiveClick,
+                onMusicClick = onMusicClick,
+                onLinkClick = onLinkClick,
+            )
+        }
     }
-    val richText = remember(desc, primaryColor, textColor, catalogEmoteMap, extraEmoteUrlMap, dispatchDynamicLink, collapseWebLinks) {
+    val linkListener = remember {
+        LinkInteractionListener { link ->
+            latestLinkHandler((link as LinkAnnotation.Clickable).tag)
+        }
+    }
+    val richText = remember(desc, primaryColor, textColor, catalogEmoteMap, extraEmoteUrlMap, collapseWebLinks, linkListener) {
+        val mergedEmoteMap = if (extraEmoteUrlMap.isEmpty()) {
+            catalogEmoteMap
+        } else {
+            buildMap(catalogEmoteMap.size + extraEmoteUrlMap.size) {
+                putAll(catalogEmoteMap)
+                putAll(extraEmoteUrlMap)
+            }
+        }
         buildDynamicRichText(
             desc = desc,
             primaryColor = primaryColor,
             textColor = textColor,
-            extraEmoteUrlMap = buildMap {
-                putAll(catalogEmoteMap)
-                putAll(extraEmoteUrlMap)
-            },
-            linkListener = LinkInteractionListener { link ->
-                if (onTextTap != null) onTextTap()
-                else dispatchDynamicLink((link as LinkAnnotation.Clickable).tag)
-            },
+            extraEmoteUrlMap = mergedEmoteMap,
+            linkListener = linkListener,
             collapseWebLinks = collapseWebLinks,
         )
     }
     val annotatedText = richText.annotatedString
 
-    // 仅对实际用到的表情 id 建 InlineContent，避免整包表情占内存
-    val inlineContent = remember(richText.emojiUrlById) {
+    // 仅对实际用到的表情 id 建 InlineContent，并提前缓存 ImageRequest，避免每次重组重建请求
+    val inlineContent = remember(context, richText.emojiUrlById) {
         richText.emojiUrlById.mapValues { (_, iconUrl) ->
+            val emoteRequest = coil3.request.ImageRequest.Builder(context)
+                .data(iconUrl)
+                .crossfade(true)
+                .build()
             InlineTextContent(
                 Placeholder(
                     width = 1.4.em,
@@ -2438,10 +2610,7 @@ fun RichTextContent(
                 )
             ) {
                 PageAwareAsyncImage(
-                    model = coil3.request.ImageRequest.Builder(LocalContext.current)
-                        .data(iconUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = emoteRequest,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -2470,18 +2639,27 @@ fun RichTextContent(
             onTap = textTap?.let { { _: Offset -> latestBlankTapWithFeedback() } },
         )
     }
-    AppText(
+    PublicWebLinkText(
         text = annotatedText,
-        inlineContent = inlineContent,
-        fontSize = fontSize,
-        fontWeight = fontWeight,
-        lineHeight = lineHeight,
-        maxLines = maxLines,
-        overflow = overflow,
-        onTextLayout = onTextLayout,
-        color = textColor,
-        modifier = modifier.then(textGestureModifier)
-    )
+        enabled = showWebLinkPreviews,
+        resolveUrl = { (resolveDynamicRichTextLinkAction(it.tag) as? DynamicRichTextLinkAction.Url)?.url },
+    ) { previewModifier, onPreviewTextLayout ->
+        AppText(
+            text = annotatedText,
+            inlineContent = inlineContent,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            lineHeight = lineHeight,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = {
+                onTextLayout(it)
+                onPreviewTextLayout(it)
+            },
+            color = textColor,
+            modifier = modifier.then(textGestureModifier).then(previewModifier)
+        )
+    }
 
     if (showTextSelectionSheet) {
         TextSelectionBottomSheet(
@@ -2580,7 +2758,9 @@ private fun dispatchDynamicRichTextLinkPayload(
                         BilibiliNavigationTargetParser.resolve(rawUrl)
                     } else null
                 if (target != null) {
-                    val handled = if (target.hasCommentLocation) false else when (target) {
+                    val handled = if (target.hasCommentLocation ||
+                        (target is BilibiliNavigationTarget.Video && target.hasPlaybackLocation)
+                    ) false else when (target) {
                         is BilibiliNavigationTarget.Dynamic -> {
                             if (onDynamicDetailClick != null) {
                                 onDynamicDetailClick(target.dynamicId)
@@ -2619,6 +2799,8 @@ private fun dispatchDynamicRichTextLinkPayload(
                         }
                         // 文集交给宿主链接分发，保留文集身份进入对应页面。
                         is BilibiliNavigationTarget.ArticleCollection -> false
+                        is BilibiliNavigationTarget.Topic,
+                        is BilibiliNavigationTarget.FavoriteFolder -> false
                         is BilibiliNavigationTarget.PopularFeed -> false
                         is BilibiliNavigationTarget.CommentDetail -> false
                         is BilibiliNavigationTarget.Live -> {
@@ -2731,14 +2913,18 @@ private fun DynamicAuthorFace(
     faceSize: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val normalizedFace = faceUrl.let { if (it.startsWith("http://")) it.replace("http://", "https://") else it }
+    val context = LocalContext.current
+    val faceRequest = remember(context, faceUrl) {
+        val normalizedFace = if (faceUrl.startsWith("http://")) faceUrl.replace("http://", "https://") else faceUrl
+        coil3.request.ImageRequest.Builder(context)
+            .data(normalizedFace)
+            .crossfade(true)
+            .build()
+    }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Box(modifier = Modifier.size(faceSize)) {
             PageAwareAsyncImage(
-                model = coil3.request.ImageRequest.Builder(LocalContext.current)
-                    .data(normalizedFace)
-                    .crossfade(true)
-                    .build(),
+                model = faceRequest,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
@@ -2777,6 +2963,11 @@ fun DynamicCardCompact(
 
     val authorClickMid = remember(item) { resolveDynamicAuthorClickMid(item) }
 
+    val authorControl = authorClickMid?.let { mid ->
+        rememberSystemWindowNavigationControl(BiliPaiNavKey.Space(mid), AppShapes.container(ContainerLevel.Card)) {
+            onUserClick(mid)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2785,74 +2976,83 @@ fun DynamicCardCompact(
                 content?.major?.archive
                     ?.let(::resolveArchivePlayableBvid)
                     ?.let(onVideoClick)
-                    ?: authorClickMid?.let(onUserClick)
+                    ?: authorControl?.onClick?.invoke()
             }
             .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Medium),  //  优化间距
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 头像
-        if (author != null) {
-            DynamicAuthorFace(
-                faceUrl = author.face,
-                officialType = author.official_verify?.type,
-                vipStatus = author.vip?.status,
-                faceSize = AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.Medium,
-                modifier = Modifier
-                    .size(AppChromeSizeTokens.MinimumTouchTarget)
-                    .semantics { contentDescription = "查看${author.name}的个人主页" }
-                    .appActionClickable(enabled = authorClickMid != null) {
-                        authorClickMid?.let(onUserClick)
-                    },
-            )
-
-            Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
-        }
-
-        // 内容区
-        Column(modifier = Modifier.weight(1f)) {
-            // 用户名 + 时间
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AppText(
-                    author?.name ?: "",
-                    fontWeight = FontWeight.Medium,
-                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                    color = AppContentColors.primaryText(),
-                    maxLines = 1
+        Row(
+            modifier = Modifier.weight(1f).then(authorControl?.modifier ?: Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 头像
+            if (author != null) {
+                DynamicAuthorFace(
+                    faceUrl = author.face,
+                    officialType = author.official_verify?.type,
+                    vipStatus = author.vip?.status,
+                    faceSize = AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.Medium,
+                    modifier = Modifier
+                        .size(AppChromeSizeTokens.MinimumTouchTarget)
+                        .semantics { contentDescription = "查看${author.name}的个人主页" }
+                        .appActionClickable(enabled = authorClickMid != null) {
+                            authorControl?.onClick?.invoke()
+                        },
                 )
-                Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
-                AppText(
-                    author?.let {
-                        resolveDynamicAuthorTimeText(
-                            pubTime = it.pub_time,
-                            pubTs = it.pub_ts
-                        )
-                    }.orEmpty(),
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    color = AppContentColors.secondaryText().copy(0.5f)
-                )
+
+                Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
             }
 
-            Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
+            // 内容区
+            Column(modifier = Modifier.weight(1f)) {
+                // 用户名 + 时间
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppText(
+                        author?.name ?: "",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                        color = AppContentColors.primaryText(),
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
+                    AppText(
+                        author?.let {
+                            resolveDynamicAuthorTimeText(
+                                pubTime = it.pub_time,
+                                pubTs = it.pub_ts
+                            )
+                        }.orEmpty(),
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = AppContentColors.secondaryText().copy(0.5f)
+                    )
+                }
 
-            // 内容预览
-            AppText(
-                previewText,
-                fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                color = AppContentColors.secondaryText(),
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-            )
+                Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
+
+                // 内容预览
+                AppText(
+                    previewText,
+                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
         }
 
         // 封面缩略图（如果有视频）
         content?.major?.archive?.let { archive ->
+            val coverContext = LocalContext.current
+            val compactCoverRequest = remember(coverContext, archive.cover) {
+                coil3.request.ImageRequest.Builder(coverContext)
+                    .data(archive.cover.let { if (it.startsWith("http://")) it.replace("http://", "https://") else it })
+                    .crossfade(true)
+                    .build()
+            }
             Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
             PageAwareAsyncImage(
                 dimInDarkTheme = true,
-                model = coil3.request.ImageRequest.Builder(LocalContext.current)
-                    .data(archive.cover.let { if (it.startsWith("http://")) it.replace("http://", "https://") else it })
-                    .crossfade(true)
-                    .build(),
+                model = compactCoverRequest,
                 contentDescription = null,
                 modifier = Modifier
                     .size(width = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.DoubleExtraLarge, height = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Micro)
@@ -2862,3 +3062,6 @@ fun DynamicCardCompact(
         }
     }
 }
+
+private val DYNAMIC_BILIBILI_REFERER_HEADERS: NetworkHeaders =
+    NetworkHeaders.Builder().set("Referer", "https://www.bilibili.com/").build()

@@ -13,7 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -33,11 +33,12 @@ import androidx.compose.ui.graphics.takeOrElse
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.android.purebilibili.core.ui.AppIcons
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.rememberAppCommentIcon
 import com.android.purebilibili.core.ui.rememberAppDownloadIcon
 import com.android.purebilibili.core.ui.rememberAppShareIcon
@@ -186,9 +187,10 @@ fun ActionButtonsRow(
                 // 点赞状态未确认时不再渲染空图标占位：直接按“未点赞”的默认样式渲染，
                 // 图标/文案使用主题未激活色，状态回填后由 Crossfade 平滑切换。
                 // 这样首帧就是一个完整可读的按钮，避免空白→图标 pop-in 造成的闪烁。
+                val hideActionNumbers = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.focusViewingHideStatsEnabled
                 TripleProgressActionButton(
                     icon = if (isLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                    text = FormatUtils.formatStat(info.stat.like.toLong()),
+                    text = if (hideActionNumbers) "点赞" else FormatUtils.formatStat(info.stat.like.toLong()),
                     isActive = isLiked,
                     activeColor = activeColors.primaryAction,
                     progress = tripleProgress,
@@ -254,9 +256,10 @@ fun ActionButtonsRow(
                     .heightIn(min = 48.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val hideCoinNumber = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.focusViewingHideStatsEnabled
                 TripleProgressActionButton(
-                    icon = AppIcons.BiliCoin,
-                    text = FormatUtils.formatStat(info.stat.coin.toLong()),
+                    icon = ImageVector.vectorResource(R.drawable.ic_video_detail_coin_outline_24),
+                    text = if (hideCoinNumber) "投币" else FormatUtils.formatStat(info.stat.coin.toLong()),
                     isActive = coinCount > 0,
                     activeColor = activeColors.primaryAction,
                     progress = tripleProgress,
@@ -279,9 +282,10 @@ fun ActionButtonsRow(
                         .heightIn(min = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val hideCommentNumber = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.focusViewingHideStatsEnabled
                     BiliActionButton(
                         icon = rememberAppCommentIcon(),
-                        text = "评论 ${FormatUtils.formatStat(info.stat.reply.toLong())}",
+                        text = if (hideCommentNumber) "评论" else "评论 ${FormatUtils.formatStat(info.stat.reply.toLong())}",
                         isActive = false,
                         activeColor = activeColors.primaryAction,
                         onClick = onCommentClick,
@@ -297,9 +301,10 @@ fun ActionButtonsRow(
                     .heightIn(min = 48.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val hideFavNumber = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.focusViewingHideStatsEnabled
                 TripleProgressActionButton(
                     icon = if (isFavorited) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                    text = FormatUtils.formatStat(info.stat.favorite.toLong()),
+                    text = if (hideFavNumber) "收藏" else FormatUtils.formatStat(info.stat.favorite.toLong()),
                     isActive = isFavorited,
                     activeColor = activeColors.primaryAction,
                     progress = tripleProgress,
@@ -387,11 +392,6 @@ fun ActionButtonsRow(
             }
 
         }
-        if (com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED) {
-            com.android.purebilibili.feature.nearby.NearbyDevicesButton(
-                modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp),
-            )
-        }
     }
 }
 
@@ -440,7 +440,8 @@ private fun TripleProgressActionButton(
                 if (disableInternalClick) {
                     Modifier
                 } else {
-                    Modifier.combinedClickable(
+                    Modifier.appCombinedClickable(
+                        longPressScene = com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS,
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = feedbackClick,
@@ -528,11 +529,11 @@ private fun TripleLikeActionButton(
 
     // 长按进度状态
     var isLongPressing by remember { mutableStateOf(false) }
-    var longPressProgress by remember { mutableFloatStateOf(0f) }
     val progressDuration = 1500 // 1.5 秒
+    val latestOnProgressChange by rememberUpdatedState(onProgressChange)
 
     // 进度动画
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = if (isLongPressing) 1f else 0f,
         animationSpec = if (isLongPressing) {
             tween(durationMillis = progressDuration, easing = LinearEasing)
@@ -549,10 +550,13 @@ private fun TripleLikeActionButton(
         }
     )
 
-    LaunchedEffect(animatedProgress) {
-        longPressProgress = animatedProgress
-        onProgressChange(animatedProgress)
+    LaunchedEffect(animatedProgressState) {
+        snapshotFlow { animatedProgressState.value }.collect { progress ->
+            latestOnProgressChange(progress)
+        }
     }
+
+    val longPressProgress = animatedProgressState.value
 
     LaunchedEffect(isLongPressing) {
         if (isLongPressing) {
@@ -594,7 +598,7 @@ private fun TripleLikeActionButton(
             exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut()
         ) {
             TripleProgressIcon(
-                icon = AppIcons.BiliCoin,
+                icon = ImageVector.vectorResource(R.drawable.ic_video_detail_coin_outline_24),
                 text = coinCount,
                 progress = longPressProgress,
                 progressColor = AppContentColors.accent(),
@@ -724,20 +728,24 @@ internal fun BiliActionButton(
     val feedbackClick = appActionWithFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS, onClick)
     val interactionSource = remember { MutableInteractionSource() }
 
-    // Active state pulse animation
-    var shouldPulse by remember { mutableStateOf(false) }
-    val pulseScale by animateFloatAsState(
-        targetValue = if (enableActivePulse && shouldPulse) 1.2f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.4f,
-            stiffness = 400f
-        ),
-        label = "pulseScale",
-        finishedListener = { shouldPulse = false }
-    )
-
+    // Active state pulse animation: impulse-driven single spring cycle (no mid-air pause)
+    val pulseScale = remember { androidx.compose.animation.core.Animatable(1f) }
+    var wasActive by remember { mutableStateOf(isActive) }
     LaunchedEffect(isActive, enableActivePulse) {
-        if (enableActivePulse && isActive) shouldPulse = true
+        val activated = isActive && !wasActive
+        wasActive = isActive
+        if (!enableActivePulse) {
+            pulseScale.snapTo(1f)
+        } else if (activated) {
+            pulseScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.55f,
+                    stiffness = 700f,
+                ),
+                initialVelocity = 4.2f,
+            )
+        }
     }
 
     val inactiveTint = AppContentColors.secondaryText()
@@ -760,10 +768,11 @@ internal fun BiliActionButton(
             .heightIn(min = 48.dp)
             .appElasticPress(enabled = enabled, dragEnabled = onLongClick == null)
             .graphicsLayer {
-                scaleX = pulseScale
-                scaleY = pulseScale
+                scaleX = pulseScale.value
+                scaleY = pulseScale.value
             }
-            .combinedClickable(
+            .appCombinedClickable(
+                longPressScene = com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS,
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
@@ -816,22 +825,21 @@ fun ActionButton(
 
     val interactionSource = remember { MutableInteractionSource() }
 
-    // Heartbeat pulse animation - triggered when isActive becomes true
-    var shouldPulse by remember { mutableStateOf(false) }
-    val pulseScale by animateFloatAsState(
-        targetValue = if (shouldPulse) 1.3f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.35f,
-            stiffness = 300f
-        ),
-        label = "pulseScale",
-        finishedListener = { shouldPulse = false }
-    )
-
-    // Listen for isActive changes
+    // Heartbeat pulse animation - triggered only when transitioning from inactive to active
+    val pulseScale = remember { androidx.compose.animation.core.Animatable(1f) }
+    var wasActive by remember { mutableStateOf(isActive) }
     LaunchedEffect(isActive) {
-        if (isActive) {
-            shouldPulse = true
+        val activated = isActive && !wasActive
+        wasActive = isActive
+        if (activated) {
+            pulseScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.52f,
+                    stiffness = 650f,
+                ),
+                initialVelocity = 5.4f,
+            )
         }
     }
 
@@ -851,8 +859,8 @@ fun ActionButton(
             modifier = Modifier
                 .size(38.dp)
                 .graphicsLayer {
-                    scaleX = pulseScale
-                    scaleY = pulseScale
+                    scaleX = pulseScale.value
+                    scaleY = pulseScale.value
                 }
                 .clip(CircleShape)
                 .background(resolvedIconColor.copy(alpha = if (isDark) 0.15f else 0.1f)),

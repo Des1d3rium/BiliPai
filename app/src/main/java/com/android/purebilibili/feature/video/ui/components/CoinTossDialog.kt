@@ -12,7 +12,7 @@ import com.android.purebilibili.core.ui.components.AppHorizontalPager as Horizon
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
@@ -31,7 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.android.purebilibili.core.ui.AppPredictiveDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -51,7 +51,7 @@ import kotlin.math.abs
 
 private val coinWithLikePreference = booleanPreferencesKey("coin_with_like")
 
-/** 非女仆投币弹层；单次动作受对话框可见性、窗口焦点、前台状态与系统动效设置控制。 */
+/** 投币弹层；单次动作受对话框可见性、窗口焦点、前台状态与系统动效设置控制。 */
 @Composable
 internal fun CoinTossDialog(
     currentCoinCount: Int,
@@ -168,7 +168,7 @@ internal fun CoinTossDialog(
             if (!paying && !closing && page in 0 until pager.pageCount) {
                 scope.launch {
                     if (latestActive) pager.animateScrollToPage(
-                        page, animationSpec = tween(200, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)),
+                        page, animationSpec = tween(200, easing = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEase),
                     ) else pager.scrollToPage(page)
                 }
             }

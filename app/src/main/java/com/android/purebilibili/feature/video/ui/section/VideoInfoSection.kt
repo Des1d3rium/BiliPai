@@ -1,6 +1,7 @@
 // File: feature/video/ui/section/VideoInfoSection.kt
 package com.android.purebilibili.feature.video.ui.section
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.components.rememberFollowActionWithConfirmation
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -18,14 +19,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -40,8 +44,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -49,11 +55,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -107,6 +119,7 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.feature.web.PublicWebLinkText
 
 private val useMiuixSpring: Boolean
     @Composable get() = com.android.purebilibili.core.theme.LocalAppUiStyle.current ==
@@ -316,7 +329,7 @@ fun VideoTitleSection(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
     ) {
         // Title row (expandable)
         Row(
@@ -440,11 +453,67 @@ fun VideoDetailSponsorLabelChip(
     }
 }
 
+@Composable
+private fun VideoTitleWithInlineSponsor(
+    title: String,
+    label: String,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+) {
+    val titleStyle = MaterialTheme.typography.titleMedium
+    val titleColor = AppContentColors.primaryText()
+    SubcomposeLayout(modifier) { constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val badge = subcompose("badge") {
+            DisableSelection {
+                VideoDetailSponsorLabelChip(label, modifier = Modifier.padding(top = 2.dp))
+            }
+        }.single().measure(loose)
+        val inlineIndent = badge.width + 6.dp.roundToPx()
+        // 预留至少约三个全宽字的空间，窄窗口和大字号下将徽标放到标题上方。
+        val inline = title.isNotEmpty() && constraints.maxWidth - inlineIndent >= titleStyle.fontSize.toPx() * 3
+        val titleTop = if (inline) 0 else badge.height
+        val titleText = buildAnnotatedString {
+            append(title)
+            if (inline) {
+                val firstParagraphEnd = title.indexOf('\n').let { if (it < 0) title.length else it + 1 }
+                addStyle(
+                    ParagraphStyle(
+                        textIndent = TextIndent(firstLine = inlineIndent.toDp().toSp()),
+                        textDirection = if (layoutDirection == LayoutDirection.Rtl) TextDirection.Rtl else TextDirection.Ltr,
+                    ),
+                    start = 0,
+                    end = firstParagraphEnd,
+                )
+            }
+        }
+        val heading = subcompose("title") {
+            AppText(
+                text = titleText,
+                style = titleStyle,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+                color = titleColor,
+                tapToCopyEnabled = false,
+            )
+        }.single().measure(loose.offset(vertical = -titleTop))
+        layout(
+            width = constraints.constrainWidth(maxOf(badge.width, heading.width)),
+            height = constraints.constrainHeight(maxOf(badge.height, titleTop + heading.height)),
+        ) {
+            heading.placeRelative(0, titleTop)
+            badge.placeRelative(0, 0)
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun VideoTitleWithDesc(
     info: ViewInfo,
     videoTags: List<VideoTag> = emptyList(),  //  视频标签
+    bgmList: List<BgmInfo> = emptyList(),
     onlineCount: String = "",
     showOnlineCount: Boolean = true,
     transitionEnabled: Boolean = false,  // 🔗 共享元素过渡开关
@@ -471,6 +540,9 @@ fun VideoTitleWithDesc(
     val argueMsgShown by com.android.purebilibili.core.store.SettingsManager
         .getVideoArgueMsgShown(context)
         .collectAsStateWithLifecycle(initialValue = true)
+    val showDetailBgm by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getVideoDetailBgmVisible(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
     // 展开状态改为“用户意图优先”：用户手动切换过之后，晚到的描述/标签数据不再重置它。
     // 原实现把 videoTags.size 放进 remember 的 key，标签异步回填时会重算初始值，
     // 既会覆盖用户的手动收起，也会让标签区重新播放展开动画并下推下方内容。
@@ -592,175 +664,28 @@ fun VideoTitleWithDesc(
                 }
             }
 
-            if (sponsorLabel.isNotBlank() && !stackSponsorLabel) {
-                VideoDetailSponsorLabelChip(
-                    label = sponsorLabel,
-                    modifier = Modifier.padding(end = 6.dp, top = 2.dp)
-                )
-            }
             SelectionContainer(modifier = Modifier.weight(1f)) {
-                AppText(
-                    text = info.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    // PiliPlus 同款：收起时 2 行省略，展开后全文。
-                    maxLines = if (expanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    color = AppContentColors.primaryText(),
-                    modifier = titleModifier,
-                    tapToCopyEnabled = false,
-                )
-            }
-        }
-
-        val argueMsg = info.argueInfo?.argueMsg.orEmpty()
-        val noReprint = info.rights.noReprint == 1
-        val inlineDeclarations = argueMsgShown && (argueMsg.isNotBlank() || noReprint) &&
-            !expanded && videoBadges.isEmpty() && info.honorReply?.honor.isNullOrEmpty()
-
-        // Stats row：PiliPlus 同款单行统计，AI/笔记入口浮于行尾，不占统计宽度。
-        Box(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    onClickLabel = if (expanded) "收起简介" else "展开简介",
-                    onClick = toggleExpanded,
-                ),
-        ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Stats Row split for shared element transitions
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Views
-                var viewsModifier = Modifier.wrapContentSize()
-                if (metadataSharedEnabled) {
-                    with(requireNotNull(sharedTransitionScope)) {
-                        viewsModifier = viewsModifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(
-                                key = com.android.purebilibili.core.ui.transition.videoViewsSharedElementKey(
-                                    info.bvid,
-                                    sourceRoute = sourceRouteForSharedElement
-                                )
-                            ),
-                            animatedVisibilityScope = requireNotNull(animatedVisibilityScope),
-                            boundsTransform = { initialBounds, targetBounds ->
-                                videoMetadataSharedElementBoundsTransformSpec(
-                                    motion = metadataSharedTransitionMotionSpec,
-                                    initialBounds = initialBounds,
-                                    targetBounds = targetBounds
-                                )
-                            }
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = viewsModifier) {
-                    AppIcon(
-                        imageVector = Icons.Outlined.PlayCircleOutline,
-                        contentDescription = null,
-                        tint = AppContentColors.secondaryText(),
-                        modifier = Modifier.size(13.dp)
+                val titleMaxLines = if (expanded) Int.MAX_VALUE else 2
+                if (sponsorLabel.isNotBlank() && !stackSponsorLabel) {
+                    VideoTitleWithInlineSponsor(
+                        title = info.title,
+                        label = sponsorLabel,
+                        maxLines = titleMaxLines,
+                        modifier = titleModifier,
                     )
-                    Spacer(Modifier.width(2.dp))
-                    AppText(
-                        text = FormatUtils.formatStat(info.stat.view.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-
-                Spacer(Modifier.width(10.dp))
-
-                // Danmaku
-                var danmakuModifier = Modifier.wrapContentSize()
-                if (metadataSharedEnabled) {
-                    with(requireNotNull(sharedTransitionScope)) {
-                        danmakuModifier = danmakuModifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(
-                                key = com.android.purebilibili.core.ui.transition.videoDanmakuSharedElementKey(
-                                    info.bvid,
-                                    sourceRoute = sourceRouteForSharedElement
-                                )
-                            ),
-                            animatedVisibilityScope = requireNotNull(animatedVisibilityScope),
-                            boundsTransform = { initialBounds, targetBounds ->
-                                videoMetadataSharedElementBoundsTransformSpec(
-                                    motion = metadataSharedTransitionMotionSpec,
-                                    initialBounds = initialBounds,
-                                    targetBounds = targetBounds
-                                )
-                            }
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = danmakuModifier) {
-                    AppIcon(
-                        imageVector = Icons.Outlined.Subtitles,
-                        contentDescription = null,
-                        tint = AppContentColors.secondaryText(),
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    AppText(
-                        text = FormatUtils.formatStat(info.stat.danmaku.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-
-            }
-            if (publishTimeRowText.isNotBlank()) {
-                if (emphasizePublishTime) {
-                    AppSurface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                        shape = com.android.purebilibili.core.ui.AppShapes.container(
-                            com.android.purebilibili.core.ui.ContainerLevel.Field
-                        )
-                    ) {
-                        AppText(
-                            text = publishTimeRowText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = AppContentColors.secondaryText(),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
                 } else {
                     AppText(
-                        text = fullPublishTimeText.ifBlank { publishTimeRowText },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText(),
-                        maxLines = 1
+                        text = info.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = titleMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        color = AppContentColors.primaryText(),
+                        modifier = titleModifier,
+                        tapToCopyEnabled = false,
                     )
                 }
             }
-            if (onlineCountText.isNotBlank()) {
-                AppText(
-                    text = onlineCountText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppContentColors.accent().copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (inlineDeclarations) {
-            Spacer(Modifier.height(4.dp))
-            if (argueMsg.isNotBlank()) VideoArgueMsgRow(argueMsg = argueMsg)
-            if (argueMsg.isNotBlank() && noReprint) Spacer(Modifier.height(2.dp))
-            if (noReprint) VideoArgueMsgRow(argueMsg = "未经作者授权，请勿转载")
-        }
-        }
-        // PiliPlus 同款：AI/笔记入口浮于统计行右上，不参与统计区高度测量，避免撑出空白。
-        Box(
-            modifier = Modifier.matchParentSize(),
-            contentAlignment = Alignment.TopEnd
-        ) {
-            trailingStatsContent?.invoke()
-        }
         }
 
         // 视频荣誉徽标(全站排行榜/每周必看/入站必刷/热门):可点击跳转对应榜单页
@@ -780,42 +705,217 @@ fun VideoTitleWithDesc(
                 Triple(honor, text, jumpUrl)
             }
         }
-        // 内容属性与榜单荣誉共用流式标签区，空间不足时自动换行。
-        // UP 主声明与禁止转载以非交互项并入同一流式行，避免各自独占整行。
-        val showDeclarationRows = !inlineDeclarations && argueMsgShown && (argueMsg.isNotBlank() || noReprint)
-        if (videoBadges.isNotEmpty() || honorChips.isNotEmpty() || showDeclarationRows) {
-            Spacer(Modifier.height(if (videoBadges.isNotEmpty() || honorChips.isNotEmpty()) 6.dp else 3.dp))
+
+        val argueMsg = info.argueInfo?.argueMsg.orEmpty()
+        val noReprint = info.rights.noReprint == 1
+        // 各材质及展开状态共用：无标签时声明紧跟统计文字，不被右侧工具按钮撑开。
+        val inlineDeclarations = argueMsgShown && (argueMsg.isNotBlank() || noReprint) &&
+            videoBadges.isEmpty() && honorChips.isEmpty()
+
+        // 各材质共用：在线人数紧跟发布时间，作为同一组参与流式测量。
+        // AI/笔记独立占据统计区右侧，不能覆盖文字；窄窗口可将时间与人数整组换行。
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        onClickLabel = if (expanded) "收起简介" else "展开简介",
+                        onClick = toggleExpanded,
+                    ),
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    // Stats Row split for shared element transitions
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Views
+                        var viewsModifier = Modifier.wrapContentSize()
+                        if (metadataSharedEnabled) {
+                            with(requireNotNull(sharedTransitionScope)) {
+                                viewsModifier = viewsModifier.sharedBounds(
+                                    sharedContentState = rememberSharedContentState(
+                                        key = com.android.purebilibili.core.ui.transition.videoViewsSharedElementKey(
+                                            info.bvid,
+                                            sourceRoute = sourceRouteForSharedElement
+                                        )
+                                    ),
+                                    animatedVisibilityScope = requireNotNull(animatedVisibilityScope),
+                                    boundsTransform = { initialBounds, targetBounds ->
+                                        videoMetadataSharedElementBoundsTransformSpec(
+                                            motion = metadataSharedTransitionMotionSpec,
+                                            initialBounds = initialBounds,
+                                            targetBounds = targetBounds
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        if (!com.android.purebilibili.core.ui.LocalAppThemeConfig.current.focusViewingHideStatsEnabled) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = viewsModifier) {
+                            AppIcon(
+                                imageVector = Icons.Outlined.PlayCircleOutline,
+                                contentDescription = null,
+                                tint = AppContentColors.secondaryText(),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            AppText(
+                                text = FormatUtils.formatStat(info.stat.view.toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AppContentColors.secondaryText()
+                            )
+                        }
+
+                        Spacer(Modifier.width(10.dp))
+
+                        // Danmaku
+                        var danmakuModifier = Modifier.wrapContentSize()
+                        if (metadataSharedEnabled) {
+                            with(requireNotNull(sharedTransitionScope)) {
+                                danmakuModifier = danmakuModifier.sharedBounds(
+                                    sharedContentState = rememberSharedContentState(
+                                        key = com.android.purebilibili.core.ui.transition.videoDanmakuSharedElementKey(
+                                            info.bvid,
+                                            sourceRoute = sourceRouteForSharedElement
+                                        )
+                                    ),
+                                    animatedVisibilityScope = requireNotNull(animatedVisibilityScope),
+                                    boundsTransform = { initialBounds, targetBounds ->
+                                        videoMetadataSharedElementBoundsTransformSpec(
+                                            motion = metadataSharedTransitionMotionSpec,
+                                            initialBounds = initialBounds,
+                                            targetBounds = targetBounds
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = danmakuModifier) {
+                            AppIcon(
+                                imageVector = Icons.Outlined.Subtitles,
+                                contentDescription = null,
+                                tint = AppContentColors.secondaryText(),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            AppText(
+                                text = FormatUtils.formatStat(info.stat.danmaku.toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AppContentColors.secondaryText()
+                            )
+                        }
+                        }
+
+                    }
+                    if (publishTimeRowText.isNotBlank() || onlineCountText.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.width(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (publishTimeRowText.isNotBlank()) {
+                                Box(Modifier.weight(1f, fill = false)) {
+                                    if (emphasizePublishTime) {
+                                        AppSurface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                                            shape = com.android.purebilibili.core.ui.AppShapes.container(
+                                                com.android.purebilibili.core.ui.ContainerLevel.Field
+                                            )
+                                        ) {
+                                            AppText(
+                                                text = publishTimeRowText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = AppContentColors.secondaryText(),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    } else {
+                                        AppText(
+                                            text = fullPublishTimeText.ifBlank { publishTimeRowText },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AppContentColors.secondaryText(),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            if (onlineCountText.isNotBlank()) {
+                                AppText(
+                                    text = onlineCountText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppContentColors.accent().copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (inlineDeclarations) {
+                    // 声明紧跟统计信息，各材质共用与独立声明区一致的行间距。
+                    Spacer(Modifier.height(3.dp))
+                    if (argueMsg.isNotBlank()) VideoArgueMsgRow(argueMsg = argueMsg)
+                    if (argueMsg.isNotBlank() && noReprint) Spacer(Modifier.height(2.dp))
+                    if (noReprint) VideoArgueMsgRow(argueMsg = "未经作者授权，请勿转载")
+                }
+            }
+            if (trailingStatsContent != null) {
+                Box { trailingStatsContent() }
+            }
+        }
+
+        // 语义分层：1) 荣誉与属性徽标独立成流式行，避免被声明文字挤断换行；2) 声明区沉底弱化左对齐展示。
+        if (honorChips.isNotEmpty() || videoBadges.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
             androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                videoBadges.forEach { badge ->
-                    VideoDetailBadgeChip(
-                        text = badge,
-                    )
-                }
                 honorChips.forEach { (_, text, jumpUrl) ->
                     VideoHonorChip(
                         text = text,
                         onClick = { onDescriptionUrlClick?.invoke(jumpUrl) },
                     )
                 }
-                if (showDeclarationRows) {
-                    if (argueMsg.isNotBlank()) {
-                        VideoArgueMsgRow(argueMsg = argueMsg, modifier = Modifier.align(Alignment.CenterVertically))
-                    }
-                    if (noReprint) {
-                        VideoArgueMsgRow(
-                            argueMsg = "未经作者授权，请勿转载",
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        )
-                    }
+                videoBadges.forEach { badge ->
+                    VideoDetailBadgeChip(
+                        text = badge,
+                    )
+                }
+            }
+        }
+        val showDeclarationRows = !inlineDeclarations && argueMsgShown && (argueMsg.isNotBlank() || noReprint)
+        if (showDeclarationRows) {
+            Spacer(Modifier.height(5.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (argueMsg.isNotBlank()) {
+                    VideoArgueMsgRow(argueMsg = argueMsg)
+                }
+                if (noReprint) {
+                    VideoArgueMsgRow(argueMsg = "未经作者授权，请勿转载")
                 }
             }
         }
 
-        // BGM 不再单独成卡：与 PiliPlus 一致，通过标签流中的 BGM 标签进入音乐详情。
+        if (showDetailBgm && bgmList.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            InlineBgmSection(
+                bgmList = bgmList,
+                onBgmClick = onBgmClick,
+            )
+        }
 
         if (showDescriptionAndTags) {
             VideoDescriptionAndTags(
@@ -846,6 +946,12 @@ fun VideoDescriptionAndTags(
     onTagClick: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val showDetailBgm by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getVideoDetailBgmVisible(context)
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val visibleVideoTags = remember(videoTags, showDetailBgm) {
+        filterVideoDetailTags(videoTags = videoTags, showBgm = showDetailBgm)
+    }
     Column(modifier = modifier) {
         //  BV 号 - PiliPlus 同款：展开后独占一行，位于简介之前，点击复制
         androidx.compose.animation.AnimatedVisibility(
@@ -916,21 +1022,28 @@ fun VideoDescriptionAndTags(
                 // 原生链接分发：链接点击在 Text 内部处理，与划选（SelectionContainer）
                 // 和外层手势不再竞争，恢复无条件划选容器。
                 SelectionContainer {
-                    AppText(
+                    PublicWebLinkText(
                         text = descriptionText,
-                        maxLines = if (expanded || !showCollapsedPreview) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText(),
-                        modifier = descriptionModifier
-                    )
+                        enabled = expanded || !showCollapsedPreview,
+                        resolveUrl = { it.tag },
+                    ) { previewModifier, onPreviewTextLayout ->
+                        AppText(
+                            text = descriptionText,
+                            maxLines = if (expanded || !showCollapsedPreview) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
+                            onTextLayout = onPreviewTextLayout,
+                            modifier = descriptionModifier.then(previewModifier)
+                        )
+                    }
                 }
             }
         }
 
         //  Tags - 默认隐藏，展开后显示
         androidx.compose.animation.AnimatedVisibility(
-            visible = (expanded || showCollapsedPreview) && videoTags.isNotEmpty(),
+            visible = (expanded || showCollapsedPreview) && visibleVideoTags.isNotEmpty(),
             enter = if (animateLayout) {
                 folmeExpandEnterTransition(useMiuixSpring)
             } else {
@@ -958,14 +1071,23 @@ fun VideoDescriptionAndTags(
                         horizontalArrangement = Arrangement.spacedBy(tagMetrics.itemSpacingHorizontal),
                         verticalArrangement = Arrangement.spacedBy(tagMetrics.itemSpacingVertical)
                     ) {
-                        videoTags.forEach { tag ->
-                            com.android.purebilibili.core.ui.components.AppTagChip(
-                                label = if (tag.tag_type == "bgm") tag.tag_name.replaceFirst("发现", "♫ BGM：") else tag.tag_name,
+                        visibleVideoTags.forEach { tag ->
+                            val bgm = remember(tag) { resolveBgmTagInfo(tag) }
+                            val tagControl = com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl(
+                                target = if (bgm != null) {
+                                    com.android.purebilibili.navigation3.BiliPaiNavKey.BgmDetail(bgm.musicId)
+                                } else {
+                                    com.android.purebilibili.navigation3.BiliPaiNavKey.Search(tag.tag_name)
+                                },
+                                shape = RoundedCornerShape(50),
                                 onClick = {
-                                    val bgm = resolveBgmTagInfo(tag)
                                     if (bgm != null) onBgmClick(bgm) else onTagClick(tag.tag_name)
                                 },
-                                modifier = Modifier.copyOnLongPress(tag.tag_name, "标签"),
+                            )
+                            com.android.purebilibili.core.ui.components.AppTagChip(
+                                label = if (tag.tag_type == "bgm") tag.tag_name.replaceFirst("发现", "♫ BGM：") else tag.tag_name,
+                                onClick = tagControl.onClick,
+                                modifier = tagControl.modifier.copyOnLongPress(tag.tag_name, "标签"),
                                 size = videoTagSize,
                             )
                         }
@@ -982,64 +1104,77 @@ private fun VideoDetailBadgeChip(
 ) {
     VideoInfoChip(
         text = text,
-        containerColor = AppSurfaceTokens.primaryContainer(),
-        contentColor = AppSurfaceTokens.onPrimaryContainer(),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        contentColor = AppContentColors.secondaryText(),
+        fontWeight = FontWeight.Normal,
+        horizontalPadding = 6.dp,
+        verticalPadding = 2.5.dp,
     )
 }
 
 /**
  * UP 主视频声明行：
- * error_outline 小图标 + 12sp 次要色文本,如"虚构演绎,请勿过度解读"。
+ * 12dp 线性图标 + 弱化次要色文本，独立沉底，不与荣誉/属性胶囊混排。
  */
 @Composable
 private fun VideoArgueMsgRow(argueMsg: String, modifier: Modifier = Modifier) {
+    val mutedColor = AppContentColors.secondaryText().copy(alpha = 0.78f)
     Row(
         modifier = modifier,
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)
     ) {
-        androidx.compose.material3.Icon(
+        AppIcon(
             imageVector = Icons.Outlined.ErrorOutline,
             contentDescription = null,
-            tint = AppContentColors.secondaryText(),
-            modifier = Modifier.size(13.dp)
+            tint = mutedColor,
+            modifier = Modifier.size(12.dp)
         )
         AppText(
             text = argueMsg,
             style = MaterialTheme.typography.labelSmall,
-            color = AppContentColors.secondaryText()
+            color = mutedColor
         )
     }
 }
 
 /**
  * 视频荣誉徽标(全站排行榜最高第N名/每周必看等):
- * 着色小胶囊,有跳转链接时可点击,走通用的 B 站链接路由进入对应原生榜单页面。
+ * 低饱和主题色胶囊 + 尾部轻量箭头暗示可点击跳转对应原生榜单页。
  */
 @Composable
 private fun VideoHonorChip(
     text: String,
     onClick: (() -> Unit)? = null
 ) {
+    val accent = AppContentColors.accent()
     VideoInfoChip(
         text = text,
-        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        containerColor = accent.copy(alpha = 0.12f),
+        contentColor = accent,
+        fontWeight = FontWeight.Medium,
+        horizontalPadding = 7.dp,
+        verticalPadding = 2.5.dp,
+        showChevron = onClick != null,
         onClick = onClick,
     )
 }
 
-/** 标签共享字形、内边距与圆角；PiliPlus 同款紧凑尺寸，不做额外触控槽位，避免信息区出现大片空白。 */
+/** 标签共享字形、内边距与圆角；三材质各自遵循原生圆角，不借改共享尺寸补偿液态玻璃。 */
 @Composable
 private fun VideoInfoChip(
     text: String,
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
+    fontWeight: FontWeight = FontWeight.Medium,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 7.dp,
+    verticalPadding: androidx.compose.ui.unit.Dp = 2.5.dp,
+    showChevron: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val shape = when (LocalAppUiStyle.current) {
-        AppUiStyle.MATERIAL3 -> MaterialTheme.shapes.small
+        AppUiStyle.MATERIAL3 -> MaterialTheme.shapes.extraSmall
         AppUiStyle.MIUIX -> AppShapes.container(ContainerLevel.Tag)
     }
     Box(
@@ -1048,14 +1183,33 @@ private fun VideoInfoChip(
         contentAlignment = Alignment.Center,
     ) {
         AppSurface(shape = shape, color = containerColor, contentColor = contentColor) {
-            AppText(
-                text = text,
-                color = contentColor,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(
+                    start = horizontalPadding,
+                    end = if (showChevron) (horizontalPadding - 2.dp).coerceAtLeast(4.dp) else horizontalPadding,
+                    top = verticalPadding,
+                    bottom = verticalPadding,
+                ),
+            ) {
+                AppText(
+                    text = text,
+                    color = contentColor,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = fontWeight,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (showChevron) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = contentColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1087,6 +1241,21 @@ fun UpInfoSection(
         .collectAsStateWithLifecycle(
             initialValue = com.android.purebilibili.core.store.PlayerControlVisibilitySettings()
         )
+    if (shouldShowCreatorTeamSection(info)) {
+        CreatorTeamSection(
+            staff = remember(info.owner, info.staff) { resolveCreatorTeamMembers(info) },
+            ownerMid = info.owner.mid,
+            ownerFollowing = isFollowing,
+            ownerFollowStatusKnown = followStatusKnown,
+            showOwnerFollow = playerControlVisibility.showFollowButton,
+            onOwnerFollowClick = onFollowClick,
+            onMemberClick = onUpClick,
+            horizontalPadding = horizontalPadding,
+            modifier = modifier,
+            trailingContent = trailingContent,
+        )
+        return
+    }
     //  尝试获取共享元素作用域
     val sharedTransitionScope = com.android.purebilibili.core.ui.LocalSharedTransitionScope.current
     val animatedVisibilityScope = com.android.purebilibili.core.ui.LocalAnimatedVisibilityScope.current
@@ -1125,9 +1294,15 @@ fun UpInfoSection(
     BoxWithConstraints(modifier = modifier) {
         val isCompact = maxWidth.isSpecified && shouldUseCompactUpInfoLayout(maxWidth.value.toInt())
 
+        val ownerControl = rememberSystemWindowNavigationControl(
+            BiliPaiNavKey.Space(info.owner.mid),
+            AppShapes.container(ContainerLevel.Card),
+            onClick = { onUpClick(info.owner.mid) },
+        )
+        val avatarSize = if (isCompact) 32.dp else 35.dp
+        val avatarGap = 10.dp
         val avatarContent: @Composable () -> Unit = {
             if (showOwnerAvatar) {
-                val avatarSize = if (isCompact) 32.dp else 35.dp
                 var sharedFaceModifier: Modifier = Modifier
                 if (metadataSharedEnabled) {
                     with(requireNotNull(sharedTransitionScope)) {
@@ -1217,13 +1392,15 @@ fun UpInfoSection(
 
                 if (showInlineOwnerIdentity) {
                     if (info.owner.face.isNotBlank()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(FormatUtils.fixImageUrl(
-                                    info.owner.face
-                                ))
+                        val ownerFaceContext = LocalContext.current
+                        val ownerFaceRequest = remember(ownerFaceContext, info.owner.face) {
+                            ImageRequest.Builder(ownerFaceContext)
+                                .data(FormatUtils.fixImageUrl(info.owner.face))
                                 .crossfade(false)
-                                .build(),
+                                .build()
+                        }
+                        AsyncImage(
+                            model = ownerFaceRequest,
                             contentDescription = "UP主头像",
                             modifier = Modifier
                                 .padding(horizontal = 2.dp)
@@ -1367,84 +1544,56 @@ fun UpInfoSection(
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (isCompact) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onUpClick(info.owner.mid) }
-                        .padding(horizontal = horizontalPadding, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    avatarContent()
-
-                    Spacer(Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        upNameContent(Modifier.fillMaxWidth())
-
-                        if (upStatsLabels.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            OwnerStatsRow(labels = upStatsLabels)
-                        }
-
-                        if (playerControlVisibility.showFollowButton || trailingContent != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (playerControlVisibility.showFollowButton) {
-                                    followButtonContent()
-                                }
-                                if (trailingContent != null) {
-                                    trailingContent()
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onUpClick(info.owner.mid) }
-                        .padding(horizontal = horizontalPadding, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    avatarContent()
-
-                    Spacer(Modifier.width(10.dp))
-
-                    // UP owner name row
-                    Column(modifier = Modifier.weight(1f)) {
-                        upNameContent(Modifier)
-                        if (upStatsLabels.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            OwnerStatsRow(labels = upStatsLabels)
-                        }
-                    }
-
-                    if (playerControlVisibility.showFollowButton) {
-                        followButtonContent()
-                    }
-                    if (trailingContent != null) {
-                        if (playerControlVisibility.showFollowButton) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        trailingContent()
+        val ownerIdentity: @Composable (Modifier) -> Unit = { identityModifier ->
+            // 空间入口取整组作者信息，右侧或下方的独立操作仍各自响应点击。
+            Row(
+                modifier = identityModifier.then(ownerControl.modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                avatarContent()
+                Spacer(Modifier.width(avatarGap))
+                Column(modifier = Modifier.weight(1f)) {
+                    upNameContent(if (isCompact) Modifier.fillMaxWidth() else Modifier)
+                    if (upStatsLabels.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        OwnerStatsRow(labels = upStatsLabels)
                     }
                 }
             }
-            if (shouldShowCreatorTeamSection(info)) {
-                CreatorTeamSection(
-                    staff = info.staff,
-                    ownerMid = info.owner.mid,
-                    onMemberClick = onUpClick
-                )
+        }
+
+        val ownerRowModifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = ownerControl.onClick)
+            .padding(horizontal = horizontalPadding, vertical = 4.dp)
+        if (isCompact) {
+            Column(modifier = ownerRowModifier) {
+                ownerIdentity(Modifier.fillMaxWidth())
+                if (playerControlVisibility.showFollowButton || trailingContent != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.padding(start = avatarGap + (if (showOwnerAvatar) avatarSize else 0.dp)),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (playerControlVisibility.showFollowButton) followButtonContent()
+                        trailingContent?.invoke(this)
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = ownerRowModifier,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ownerIdentity(Modifier.weight(1f))
+                if (playerControlVisibility.showFollowButton) followButtonContent()
+                if (trailingContent != null) {
+                    if (playerControlVisibility.showFollowButton) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    trailingContent()
+                }
             }
         }
     }
@@ -1454,7 +1603,14 @@ fun UpInfoSection(
 private fun CreatorTeamSection(
     staff: List<VideoStaff>,
     ownerMid: Long,
-    onMemberClick: (Long) -> Unit
+    ownerFollowing: Boolean,
+    ownerFollowStatusKnown: Boolean,
+    showOwnerFollow: Boolean,
+    onOwnerFollowClick: () -> Unit,
+    onMemberClick: (Long) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     if (staff.isEmpty()) return
     // 每个成员的关注状态:null=查询中;经 followStateChanges 与全局动作同步。
@@ -1475,9 +1631,9 @@ private fun CreatorTeamSection(
     }
     val scope = rememberCoroutineScope()
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            .padding(start = horizontalPadding, end = horizontalPadding, bottom = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1495,6 +1651,10 @@ private fun CreatorTeamSection(
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
+            if (trailingContent != null) {
+                Spacer(Modifier.width(8.dp))
+                trailingContent()
+            }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Row(
@@ -1506,10 +1666,11 @@ private fun CreatorTeamSection(
             staff.forEach { member ->
                 CreatorTeamMemberChip(
                     member = member,
-                    showFollow = member.mid > 0L && member.mid != ownerMid,
-                    isFollowing = followStates[member.mid] ?: false,
+                    showFollow = member.mid > 0L && (member.mid != ownerMid || showOwnerFollow),
+                    followEnabled = member.mid != ownerMid || ownerFollowStatusKnown,
+                    isFollowing = if (member.mid == ownerMid) ownerFollowing else followStates[member.mid] ?: false,
                     onFollowToggle = {
-                        scope.launch {
+                        if (member.mid == ownerMid) onOwnerFollowClick() else scope.launch {
                             val target = !(followStates[member.mid] ?: false)
                             val ok = com.android.purebilibili.data.repository.ActionRepository
                                 .followUser(member.mid, target)
@@ -1528,6 +1689,7 @@ private fun CreatorTeamSection(
 private fun CreatorTeamMemberChip(
     member: VideoStaff,
     showFollow: Boolean,
+    followEnabled: Boolean,
     isFollowing: Boolean,
     onFollowToggle: () -> Unit,
     onClick: () -> Unit
@@ -1543,64 +1705,73 @@ private fun CreatorTeamMemberChip(
             darkTheme = followDarkTheme,
         )
     }
+    val chipShape = AppShapes.container(ContainerLevel.Chip)
+    val memberControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Space(member.mid), chipShape, onClick)
     Row(
         modifier = Modifier
-            .clip(AppShapes.container(ContainerLevel.Chip))
-            .clickable(enabled = member.mid > 0L, onClick = onClick)
+            .clip(chipShape)
+            .clickable(enabled = member.mid > 0L, onClick = memberControl.onClick)
             .padding(end = 4.dp)
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.size(36.dp)) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(FormatUtils.fixImageUrl(
-                        member.face
-                    ))
-                    .crossfade(false)
-                    .build(),
-                contentDescription = "${member.name} 头像",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-            )
-            UserAvatarCornerMarkBadge(
-                mark = resolveUserAvatarCornerMark(
-                    officialType = member.official.type,
-                    vipStatus = member.vip.status,
-                ),
-                modifier = Modifier.align(Alignment.BottomEnd),
-                badgeSize = 14.dp,
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(
-            modifier = Modifier.widthIn(min = 64.dp, max = 112.dp)
+        Row(
+            modifier = memberControl.modifier,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AppText(
-                    text = member.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = AppContentColors.primaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+            val staffFaceContext = LocalContext.current
+            val staffFaceRequest = remember(staffFaceContext, member.face) {
+                ImageRequest.Builder(staffFaceContext)
+                    .data(FormatUtils.fixImageUrl(member.face))
+                    .crossfade(false)
+                    .build()
+            }
+            Box(modifier = Modifier.size(36.dp)) {
+                AsyncImage(
+                    model = staffFaceRequest,
+                    contentDescription = "${member.name} 头像",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                )
+                UserAvatarCornerMarkBadge(
+                    mark = resolveUserAvatarCornerMark(
+                        officialType = member.official.type,
+                        vipStatus = member.vip.status,
+                    ),
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    badgeSize = 14.dp,
                 )
             }
-            if (member.title.isNotBlank()) {
-                AppText(
-                    text = member.title,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppContentColors.secondaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(
+                modifier = Modifier.widthIn(min = 64.dp, max = 112.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppText(
+                        text = member.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = AppContentColors.primaryText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (member.title.isNotBlank()) {
+                    AppText(
+                        text = member.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.secondaryText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         if (showFollow) {
@@ -1609,6 +1780,7 @@ private fun CreatorTeamMemberChip(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .clickable(
+                        enabled = followEnabled,
                         role = Role.Button,
                         onClick = rememberFollowActionWithConfirmation(
                             targetKey = member.mid,
@@ -1704,6 +1876,239 @@ fun DescriptionSection(desc: String) {
             }
         }
     }
+}
+
+internal fun resolveDisplayBgmList(
+    bgmInfo: BgmInfo?,
+    bgmInfoList: List<BgmInfo>,
+    videoTags: List<com.android.purebilibili.data.model.response.VideoTag> = emptyList(),
+): List<BgmInfo> {
+    val apiBgmList = bgmInfoList
+        .ifEmpty { listOfNotNull(bgmInfo) }
+        .filter { it.musicTitle.isNotBlank() || it.musicId.isNotBlank() }
+    if (apiBgmList.isNotEmpty()) return apiBgmList
+    return videoTags.mapNotNull(::resolveBgmTagInfo)
+}
+
+@Composable
+private fun InlineBgmSection(
+    bgmList: List<BgmInfo>,
+    onBgmClick: (BgmInfo) -> Unit = {},
+) {
+    if (bgmList.isEmpty()) return
+
+    var showPickerSheet by remember(bgmList.map(BgmInfo::musicId)) { mutableStateOf(false) }
+    val leadSong = bgmList.first()
+    val headerText = remember(bgmList, leadSong) {
+        buildString {
+            append("发现音乐")
+            val title = leadSong.musicTitle
+                .removePrefix("发现")
+                .trim()
+                .ifBlank { "未知音乐" }
+            append("《")
+            append(title)
+            append("》")
+            if (bgmList.size > 1) {
+                append("等")
+                append(bgmList.size)
+                append("首音乐")
+            }
+            val actor = leadSong.actor.takeIf { it.isNotBlank() && bgmList.size == 1 }
+            if (actor != null) {
+                append(" · ")
+                append(actor)
+            }
+        }
+    }
+
+    BgmInfoRow(
+        title = headerText,
+        coverUrl = leadSong.resolvedCoverUrl,
+        coverSize = 22.dp,
+        showChevron = bgmList.size > 1,
+        onClick = {
+            if (bgmList.size == 1) onBgmClick(leadSong) else showPickerSheet = true
+        },
+    )
+
+    if (showPickerSheet) {
+        BgmListPickerSheet(
+            bgmList = bgmList,
+            onDismiss = { showPickerSheet = false },
+            onBgmClick = { bgm ->
+                showPickerSheet = false
+                onBgmClick(bgm)
+            },
+        )
+    }
+}
+
+@Composable
+fun BgmInfoRow(
+    title: String,
+    subtitle: String? = null,
+    coverUrl: String = "",
+    coverSize: androidx.compose.ui.unit.Dp = 22.dp,
+    showChevron: Boolean = false,
+    onClick: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val resolvedCover = remember(coverUrl) {
+        coverUrl.trim().takeIf { it.isNotBlank() }?.let { FormatUtils.fixImageUrl(it) }.orEmpty()
+    }
+    val coverShape = RoundedCornerShape(if (coverSize >= 32.dp) 8.dp else 5.dp)
+    AppSurface(
+        color = AppContentColors.accent().copy(alpha = 0.08f),
+        shape = com.android.purebilibili.core.ui.AppShapes.container(
+            com.android.purebilibili.core.ui.ContainerLevel.Chip
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(coverSize)
+                    .clip(coverShape)
+                    .background(AppContentColors.accent().copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppIcon(
+                    imageVector = Icons.Outlined.MusicNote,
+                    contentDescription = "BGM",
+                    tint = AppContentColors.accent().copy(alpha = 0.85f),
+                    modifier = Modifier.size(if (coverSize >= 32.dp) 18.dp else 13.dp),
+                )
+                if (resolvedCover.isNotBlank()) {
+                    val bgmCoverRequest = remember(context, resolvedCover) {
+                        coil3.request.ImageRequest.Builder(context)
+                            .data(resolvedCover)
+                            .crossfade(true)
+                            .build()
+                    }
+                    AsyncImage(
+                        colorFilter = rememberContentImageDimFilter(),
+                        model = bgmCoverRequest,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                AppText(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = AppContentColors.accent().copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                subtitle?.takeIf { it.isNotBlank() }?.let {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    AppText(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.secondaryText(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (showChevron) {
+                AppIcon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = AppContentColors.accent().copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BgmListPickerSheet(
+    bgmList: List<BgmInfo>,
+    onDismiss: () -> Unit,
+    onBgmClick: (BgmInfo) -> Unit,
+) {
+    var resolvedCovers by remember(bgmList.map(BgmInfo::musicId)) {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    LaunchedEffect(bgmList) {
+        val missingIds = bgmList
+            .filter { it.resolvedCoverUrl.isBlank() && it.musicId.isNotBlank() }
+            .map { it.musicId }
+            .distinct()
+        for (musicId in missingIds) {
+            val cover = com.android.purebilibili.data.repository.ViewGrpcRepository
+                .getBgmDetail(musicId = musicId)
+                .getOrNull()
+                ?.mvCover
+                ?.trim()
+                .orEmpty()
+            if (cover.isNotBlank()) {
+                resolvedCovers = resolvedCovers + (musicId to cover)
+            }
+        }
+    }
+    com.android.purebilibili.core.ui.AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppText(
+                text = "发现音乐（${bgmList.size}）",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = AppContentColors.primaryText(),
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(
+                    items = bgmList,
+                    key = { index, bgm -> "${index}:${bgm.musicId.ifBlank { bgm.musicTitle }}" },
+                ) { _, bgm ->
+                    val displayTitle = bgm.musicTitle.removePrefix("发现").trim().ifBlank { "未知音乐" }
+                    val itemCoverUrl = bgm.resolvedCoverUrl.ifBlank { resolvedCovers[bgm.musicId].orEmpty() }
+                    BgmInfoRow(
+                        title = displayTitle,
+                        subtitle = bgm.actor.takeIf { it.isNotBlank() },
+                        coverUrl = itemCoverUrl,
+                        coverSize = 38.dp,
+                        showChevron = true,
+                        onClick = { onBgmClick(bgm) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun filterVideoDetailTags(
+    videoTags: List<com.android.purebilibili.data.model.response.VideoTag>,
+    showBgm: Boolean,
+): List<com.android.purebilibili.data.model.response.VideoTag> {
+    if (showBgm) return videoTags
+    return videoTags.filterNot { it.tag_type == "bgm" }
 }
 
 internal fun resolveBgmTagInfo(tag: com.android.purebilibili.data.model.response.VideoTag): BgmInfo? =

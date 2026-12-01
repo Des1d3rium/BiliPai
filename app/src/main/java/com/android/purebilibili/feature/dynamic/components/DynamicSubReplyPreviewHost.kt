@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Rect
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.data.model.response.ReplyItem
+import com.android.purebilibili.feature.dynamic.resolveDynamicThreadReactionIds
+import com.android.purebilibili.feature.video.ui.components.ReplyMenuCallbacks
 import com.android.purebilibili.feature.video.ui.components.SubReplySheet
 import com.android.purebilibili.feature.video.viewmodel.SubReplySortMode
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
@@ -28,6 +30,9 @@ fun DynamicSubReplyPreviewHost(
     onCommentHate: ((Long) -> Unit)? = null,
     currentMid: Long = 0L,
     onDeleteComment: ((Long) -> Unit)? = null,
+    onUrlClick: ((String) -> Unit)? = null,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
     onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
 ) {
     val emoteCatalogSessionKey = DynamicEmoteCatalog.currentSessionKey()
@@ -42,6 +47,7 @@ fun DynamicSubReplyPreviewHost(
     var previewInitialIndex by remember { mutableIntStateOf(0) }
     var previewSourceRect by remember { mutableStateOf<ImagePreviewSourceAnchor?>(null) }
     var previewTextContent by remember { mutableStateOf<ImagePreviewTextContent?>(null) }
+    val previewPageMotion = remember { ImagePreviewPageMotion() }
 
     if (showImagePreview && previewImages.isNotEmpty()) {
         ImagePreviewDialog(
@@ -49,6 +55,8 @@ fun DynamicSubReplyPreviewHost(
             initialIndex = previewInitialIndex,
             sourceRect = previewSourceRect?.rect,
             sourceRects = previewSourceRect?.galleryRects.orEmpty(),
+            sourceKey = previewSourceRect?.sourceKey,
+            sourcePageMotion = previewPageMotion,
             sourceCornerRadiusDp = previewSourceRect?.cornerRadiusDp
                 ?: AppShapes.containerCornerDp(ContainerLevel.Field).value,
             textContent = previewTextContent,
@@ -59,19 +67,36 @@ fun DynamicSubReplyPreviewHost(
         )
     }
 
+    val likedComments = remember(state.rootReply, state.items) {
+        resolveDynamicThreadReactionIds(state, action = 1)
+    }
+    val hatedComments = remember(state.rootReply, state.items) {
+        resolveDynamicThreadReactionIds(state, action = 2)
+    }
+
     SubReplySheet(
         state = state,
+        sheetSurfaceModifier = previewPageMotion.backdropModifier,
         emoteMap = emoteMap,
         onDismiss = onDismiss,
         onLoadMore = onLoadMore,
         onRefresh = onRefresh,
         onSortModeChange = onSortModeChange,
-        onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUserClick) },
+        onAvatarClick = { mid ->
+            val parsedMid = mid.toLongOrNull() ?: return@SubReplySheet
+            onDismiss()
+            onUserClick(parsedMid)
+        },
         onReplyClick = onReplyClick,
+        onUrlClick = onUrlClick,
         onCommentLike = onCommentLike,
+        likedComments = likedComments,
         onCommentHate = onCommentHate,
+        hatedComments = hatedComments,
         currentMid = currentMid,
         onDeleteComment = onDeleteComment,
+        pinnedReplyIds = pinnedReplyIds,
+        menuCallbacks = menuCallbacks,
         onImagePreview = { images, index, rect, textContent ->
             previewImages = images
             previewInitialIndex = index

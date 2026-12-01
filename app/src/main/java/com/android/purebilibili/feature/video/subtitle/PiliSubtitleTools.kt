@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.subtitle
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
 import com.android.purebilibili.core.ui.components.AppTextButton as TextButton
 import com.android.purebilibili.core.ui.components.AppSlider as Slider
 import com.android.purebilibili.core.ui.AppAlertDialog as AlertDialog
@@ -11,7 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +23,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.ui.adaptive.ExternalSubtitleDropBridge
+import com.android.purebilibili.core.ui.adaptive.findHostActivity
+import com.android.purebilibili.core.ui.adaptive.windowDropToken
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
@@ -44,6 +49,7 @@ class PiliSubtitleTools internal constructor(
     val onSaveSubtitle: () -> Unit,
     val onSubtitleSettings: () -> Unit,
     internal val session: PiliSubtitleSession,
+    internal val rendersAcquiredTracks: Boolean,
     internal val player: Player?,
     internal val appearance: PlayerSubtitleAppearance,
 ) {
@@ -65,6 +71,8 @@ fun rememberPiliSubtitleTools(
     acquireNativeSubtitles: Boolean = false,
     nativeTracksKnown: Boolean = false,
     acquisitionActive: Boolean = true,
+    preloadedTracks: List<SubtitleTrackMeta> = emptyList(),
+    preloadedCuesByTrackKey: Map<String, List<SubtitleCue>> = emptyMap(),
 ): PiliSubtitleTools {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -72,6 +80,13 @@ fun rememberPiliSubtitleTools(
     val currentIdentity by rememberUpdatedState(identity)
     val currentNativeCallbacks by rememberUpdatedState(nativeCallbacks)
     val session = remember(identity) { PiliSubtitleSessions.get(bvid, cid) }
+    val sessionInUse = acquisitionActive && com.android.purebilibili.core.ui.LocalVisualWorkAllowed.current
+    DisposableEffect(session, sessionInUse) {
+        if (sessionInUse) session.retainDownloadedCues()
+        onDispose {
+            if (sessionInUse) PiliSubtitleSessions.releaseAfterUiHandoff(session)
+        }
+    }
     val storedAppearance by remember(context) { SubtitleToolsStore.appearance(context) }
         .collectAsStateWithLifecycle(initialValue = PlayerSubtitleAppearance())
     val positionLocked by remember(context) { SettingsManager.getSubtitlePositionLocked(context) }
@@ -86,18 +101,82 @@ fun rememberPiliSubtitleTools(
     var exportRequest by remember { mutableStateOf<SubtitleExportRequest?>(null) }
     fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     var nativeSelectionSerial by remember(identity) { mutableLongStateOf(0L) }
-    suspend fun loadNativeCues(track: SubtitleTrackMeta): List<SubtitleCue> = withContext(Dispatchers.IO) {
-        session.acquiredCues[track.trackKey] ?: SubtitleContentRepository.cues(
-            track.subtitleUrl, bvid, cid, track.id, track.idStr, track.lan
-        ).getOrThrow()
-    }
+    suspend fun loadNativeCues(track: SubtitleTrackMeta): List<SubtitleCue> =
+        preloadedCuesByTrackKey[track.trackKey]
+            ?: session.acquiredCues[track.trackKey]
+            ?: SubtitleContentRepository.cues(
+                track.subtitleUrl, bvid, cid, track.id, track.idStr, track.lan
+            ).getOrThrow()
+
+    val hasPreloadedOfflineTracks = preloadedTracks.isNotEmpty() && preloadedCuesByTrackKey.isNotEmpty()
     val visualWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
-    LaunchedEffect(identity, acquireNativeSubtitles, nativeTracks, nativeTracksKnown, acquisitionActive, visualWorkActive) {
-        if (!acquireNativeSubtitles || !acquisitionActive || !visualWorkActive ||
-            session.acquiredInitialized || bvid.isBlank() || cid <= 0L
+    LaunchedEffect(
+        identity,
+        acquireNativeSubtitles,
+        nativeTracks,
+        nativeTracksKnown,
+        preloadedTracks,
+        preloadedCuesByTrackKey,
+        sessionInUse,
+        visualWorkActive,
+    ) {
+        if ((!acquireNativeSubtitles && !hasPreloadedOfflineTracks) || !sessionInUse || !visualWorkActive ||
+            bvid.isBlank() || cid <= 0L
         ) return@LaunchedEffect
+        val cueGeneration = session.downloadedCueGeneration
         val initializationSelectionSerial = nativeSelectionSerial
         try {
+            if (hasPreloadedOfflineTracks) {
+                val initializeDisplay = !session.acquiredInitialized || session.acquiredTracks.isEmpty()
+                val preference = if (initializeDisplay) SettingsManager.getSubtitleAutoPreference(context).first() else null
+                if (!subtitleDocumentResultBelongsTo(identity, currentIdentity)) return@LaunchedEffect
+                if (!session.replaceOfflineCues(preloadedCuesByTrackKey, cueGeneration)) return@LaunchedEffect
+
+                session.acquiredTracks = preloadedTracks
+                val languages = resolveDefaultSubtitleLanguages(preloadedTracks)
+                val primary = preloadedTracks.firstOrNull { it.lan == languages.primaryLanguage }
+                    ?: preloadedTracks.firstOrNull()
+                if (session.selectedTrackKey == null ||
+                    (session.importedTracks.none { it.key == session.selectedTrackKey } &&
+                        preloadedTracks.none { it.trackKey == session.selectedTrackKey })
+                ) {
+                    session.selectedTrackKey = primary?.trackKey
+                }
+                if (preference != null && initializationSelectionSerial == nativeSelectionSerial) {
+                    val secondary = preloadedTracks.firstOrNull {
+                        it.lan == languages.secondaryLanguage && it.trackKey != primary?.trackKey
+                    }
+                    session.acquiredSecondaryTrackKey = secondary?.trackKey
+                    session.acquiredDisplayMode = resolveSubtitleDisplayModeByAutoPreference(
+                        preference = preference,
+                        hasPrimaryTrack = primary != null,
+                        hasSecondaryTrack = secondary != null,
+                        primaryTrackLikelyAi = primary?.let(::isLikelyAiSubtitleTrack) ?: false,
+                        secondaryTrackLikelyAi = secondary?.let(::isLikelyAiSubtitleTrack) ?: false,
+                        isMuted = player?.volume == 0f,
+                        primaryTrackLanguage = primary?.lan,
+                        secondaryTrackLanguage = secondary?.lan,
+                    )
+                } else {
+                    session.acquiredSecondaryTrackKey = session.acquiredSecondaryTrackKey?.takeIf { key ->
+                        key != session.selectedTrackKey && preloadedTracks.any { it.trackKey == key }
+                    }
+                    session.acquiredDisplayMode = normalizeSubtitleDisplayMode(
+                        session.acquiredDisplayMode,
+                        primary != null,
+                        session.acquiredSecondaryTrackKey != null,
+                    )
+                }
+                session.acquiredInitialized = true
+                return@LaunchedEffect
+            }
+            if (session.acquiredInitialized) {
+                val loaded = session.missingSelectedNativeTracks().associate { it.trackKey to loadNativeCues(it) }
+                if (subtitleDocumentResultBelongsTo(identity, currentIdentity)) {
+                    session.mergeAcquiredCues(loaded, cueGeneration)
+                }
+                return@LaunchedEffect
+            }
             val tracks = if (nativeTracksKnown || nativeTracks.isNotEmpty()) nativeTracks else withContext(Dispatchers.IO) {
                 mapPlayerInfoSubtitleTracks(SubtitleContentRepository.playerInfo(bvid, cid).getOrThrow().subtitle?.subtitles.orEmpty())
             }
@@ -109,7 +188,7 @@ fun rememberPiliSubtitleTools(
             val loaded = listOfNotNull(primary, secondary).associate { it.trackKey to loadNativeCues(it) }
             val preference = SettingsManager.getSubtitleAutoPreference(context).first()
             if (!subtitleDocumentResultBelongsTo(identity, currentIdentity)) return@LaunchedEffect
-            session.acquiredCues = session.acquiredCues + loaded
+            if (!session.mergeAcquiredCues(loaded, cueGeneration)) return@LaunchedEffect
             if (initializationSelectionSerial == nativeSelectionSerial) {
                 session.acquiredSecondaryTrackKey = secondary?.trackKey
                 session.acquiredDisplayMode = resolveSubtitleDisplayModeByAutoPreference(
@@ -127,11 +206,11 @@ fun rememberPiliSubtitleTools(
             session.acquiredInitialized = true
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            if (identity == currentIdentity) message(error.message ?: "字幕加载失败")
+            if (identity == currentIdentity) message(error.toUserFriendlyMessage("字幕加载失败"))
         }
     }
-    LaunchedEffect(acquireNativeSubtitles, nativeControls.trackAvailable) {
-        if (!acquireNativeSubtitles && nativeControls.trackAvailable &&
+    LaunchedEffect(acquireNativeSubtitles, hasPreloadedOfflineTracks, nativeControls.trackAvailable) {
+        if (!acquireNativeSubtitles && !hasPreloadedOfflineTracks && nativeControls.trackAvailable &&
             session.acquiredTracks.any { it.trackKey == session.selectedTrackKey }) {
             session.selectedTrackKey = null
         }
@@ -162,6 +241,45 @@ fun rememberPiliSubtitleTools(
             }
         }
     }
+    val hostWindowToken = remember(context) {
+        context.findHostActivity()?.let(::windowDropToken)
+    }
+    DisposableEffect(hostWindowToken, identity) {
+        if (hostWindowToken == null || identity.bvid.isBlank() || identity.cid <= 0L) {
+            return@DisposableEffect onDispose { }
+        }
+        val unregister = ExternalSubtitleDropBridge
+            .registerHandler(hostWindowToken) { dropped ->
+                val request = currentIdentity
+                if (busy || request.bvid.isBlank() || request.cid <= 0L) {
+                    return@registerHandler false
+                }
+                busy = true
+                scope.launch {
+                    try {
+                        val track = withContext(Dispatchers.IO) {
+                            val raw = context.contentResolver.openInputStream(dropped.uri)
+                                ?.use { decodeSubtitleDocument(it.readBytes()) }
+                                ?: error("无法读取拖入的字幕文件")
+                            dropped.displayName to parseSubtitleDocument(dropped.displayName, raw)
+                        }
+                        if (subtitleDocumentResultBelongsTo(request, currentIdentity)) {
+                            session.append(track.first, track.second)
+                            currentNativeCallbacks.onEnabledChange(false)
+                            message("已加载拖入字幕：${track.first}")
+                        }
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        if (request == currentIdentity) message(error.message ?: "拖入字幕导入失败")
+                    } finally {
+                        dropped.releasePermissions()
+                        if (request == currentIdentity) busy = false
+                    }
+                }
+                true
+            }
+        onDispose(unregister)
+    }
     val writeDocument: (android.net.Uri?) -> Unit = { uri ->
         val request = exportRequest
         exportRequest = null
@@ -186,7 +304,7 @@ fun rememberPiliSubtitleTools(
 
     val external = session.importedTracks.firstOrNull { it.key == session.selectedTrackKey }
     val acquired = session.acquiredTracks.firstOrNull { it.trackKey == session.selectedTrackKey }
-    val managedNative = acquireNativeSubtitles && session.acquiredTracks.isNotEmpty()
+    val managedNative = (acquireNativeSubtitles || hasPreloadedOfflineTracks) && session.acquiredTracks.isNotEmpty()
     val availableNativeTracks = (nativeTracks + session.acquiredTracks).distinctBy { it.trackKey }
     val nativeOptions = if (managedNative) buildSubtitleTrackOptions(session.acquiredTracks, session.selectedTrackKey)
         else nativeControls.trackOptions
@@ -221,16 +339,17 @@ fun rememberPiliSubtitleTools(
                 currentNativeCallbacks.onEnabledChange(false)
             } else if (managedNative && session.acquiredTracks.any { it.trackKey == key }) {
                 val track = session.acquiredTracks.first { it.trackKey == key }
+                val cueGeneration = session.downloadedCueGeneration
                 scope.launch {
                     try {
                         val cues = loadNativeCues(track)
                         if (identity == currentIdentity && selection == nativeSelectionSerial) {
+                            if (!session.mergeAcquiredCues(mapOf(key to cues), cueGeneration)) return@launch
                             if (session.acquiredSecondaryTrackKey == key) {
                                 session.acquiredSecondaryTrackKey = session.selectedTrackKey?.takeIf { previous ->
                                     session.acquiredTracks.any { it.trackKey == previous } && previous != key
                                 }
                             }
-                            session.acquiredCues = session.acquiredCues + (key to cues)
                             session.selectedTrackKey = key
                             session.externalEnabled = true
                             session.acquiredDisplayMode = SubtitleDisplayMode.PRIMARY_ONLY
@@ -304,10 +423,13 @@ fun rememberPiliSubtitleTools(
                             busy = true
                             scope.launch {
                                 try {
-                                    val data = session.importedTracks.firstOrNull { it.key == key }?.cues ?: withContext(Dispatchers.IO) {
-                                        val track = availableNativeTracks.first { it.trackKey == key }
-                                        SubtitleContentRepository.cues(track.subtitleUrl, bvid, cid, track.id, track.idStr, track.lan).getOrThrow()
-                                    }
+                                    val data = session.importedTracks.firstOrNull { it.key == key }?.cues
+                                        ?: preloadedCuesByTrackKey[key]
+                                        ?: session.acquiredCues[key]
+                                        ?: withContext(Dispatchers.IO) {
+                                            val track = availableNativeTracks.first { it.trackKey == key }
+                                            SubtitleContentRepository.cues(track.subtitleUrl, bvid, cid, track.id, track.idStr, track.lan).getOrThrow()
+                                        }
                                     require(data.isNotEmpty()) { "字幕内容为空" }
                                     val text = withContext(Dispatchers.Default) { encodeSubtitleDocument(data, format) }
                                     if (subtitleDocumentResultBelongsTo(requestIdentity, currentIdentity)) {
@@ -334,7 +456,7 @@ fun rememberPiliSubtitleTools(
     return PiliSubtitleTools(controls, callbacks,
         onLoadSubtitle = { if (identity.bvid.isNotBlank() && identity.cid > 0 && !busy) { nativeSelectionSerial++; importIdentity = identity; importLauncher.launch(arrayOf("*/*")) } },
         onSaveSubtitle = { showExport = true }, onSubtitleSettings = { showStyle = true },
-        session = session, player = player, appearance = appearance)
+        session = session, rendersAcquiredTracks = managedNative, player = player, appearance = appearance)
 }
 
 @Composable
@@ -349,7 +471,11 @@ fun PiliExternalSubtitleOverlay(
 ) {
     val session = tools.session
     val track = session.importedTracks.firstOrNull { it.key == session.selectedTrackKey }
-    val nativeTrack = session.acquiredTracks.firstOrNull { it.trackKey == session.selectedTrackKey }
+    val nativeTrack = if (tools.rendersAcquiredTracks) {
+        session.acquiredTracks.firstOrNull { it.trackKey == session.selectedTrackKey }
+    } else {
+        null
+    }
     if (track == null && nativeTrack == null) return
     val player = tools.player ?: return
     if (track != null && !session.externalEnabled) return
@@ -368,45 +494,109 @@ fun PiliExternalSubtitleOverlay(
     val primaryCues = track?.cues ?: session.acquiredCues[session.selectedTrackKey].orEmpty()
     val secondaryCues = session.acquiredCues[session.acquiredSecondaryTrackKey].orEmpty()
     val subtitleTimeline = remember(primaryCues, secondaryCues, session.timeOffsetMs) {
-        subtitlePositionTimeline(primaryCues, secondaryCues, session.timeOffsetMs)
+        subtitlePositionTimeline(
+            primaryCues,
+            secondaryCues,
+            session.timeOffsetMs,
+            endHoldMs = com.android.purebilibili.core.subtitle.SUBTITLE_GAP_HOLD_MS,
+        )
     }
-    val position by com.android.purebilibili.core.player.rememberPlaybackPosition(
+    val positionState = com.android.purebilibili.core.player.rememberPlaybackPosition(
         player = player,
         identity = session.identity,
         enabled = primaryCues.isNotEmpty() || secondaryCues.isNotEmpty(),
         timeline = subtitleTimeline,
     )
-    val effectivePosition = subtitlePositionForOffset(position, session.timeOffsetMs)
-    val text = if (shouldRenderPrimarySubtitle(mode)) resolveSubtitleTextAt(primaryCues, effectivePosition) else null
-    val secondaryText = if (shouldRenderSecondarySubtitle(mode))
-        resolveSubtitleTextAt(session.acquiredCues[session.acquiredSecondaryTrackKey].orEmpty(), effectivePosition) else null
+    val (primaryTextState, secondaryTextState) = rememberSubtitleLineStates(
+        positionState = positionState,
+        primaryCues = primaryCues,
+        secondaryCues = secondaryCues,
+        displayMode = mode,
+        timeOffsetMs = session.timeOffsetMs,
+    )
+    PiliExternalSubtitleLinesContent(
+        primaryTextProvider = { primaryTextState.value },
+        secondaryTextProvider = { secondaryTextState.value },
+        tools = tools,
+        isFullscreen = isFullscreen,
+        controlsVisible = controlsVisible,
+        bottomControlsHeightPx = bottomControlsHeightPx,
+        isPortrait = isPortrait,
+        persistentBottomOverlayHeightProvider = persistentBottomOverlayHeightProvider,
+        verticalOffsetProvider = { verticalOffset },
+        onVerticalOffsetChange = { verticalOffset = it },
+        onDragStateChange = { dragging = it },
+        onPersistVerticalOffset = {
+            scope.launch {
+                if (isPortrait) SettingsManager.setSubtitlePortraitVerticalOffsetFraction(context, verticalOffset)
+                else SettingsManager.setSubtitleVerticalOffsetFraction(context, verticalOffset)
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun PiliExternalSubtitleLinesContent(
+    primaryTextProvider: () -> String?,
+    secondaryTextProvider: () -> String?,
+    tools: PiliSubtitleTools,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    bottomControlsHeightPx: Int,
+    isPortrait: Boolean,
+    persistentBottomOverlayHeightProvider: () -> Int,
+    verticalOffsetProvider: () -> Float,
+    onVerticalOffsetChange: (Float) -> Unit,
+    onDragStateChange: (Boolean) -> Unit,
+    onPersistVerticalOffset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val text = primaryTextProvider()
+    val secondaryText = secondaryTextProvider()
     if (text.isNullOrBlank() && secondaryText.isNullOrBlank()) return
-    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    val session = tools.session
+    val isTopPlacement = tools.appearance.placement ==
+        com.android.purebilibili.feature.video.ui.components.SubtitlePlacement.TOP
+    BoxWithConstraints(
+        modifier.fillMaxSize(),
+        contentAlignment = if (isTopPlacement) Alignment.TopCenter else Alignment.BottomCenter,
+    ) {
         val density = LocalDensity.current
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val navigationInsetPx = WindowInsets.navigationBars.getBottom(density)
         val spatialModifier = Modifier.offset {
-            val bottomOffsetPx = resolveSubtitleBottomOffsetPx(
-                isFullscreen, controlsVisible, tools.controls.positionLocked,
-                navigationInsetPx, bottomControlsHeightPx, density.density,
-                persistentBottomOverlayHeightPx = persistentBottomOverlayHeightProvider(),
-            )
-            IntOffset(0, (heightPx * verticalOffset).roundToInt() - bottomOffsetPx)
+            val verticalShiftPx = (heightPx * verticalOffsetProvider()).roundToInt()
+            if (isTopPlacement) {
+                IntOffset(0, verticalShiftPx)
+            } else {
+                val bottomOffsetPx = resolveSubtitleBottomOffsetPx(
+                    isFullscreen, controlsVisible, tools.controls.positionLocked,
+                    navigationInsetPx, bottomControlsHeightPx, density.density,
+                    persistentBottomOverlayHeightPx = persistentBottomOverlayHeightProvider(),
+                )
+                IntOffset(0, verticalShiftPx - bottomOffsetPx)
+            }
         }.padding(horizontal = tools.appearance.horizontalPadding.dp)
-            .padding(bottom = tools.appearance.bottomPadding.dp)
+            .then(
+                if (isTopPlacement) {
+                    Modifier.padding(top = tools.appearance.bottomPadding.dp)
+                } else {
+                    Modifier.padding(bottom = tools.appearance.bottomPadding.dp)
+                }
+            )
             .then(if (tools.controls.positionLocked) Modifier else Modifier.pointerInput(session.identity, heightPx) {
                 detectDragGestures(
-                    onDragStart = { dragging = true },
+                    onDragStart = { onDragStateChange(true) },
                     onDragEnd = {
-                        dragging = false
-                        scope.launch {
-                            if (isPortrait) SettingsManager.setSubtitlePortraitVerticalOffsetFraction(context, verticalOffset)
-                            else SettingsManager.setSubtitleVerticalOffsetFraction(context, verticalOffset)
-                        }
+                        onDragStateChange(false)
+                        onPersistVerticalOffset()
                     },
-                    onDragCancel = { dragging = false },
+                    onDragCancel = { onDragStateChange(false) },
                     onDrag = { change, amount ->
-                        verticalOffset = normalizeSubtitleVerticalOffsetFraction(verticalOffset + amount.y / heightPx)
+                        onVerticalOffsetChange(
+                            normalizeSubtitleVerticalOffsetFraction(verticalOffsetProvider() + amount.y / heightPx)
+                        )
                         change.consume()
                     },
                 )

@@ -20,6 +20,7 @@ data class PlaybackDebugInfo(
     val videoDecoderType: String = "",
     val videoDecoderPreference: String = "",
     val videoDecoderFallbackReason: String = "",
+    val videoDecoderDropWarning: String = "",
     val audioDecoder: String = "",
     val playbackState: String = "",
     val playWhenReady: String = "",
@@ -129,6 +130,7 @@ internal fun resolvePlaybackDebugRows(
         DebugStatRow("Video decoder type", info.videoDecoderType),
         DebugStatRow("Video decoder preference", info.videoDecoderPreference),
         DebugStatRow("解码方式说明", info.videoDecoderFallbackReason),
+        DebugStatRow("掉帧诊断", info.videoDecoderDropWarning),
         DebugStatRow("Audio decoder", info.audioDecoder),
         DebugStatRow("Playback state", info.playbackState),
         DebugStatRow("Play when ready", info.playWhenReady),
@@ -173,6 +175,7 @@ internal fun resolvePlaybackInsightPresentation(
     val rows = resolvePlaybackDebugRows(info)
     val (level, statusText) = when {
         rows.isEmpty() -> PlaybackInsightLevel.UNAVAILABLE to "等待播放器数据"
+        info.videoDecoderDropWarning.isNotBlank() -> PlaybackInsightLevel.ATTENTION to info.videoDecoderDropWarning
         droppedFrames > 0 -> PlaybackInsightLevel.ATTENTION to "已记录 $droppedFrames 个掉帧"
         usesSoftwareVideoDecoder -> PlaybackInsightLevel.ATTENTION to "当前使用软件视频解码"
         else -> PlaybackInsightLevel.LIVE to "实时数据"
@@ -195,6 +198,7 @@ internal fun resolvePlaybackInsightPresentation(
             DebugStatRow("实际解码类型", info.videoDecoderType),
             DebugStatRow("创建时解码偏好", info.videoDecoderPreference),
             DebugStatRow("解码方式说明", info.videoDecoderFallbackReason),
+            DebugStatRow("掉帧诊断", info.videoDecoderDropWarning),
             DebugStatRow("掉帧", info.droppedFrames)
         ),
         PlaybackInsightSection.AUDIO to listOf(
@@ -445,6 +449,46 @@ internal fun resolveCenterLoadingVisualState(
         primaryTextColor = themePrimary,
         secondaryTextColor = Color.White.copy(alpha = 0.76f)
     )
+}
+
+internal sealed interface CenterBufferingSlotState {
+    data object Rebuffering : CenterBufferingSlotState
+    data class DetailedLoading(
+        val primaryText: String,
+        val secondaryText: String? = null,
+    ) : CenterBufferingSlotState
+}
+
+/**
+ * 统一解析播放器中央的单一缓冲指示器槽位：
+ * - 首帧前（`!hasRenderedFirstFrame`）或外层起播 Loading 活跃（`startupLoadingActive`）时返回 `null`，
+ *   避免与 [VideoPlayerSection] 的起播加载指示器重叠；
+ * - 居中播放按钮可见（`showCenterPlaybackControl`）时返回 `null`，由按钮自身展示加载态；
+ * - 其余状态按 `centerLoadingUiState > isQualitySwitching > showRebufferingIndicator` 互斥收敛为单一视图。
+ */
+internal fun resolveCenterBufferingSlotState(
+    loadingIndicatorsActive: Boolean,
+    showCenterPlaybackControl: Boolean,
+    startupLoadingActive: Boolean,
+    hasRenderedFirstFrame: Boolean,
+    showRebufferingIndicator: Boolean,
+    centerLoadingUiState: CenterLoadingUiState?,
+    isQualitySwitching: Boolean,
+): CenterBufferingSlotState? {
+    if (!loadingIndicatorsActive || showCenterPlaybackControl || startupLoadingActive || !hasRenderedFirstFrame) {
+        return null
+    }
+    return when {
+        centerLoadingUiState != null -> CenterBufferingSlotState.DetailedLoading(
+            primaryText = centerLoadingUiState.primaryText,
+            secondaryText = centerLoadingUiState.secondaryText,
+        )
+        isQualitySwitching -> CenterBufferingSlotState.DetailedLoading(
+            primaryText = "正在切换清晰度...",
+        )
+        showRebufferingIndicator -> CenterBufferingSlotState.Rebuffering
+        else -> null
+    }
 }
 
 internal fun resolveSponsorProgressBarMarkers(

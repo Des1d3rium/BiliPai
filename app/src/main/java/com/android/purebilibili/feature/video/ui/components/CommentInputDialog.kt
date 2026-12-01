@@ -13,6 +13,9 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import com.android.purebilibili.core.ui.components.AppButton
+import com.android.purebilibili.core.ui.components.AppCheckbox
+import com.android.purebilibili.core.ui.components.AppTextButton
+import androidx.compose.foundation.selection.toggleable
 import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField
@@ -25,16 +28,14 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import com.android.purebilibili.core.util.PickMultipleGalleryVisualMedia
 import com.android.purebilibili.core.plugin.skin.LocalUiSkinState
-import androidx.compose.animation.core.MutableTransitionState
-import com.android.purebilibili.core.ui.rememberAppBottomSheetMotion
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,8 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,12 +86,8 @@ import com.android.purebilibili.core.ui.motion.verticalContentRevealExitTransiti
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.LocalWindowSizeClass
 import com.android.purebilibili.data.model.response.MentionSearchUser
-import kotlinx.coroutines.delay
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
-
-private const val COMMENT_INPUT_FOCUS_RETRY_COUNT = 3
-private const val COMMENT_INPUT_FOCUS_RETRY_DELAY_MS = 80L
 
 /** 展开按钮以浮层覆盖外层顶部和编辑区顶部留白，不额外占宽高。 */
 private const val COMMENT_INPUT_EXPAND_BUTTON_SIZE_DP = 40
@@ -203,6 +198,30 @@ internal fun resolveCommentEmojiPanelHeightDp(
         .coerceIn(0, availableHeightDp.coerceAtLeast(0))
 }
 
+/**
+ * 底部键盘/表情共享槽位高度：
+ * - 表情面板开启时取 `max(表情面板高度, 当前 IME 高度)`，键盘收起动画期间输入栏不抖动；
+ * - 表情面板切回键盘时在 `handoffHoldHeightDp > 0` 期间锁住原高度，待 IME 升起接管后再释放，
+ *   避免表情面板卸载瞬间输入栏先坠底再被键盘二次顶起。
+ */
+internal fun resolveCommentBottomSlotHeightDp(
+    showEmojiPanel: Boolean,
+    emojiPanelHeightDp: Int,
+    imeHeightDp: Int,
+    handoffHoldHeightDp: Int,
+): Int {
+    val safeIme = imeHeightDp.coerceAtLeast(0)
+    val safeEmoji = emojiPanelHeightDp.coerceAtLeast(0)
+    val safeHold = handoffHoldHeightDp.coerceAtLeast(0)
+    return when {
+        showEmojiPanel -> maxOf(safeEmoji, safeIme)
+        safeHold > 0 -> maxOf(safeHold, safeIme)
+        else -> safeIme
+    }
+}
+
+private const val COMMENT_EMOJI_TO_IME_HANDOFF_TIMEOUT_MS = 350L
+
 internal fun resolveCommentProgressInsertText(positionMs: Long): String {
     return " ${FormatUtils.formatDuration(positionMs.coerceAtLeast(0L))} "
 }
@@ -302,6 +321,8 @@ fun CommentInputDialog(
         )
     ) { mutableStateOf(initialImageUris) }
     var lastKeyboardHeightDp by remember(configuration.orientation) { mutableIntStateOf(0) }
+    var currentKeyboardHeightDp by remember(configuration.orientation) { mutableIntStateOf(0) }
+    var handoffHoldHeightDp by remember(draftKey, configuration.orientation) { mutableIntStateOf(0) }
     var inputWasVisible by rememberSaveable { mutableStateOf(false) }
     var restoredDraftKey by rememberSaveable { mutableStateOf<String?>(null) }
     var inputExpanded by rememberSaveable { mutableStateOf(false) }
@@ -313,34 +334,19 @@ fun CommentInputDialog(
         isSending = isSending
     )
 
-    val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val sheetMotion = rememberAppBottomSheetMotion()
-    val inputVisibility = remember { MutableTransitionState(false) }
-    var dismissRequested by remember { mutableStateOf(false) }
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    var dismissRequested by remember(draftKey, visible) { mutableStateOf(false) }
     val inputActive = visible && !dismissRequested
-    LaunchedEffect(visible, draftKey) {
-        dismissRequested = false
-        inputVisibility.targetState = visible
-    }
-    LaunchedEffect(inputActive) {
-        inputVisibility.targetState = inputActive
-    }
-    // Keep the native window mounted until the actual sheet inside it finishes exiting.
-    // External closure (including send success) follows the same path without a second callback.
-    LaunchedEffect(inputVisibility.isIdle, inputVisibility.currentState, dismissRequested, draftKey) {
-        if (inputVisibility.isIdle && !inputVisibility.currentState && dismissRequested) {
-            latestOnDismiss()
-        }
+    val panelMotion = rememberInputPanelMotion(inputActive) {
+        if (dismissRequested) onDismiss()
     }
     val dismissDialog: () -> Unit = {
-        if (!dismissRequested) {
+        if (visible && !dismissRequested) {
+            handoffHoldHeightDp = 0
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
             dismissRequested = true
-            inputVisibility.targetState = false
         }
     }
     var imagePickerDraftKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -406,41 +412,64 @@ fun CommentInputDialog(
         textFieldValue = commentDraftTextFieldValue(initialText)
         isForwardToDynamic = initialSyncToDynamic
         showEmojiPanel = false
+        handoffHoldHeightDp = 0
         showMentionPanel = false
         mentionSearchText = ""
         selectedImageUris = if (allowImageAttachment) initialImageUris else emptyList()
     }
 
 
-    if (inputVisibility.currentState || inputVisibility.targetState) {
+    if (panelMotion.mounted) {
         Dialog(
             onDismissRequest = dismissDialog,
             properties = DialogProperties(
-                dismissOnBackPress = true,
+                dismissOnBackPress = inputActive,
                 dismissOnClickOutside = true,
                 usePlatformDefaultWidth = false, // 允许全宽
                 decorFitsSystemWindows = false   // 沉浸式：内容延伸到状态栏/导航栏下
             )
         ) {
+            InputPanelBackHandler(panelMotion, inputActive, dismissDialog)
             val dialogView = LocalView.current
-            SideEffect {
-                // The sheet owns its transition; avoid a second platform window animation.
+            DisposableEffect(dialogView) {
+                // 窗口挂载时关闭系统动画，IME 更新不能反复提交窗口属性。
                 ((dialogView.parent as? DialogWindowProvider) ?: (dialogView as? DialogWindowProvider))
                     ?.window?.setWindowAnimations(0)
+                onDispose { }
             }
             // 写评论时需要参照下层评论；输入窗在两种主题及玻璃开关下均不模糊背景。
             // 只退出本输入窗的模糊，不修改其他弹层的默认材质或模糊行为。
             com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect(enabled = false)
             val density = LocalDensity.current
-            val imeBottomPx = WindowInsets.ime.getBottom(density)
             val navigationBarsBottomPx = WindowInsets.navigationBars.getBottom(density)
-            val keyboardHeightDp = with(density) {
-                (imeBottomPx - navigationBarsBottomPx).coerceAtLeast(0).toDp().value.roundToInt()
-            }
-            LaunchedEffect(keyboardHeightDp, showEmojiPanel) {
-                if (!showEmojiPanel) {
-                    lastKeyboardHeightDp = maxOf(lastKeyboardHeightDp, keyboardHeightDp)
+            val imeInsets = WindowInsets.ime
+            LaunchedEffect(density, imeInsets, navigationBarsBottomPx) {
+                snapshotFlow {
+                    with(density) {
+                        (imeInsets.getBottom(density) - navigationBarsBottomPx)
+                            .coerceAtLeast(0)
+                            .toDp()
+                            .value
+                            .roundToInt()
+                    }
+                }.collect { measuredHeightDp ->
+                    currentKeyboardHeightDp = measuredHeightDp
+                    if (!showEmojiPanel && measuredHeightDp > lastKeyboardHeightDp) {
+                        lastKeyboardHeightDp = measuredHeightDp
+                    }
+                    if (handoffHoldHeightDp > 0 && measuredHeightDp >= handoffHoldHeightDp) {
+                        handoffHoldHeightDp = 0
+                    }
                 }
+            }
+            LaunchedEffect(handoffHoldHeightDp, showEmojiPanel, inputActive) {
+                if (handoffHoldHeightDp <= 0) return@LaunchedEffect
+                if (showEmojiPanel || !inputActive) {
+                    handoffHoldHeightDp = 0
+                    return@LaunchedEffect
+                }
+                kotlinx.coroutines.delay(COMMENT_EMOJI_TO_IME_HANDOFF_TIMEOUT_MS)
+                handoffHoldHeightDp = 0
             }
             val availablePanelHeightDp = configuration.screenHeightDp -
                 layoutPolicy.inputBoxMaxHeightDp -
@@ -456,19 +485,26 @@ fun CommentInputDialog(
                 (if (selectedImageUris.isEmpty()) 0 else 112)
             val emojiPanelHeightDp = resolveCommentEmojiPanelHeightDp(
                 fallbackHeightDp = layoutPolicy.emojiPanelHeightDp,
-                keyboardHeightDp = maxOf(lastKeyboardHeightDp, keyboardHeightDp),
+                keyboardHeightDp = lastKeyboardHeightDp,
                 availableHeightDp = availablePanelHeightDp,
             )
-            LaunchedEffect(showEmojiPanel, inputActive, canInputComment, draftKey) {
-                if (!shouldAutoShowCommentKeyboard(inputActive, canInputComment, showEmojiPanel)) {
+            val bottomSlotHeightDp = resolveCommentBottomSlotHeightDp(
+                showEmojiPanel = showEmojiPanel,
+                emojiPanelHeightDp = emojiPanelHeightDp,
+                imeHeightDp = currentKeyboardHeightDp,
+                handoffHoldHeightDp = handoffHoldHeightDp,
+            )
+            fun closeEmojiPanelForKeyboard() {
+                if (showEmojiPanel) {
+                    handoffHoldHeightDp = emojiPanelHeightDp
+                    showEmojiPanel = false
+                }
+            }
+            LaunchedEffect(inputActive, canInputComment, draftKey) {
+                if (!inputActive || !canInputComment) {
+                    handoffHoldHeightDp = 0
                     keyboardController?.hide()
                     focusManager.clearFocus(force = true)
-                } else {
-                    repeat(COMMENT_INPUT_FOCUS_RETRY_COUNT) { index ->
-                        delay(COMMENT_INPUT_FOCUS_RETRY_DELAY_MS + index * 40L)
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
-                    }
                 }
             }
             DisposableEffect(focusManager, keyboardController) {
@@ -479,20 +515,14 @@ fun CommentInputDialog(
             }
             // 统一输入弹层宿主：半开折叠时弹层整体收进铰链安全区，避免输入控件跨缝；
             // 平铺窗口时点击空白处关闭、底部对齐，宽窗口由 widthIn 限宽并水平居中。
-            // 表情面板替代键盘时不再避让 IME，避免双重底部空隙。
+            // 底部 IME 与表情面板共用同一底部槽位（bottomSlotHeightDp），切换时不再硬切 imePadding 导致二次收起展开。
             HingeSafeInputOverlayHost(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (showEmojiPanel) Modifier else Modifier.imePadding())
                     .then(if (inputExpanded) Modifier.statusBarsPadding() else Modifier),
                 onDismissRequest = dismissDialog,
             ) {
-                AnimatedVisibility(
-                    visibleState = inputVisibility,
-                    enter = sheetMotion.contentEnter,
-                    exit = sheetMotion.contentExit,
-                    label = "commentInputSheet",
-                ) {
+                Box(Modifier.inputPanelMotion(panelMotion), propagateMinConstraints = true) {
                     // 输入区域
                     AppSurface(
                         modifier = modifier
@@ -550,14 +580,19 @@ fun CommentInputDialog(
                                         emoteUrls = inputEmoteUrls,
                                         enabled = canInputComment && !isSending,
                                         readOnly = showEmojiPanel,
-                                        onBeginEditing = { showEmojiPanel = false },
+                                        autoShowKeyboard = shouldAutoShowCommentKeyboard(
+                                            // 先完成面板入场，再由 IME 推起，避免滑入与键盘位移叠加。
+                                            inputActive && panelMotion.isOpen,
+                                            canInputComment && !isSending,
+                                            showEmojiPanel,
+                                        ),
+                                        onBeginEditing = { closeEmojiPanelForKeyboard() },
                                         hint = inputHint.ifBlank { "进来唠会嗑呗~" }.let { resolvedHint ->
                                             if (replyToName != null) "回复 @$replyToName: $resolvedHint" else resolvedHint
                                         },
                                         hintColor = AppContentColors.secondaryText().copy(alpha = 0.7f),
                                         cursorColor = AppContentColors.accent(),
                                         modifier = Modifier.fillMaxSize()
-                                            .focusRequester(focusRequester)
                                             .testTag("comment_composer_input"),
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                                             color = AppContentColors.primaryText()
@@ -572,6 +607,7 @@ fun CommentInputDialog(
                                 exit = verticalContentRevealExitTransition(resolveCommentVerticalContentRevealMotionSpec())
                             ) {
                                 CommentMentionSearchPanel(
+                                    selectionKey = draftKey,
                                     query = mentionSearchText,
                                     onQueryChange = { query ->
                                         mentionSearchText = query
@@ -580,16 +616,19 @@ fun CommentInputDialog(
                                     users = mentionUsers,
                                     isLoading = isMentionSearching,
                                     errorMessage = mentionSearchError,
-                                    onUserClick = { user ->
+                                    onConfirm = { selected ->
                                         val cursor = textFieldValue.selection.end
-                                        val (nextText, nextSelection) = insertCommentMentionText(
+                                        val (nextText, nextSelection) = insertCommentMentionsText(
                                             text = textFieldValue.text,
                                             cursor = cursor,
-                                            mentionName = user.name
+                                            mentionNames = selected.map { it.name }
                                         )
-                                        updateTextFieldValue(TextFieldValue(nextText, nextSelection))
-                                        showMentionPanel = false
-                                        mentionSearchText = ""
+                                        if (nextText.length <= 1000) {
+                                            updateTextFieldValue(TextFieldValue(nextText, nextSelection))
+                                            showMentionPanel = false
+                                            mentionSearchText = ""
+                                            true
+                                        } else false
                                     },
                                     modifier = Modifier.padding(top = 8.dp)
                                 )
@@ -709,13 +748,15 @@ fun CommentInputDialog(
                                     // 图标栏: 表情 @ 图片
                                     AppIconButton(
                                         onClick = {
-                                            val opening = !showEmojiPanel
-                                            if (opening) {
+                                            if (!showEmojiPanel) {
+                                                handoffHoldHeightDp = 0
                                                 focusManager.clearFocus(force = true)
                                                 keyboardController?.hide()
                                                 showMentionPanel = false
+                                                showEmojiPanel = true
+                                            } else {
+                                                closeEmojiPanelForKeyboard()
                                             }
-                                            showEmojiPanel = opening
                                         },
                                         enabled = canInputComment && !isSending,
                                         modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
@@ -731,7 +772,7 @@ fun CommentInputDialog(
                                     AppIconButton(
                                         onClick = {
                                             insertTextAtCursor("@")
-                                            showEmojiPanel = false
+                                            closeEmojiPanelForKeyboard()
                                             showMentionPanel = true
                                             mentionSearchText = ""
                                             onMentionSearchQueryChange("")
@@ -751,7 +792,7 @@ fun CommentInputDialog(
                                         AppIconButton(
                                             onClick = {
                                                 insertTextAtCursor(resolveCommentProgressInsertText(currentVideoPositionMsProvider()))
-                                                showEmojiPanel = false
+                                                closeEmojiPanelForKeyboard()
                                                 showMentionPanel = false
                                             },
                                             enabled = canInputComment && !isSending,
@@ -872,7 +913,7 @@ fun CommentInputDialog(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(emojiPanelHeightDp.dp)
+                                        .height(bottomSlotHeightDp.dp)
                                         .testTag("comment_emote_panel")
                                         .padding(top = 8.dp)
                                 ) {
@@ -1008,6 +1049,12 @@ fun CommentInputDialog(
                                         }
                                     }
                                 }
+                            } else if (bottomSlotHeightDp > 0) {
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(bottomSlotHeightDp.dp)
+                                )
                             }
                         }
                         // 浮层兄弟节点：绘制在内容之上，40dp 触控区不参与 Column 的宽高测量。
@@ -1087,18 +1134,26 @@ private fun CommentKaomojiGrid(
 
 @Composable
 private fun CommentMentionSearchPanel(
+    selectionKey: String,
     query: String,
     onQueryChange: (String) -> Unit,
     users: List<MentionSearchUser>,
     isLoading: Boolean,
     errorMessage: String?,
-    onUserClick: (MentionSearchUser) -> Unit,
+    onConfirm: (List<MentionSearchUser>) -> Boolean,
     modifier: Modifier = Modifier
 ) {
+    var selected by remember(selectionKey) { mutableStateOf<List<MentionSearchUser>>(emptyList()) }
+    var insertionError by remember(selectionKey) { mutableStateOf(false) }
+    fun toggle(user: MentionSearchUser) {
+        selected = if (selected.any { it.uid == user.uid }) selected.filterNot { it.uid == user.uid }
+        else selected + user
+        insertionError = false
+    }
     AppSurface(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 220.dp),
+            .heightIn(max = 280.dp),
         shape = AppShapes.container(ContainerLevel.Chip),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
     ) {
@@ -1180,7 +1235,11 @@ private fun CommentMentionSearchPanel(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onUserClick(user) }
+                                    .toggleable(
+                                        value = selected.any { it.uid == user.uid },
+                                        role = Role.Checkbox,
+                                        onValueChange = { toggle(user) },
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1209,9 +1268,25 @@ private fun CommentMentionSearchPanel(
                                         maxLines = 1
                                     )
                                 }
+                                AppCheckbox(checked = selected.any { it.uid == user.uid }, onCheckedChange = null)
                             }
                         }
                     }
+                }
+            }
+            if (selected.isNotEmpty()) LazyRow(Modifier.fillMaxWidth()) {
+                items(selected, key = { it.uid }) { user ->
+                    AppTextButton(onClick = { toggle(user) }) { AppText("${user.name} ×") }
+                }
+            }
+            if (insertionError) AppText("插入后将超过 1000 字，请减少选择或缩短正文")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                AppTextButton(onClick = { selected = emptyList(); insertionError = false }, enabled = selected.isNotEmpty()) {
+                    AppText("清空")
+                }
+                Spacer(Modifier.weight(1f))
+                AppTextButton(onClick = { insertionError = !onConfirm(selected) }, enabled = selected.isNotEmpty()) {
+                    AppText("插入 @（${selected.size}）")
                 }
             }
         }

@@ -505,6 +505,16 @@ class VideoDetailReturnCoverPolicyTest {
                 keepLoadedContentForBackPreview = true,
             )
         )
+        assertFalse(
+            shouldConsumeMiuixReturnSessionForVideoDetailEntry(
+                entryOwnsMiuixCardTransition = true,
+                isReturningFromDetail = true,
+                transitionEnabled = true,
+                sharedBoundsActive = true,
+                keepLoadedContentForBackPreview = false,
+                hasCommittedRelatedVideoNavigation = true,
+            )
+        )
     }
 
     @Test
@@ -594,6 +604,87 @@ class VideoDetailReturnCoverPolicyTest {
             shouldPunchThroughFlyingMediaToNativeListCard(
                 phase = VideoCardTransitionBackgroundPhase.OPENING,
                 isReturnGestureInProgress = false,
+            )
+        )
+    }
+
+    @Test
+    fun committedCardReturn_expandsCollapsedViewportBeforeExitClockStarts() {
+        val expand = shouldExpandPlayerViewportForSharedReturn(
+            isExitTransitionInProgress = false,
+            isReturnGestureInProgress = false,
+            isCommittedCardReturn = true,
+        )
+        assertTrue(expand)
+        assertEquals(
+            0f,
+            resolvePlayerCollapseProgressForLayout(
+                manualOrCompactCollapseProgress = 1f,
+                expandForSharedReturn = expand,
+            ),
+            0.0001f,
+        )
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = false,
+                isReturnGestureInProgress = false,
+                isCommittedCardReturn = true,
+                sharedReturnLikely = false,
+            )
+        )
+    }
+
+    @Test
+    fun retainedParent_keepsCollapsedViewportDuringChildReturn() {
+        val expand = shouldExpandPlayerViewportForSharedReturn(
+            isExitTransitionInProgress = true,
+            isReturnGestureInProgress = true,
+            isCommittedCardReturn = true,
+            keepLoadedContentForBackPreview = true,
+        )
+        assertFalse(expand)
+        assertEquals(
+            0.85f,
+            resolvePlayerCollapseProgressForLayout(
+                manualOrCompactCollapseProgress = 0.85f,
+                expandForSharedReturn = expand,
+            ),
+            0.0001f,
+        )
+    }
+
+    @Test
+    fun coveredParentAtZeroDepthIsNotTreatedAsSharedContainerReturning() {
+        assertFalse(
+            shouldTreatSharedContainerNavigationAsReturning(
+                sharedSurfaceVisible = false,
+                isRemoving = false,
+                isRunning = true,
+                relativeDepth = 0f,
+            )
+        )
+        assertFalse(
+            shouldTreatSharedContainerNavigationAsReturning(
+                sharedSurfaceVisible = true,
+                isRemoving = true,
+                isRunning = true,
+                relativeDepth = -0.3f,
+            )
+        )
+        assertTrue(
+            shouldTreatSharedContainerNavigationAsReturning(
+                sharedSurfaceVisible = false,
+                isRemoving = true,
+                isRunning = true,
+                relativeDepth = 0f,
+            )
+        )
+        assertTrue(
+            shouldTreatSharedContainerNavigationAsReturning(
+                sharedSurfaceVisible = false,
+                isRemoving = false,
+                isRunning = true,
+                relativeDepth = -0.15f,
             )
         )
     }

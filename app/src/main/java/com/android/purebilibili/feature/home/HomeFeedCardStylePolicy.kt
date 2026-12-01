@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.home
 
+import androidx.compose.ui.layout.ContentScale
 import com.android.purebilibili.core.store.HomeFeedCardStyle
 import com.android.purebilibili.core.util.WindowWidthSizeClass
 
@@ -23,11 +24,14 @@ internal const val HOME_FEED_OFFICIAL_COVER_ASPECT_RATIO = 4f / 3f
 /** 16:10，介于 16:9 与 4:3 之间。 */
 internal const val HOME_FEED_BILIPAI_COVER_ASPECT_RATIO = 16f / 10f
 
-/** 与投稿/CDN 源同比例，标准封面几乎不裁。 */
+/** 完整显示档的封面框比例。 */
 internal const val HOME_FEED_FULL_COVER_ASPECT_RATIO = 16f / 9f
 
 /** @deprecated 使用 [HOME_FEED_FULL_COVER_ASPECT_RATIO] */
 internal const val HOME_FEED_CURRENT_COVER_ASPECT_RATIO = HOME_FEED_FULL_COVER_ASPECT_RATIO
+
+internal fun resolveHomeFeedCoverContentScale(coverAspectRatio: Float): ContentScale =
+    if (coverAspectRatio == HOME_FEED_FULL_COVER_ASPECT_RATIO) ContentScale.Fit else ContentScale.Crop
 
 /**
  * 解析首页/相关推荐等视频卡封面框比例。
@@ -49,6 +53,7 @@ internal fun resolveHomeFeedCardLayout(
     style: HomeFeedCardStyle,
     gridColumns: Int = 2,
     widthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
+    nativeMiuix: Boolean = false,
 ): HomeFeedCardLayout {
     val coverAspectRatio = resolveHomeFeedCoverAspectRatio(
         style = style,
@@ -60,34 +65,18 @@ internal fun resolveHomeFeedCardLayout(
         gridColumns = gridColumns,
         widthSizeClass = widthSizeClass,
     )
-    return when (style) {
-        HomeFeedCardStyle.CURRENT -> HomeFeedCardLayout(
-            coverAspectRatio = coverAspectRatio,
-            outerPaddingDp = 6,
-            itemSpacingDp = 6,
-            verticalItemSpacingDp = 6,
-            storyCardHorizontalPaddingDp = 16,
-            density = density,
-        )
-
-        HomeFeedCardStyle.OFFICIAL -> HomeFeedCardLayout(
-            coverAspectRatio = coverAspectRatio,
-            // 统一 6dp 卡间距，垂直与水平一致，卡片墙更紧凑。
-            outerPaddingDp = 6,
-            itemSpacingDp = 6,
-            verticalItemSpacingDp = 6,
-            storyCardHorizontalPaddingDp = 0,
-            density = density,
-        )
-
-        HomeFeedCardStyle.BILIPAI -> HomeFeedCardLayout(
-            // 间距对齐 BiliPai Style.cardSpace / safeSpace 系：6dp 卡间距
-            coverAspectRatio = coverAspectRatio,
-            outerPaddingDp = 6,
-            itemSpacingDp = 6,
-            verticalItemSpacingDp = 6,
-            storyCardHorizontalPaddingDp = 8,
-            density = density,
-        )
-    }
+    // 网格采用应用的 4dp 间距刻度。原生 Miuix 的外边距和卡间距统一，
+    // 其他样式保留既有紧凑网格。
+    val gridSpacingDp = if (nativeMiuix) 8 else 6
+    return HomeFeedCardLayout(
+        coverAspectRatio = coverAspectRatio,
+        outerPaddingDp = gridSpacingDp,
+        itemSpacingDp = gridSpacingDp,
+        storyCardHorizontalPaddingDp = when (style) {
+            HomeFeedCardStyle.CURRENT -> 16
+            HomeFeedCardStyle.OFFICIAL -> 0
+            HomeFeedCardStyle.BILIPAI -> 8
+        },
+        density = density,
+    )
 }

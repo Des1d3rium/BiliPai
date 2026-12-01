@@ -1,8 +1,14 @@
 // 私信收件箱页面
 package com.android.purebilibili.feature.message
 
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.navigation3.LocalNavigationControlMotionGroup
+import com.android.purebilibili.navigation3.rememberNavigationControlMotionGroup
 import com.android.purebilibili.core.ui.components.appActionClickable
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.UserAvatarCornerMarkBadge
@@ -11,10 +17,12 @@ import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalContext
 import com.android.purebilibili.core.store.MessageCenterPreferences
 import androidx.compose.foundation.layout.*
@@ -29,11 +37,12 @@ import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.AlternateEmail
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -46,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -90,12 +100,27 @@ fun InboxScreen(
     onBack: () -> Unit,
     onTopItemClick: (MessageCenterDestination) -> Unit,
     onSessionClick: (talkerId: Long, sessionType: Int, userName: String) -> Unit,
+    paneWidth: Dp,
+    conversationWindowEnabled: Boolean = false,
     onOpenLink: (String) -> Unit = {},
     viewModel: InboxViewModel = viewModel()
 ) {
     val accountIdentity by com.android.purebilibili.core.store.TokenManager.accountIdentity.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val outsideActionLimit = if (LocalConfiguration.current.screenWidthDp < 360) 0 else 2
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, viewModel, accountIdentity) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            ForegroundMessageSync.snapshot.collect { snapshot ->
+                if (snapshot != null) viewModel.refreshFromForeground(snapshot)
+            }
+        }
+    }
+    // 进消息中心本地清空角标，退出不还原（官方 cleanUnread）。
+    LaunchedEffect(accountIdentity) {
+        com.android.purebilibili.core.store.MessageBadgeCleanState
+            .clean(com.android.purebilibili.core.store.TokenManager.midCache ?: 0L)
+    }
+    val outsideActionLimit = if (paneWidth < 360.dp) 0 else 2
     val webThemeQuery = if (AppSurfaceTokens.surface().luminance() < 0.5f) "native.theme=2&night=1" else "native.theme=1&night=0"
     val disabledLikesFlow = remember(context) { MessageCenterPreferences.disabledLikes(context) }
     val disabledLikes by disabledLikesFlow.collectAsStateWithLifecycle(initialValue = false)
@@ -110,7 +135,7 @@ fun InboxScreen(
     var auxiliaryPages by rememberSaveable(accountIdentity) { mutableStateOf<List<String>>(emptyList()) }
     var pendingBatch by remember(accountIdentity) { mutableStateOf<Int?>(null) }
     val goBack = { if (!viewModel.back()) onBack() }
-    BackHandler(enabled = uiState.pageType != 1, onBack = { goBack() })
+    com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = uiState.pageType != 1) { goBack() }
     if (auxiliaryPages.isNotEmpty()) {
         MessageAuxiliaryPage(
             page = auxiliaryPages.last(),
@@ -140,6 +165,9 @@ fun InboxScreen(
     ) { if (pendingBatch == 1) viewModel.markAllRead() else viewModel.clearSessions(); pendingBatch = null }
     var lastAutoLoadEndTs by remember(accountIdentity) { mutableLongStateOf(0L) }
     var pendingRemoveSession by remember(accountIdentity) { mutableStateOf<SessionItem?>(null) }
+    val conversationMotionGroup = if (conversationWindowEnabled) {
+        rememberNavigationControlMotionGroup(landAdjacentOnly = true)
+    } else null
 
     LaunchedEffect(uiState.sessions.firstOrNull()?.talker_id, uiState.isRefreshing, uiState.isLoading) {
         if (uiState.isRefreshing || uiState.isLoading) {
@@ -165,7 +193,9 @@ fun InboxScreen(
                         if (uiState.pageType == 1) {
                             AppIconButton(onClick = { onOpenLink("https://www.bilibili.com/h5/follow/newFans?navhide=1&$webThemeQuery") }) { AppIcon(Icons.Outlined.PersonAdd, "新增粉丝") }
                         }
-                        val visibleOutside = uiState.outside.filter { it.type in setOf(1, 2, 4, 8, 9) }.take(outsideActionLimit)
+                        val visibleOutside = remember(uiState.outside, outsideActionLimit) {
+                            uiState.outside.filter { it.type in setOf(1, 2, 4, 8, 9) }.take(outsideActionLimit)
+                        }
                         visibleOutside.forEach { item ->
                             val icon = when (item.type) {
                                 1 -> Icons.Outlined.DoneAll
@@ -176,7 +206,9 @@ fun InboxScreen(
                             }
                             AppIconButton(onClick = { openMenuItem(item) }, enabled = !uiState.isBatchOperating) { AppIcon(icon, item.title) }
                         }
-                        val overflow = uiState.menu + uiState.outside.filter { it !in visibleOutside }
+                        val overflow = remember(uiState.menu, uiState.outside, visibleOutside) {
+                            uiState.menu + uiState.outside.filter { it !in visibleOutside }
+                        }
                         var expanded by remember { mutableStateOf(false) }
                         if (overflow.isNotEmpty()) {
                             com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { expanded = true }) {
@@ -208,8 +240,13 @@ fun InboxScreen(
                 ) {
                     if (uiState.pageType == 1) {
                         item(key = "message_center_shortcut_row") {
+                            val shortcutItems = remember(uiState.feedUnreadData, disabledLikes) {
+                                buildMessageCenterTopItems(uiState.feedUnreadData).map {
+                                    if (disabledLikes && it.destination == MessageCenterDestination.LikeMe) it.copy(unreadCount = 0) else it
+                                }
+                            }
                             MessageCenterTopShortcutRow(
-                                items = buildMessageCenterTopItems(uiState.feedUnreadData).map { if (disabledLikes && it.destination == MessageCenterDestination.LikeMe) it.copy(unreadCount = 0) else it },
+                                items = shortcutItems,
                                 onItemClick = { destination ->
                                     if (disabledLikes && destination == MessageCenterDestination.LikeMe) android.widget.Toast.makeText(context, "已禁用", android.widget.Toast.LENGTH_SHORT).show()
                                     else onTopItemClick(destination)
@@ -300,37 +337,47 @@ fun InboxScreen(
                                 }
                                 val userInfo = uiState.userInfoMap[session.talker_id]
                                 val imEntry = viewModel.entry(session)
-                                SessionListItem(
-                                    session = session,
-                                    userInfo = userInfo,
-                                    onClick = {
-                                        val userName = InboxUserInfoResolver.resolveDisplayName(
-                                            cached = userInfo,
-                                            session = session
-                                        )
-                                        val entry = viewModel.entry(session)
-                                        if (!viewModel.openFolder(session)) {
-                                            when {
-                                                entry?.systemNotice == true -> onTopItemClick(MessageCenterDestination.SystemNotice)
-                                                entry?.isPrivate == true -> onSessionClick(session.talker_id, 1, userName)
-                                                !entry?.chatUrl.isNullOrBlank() -> onOpenLink(entry!!.chatUrl)
-                                                session.talker_id > 0 -> onSessionClick(session.talker_id, session.session_type, userName)
+                                val conversationTarget: BiliPaiNavKey? = when {
+                                    imEntry?.systemNotice == true -> BiliPaiNavKey.SystemNotice
+                                    conversationWindowEnabled && imEntry?.isPrivate == true &&
+                                        imEntry.folderPage == null && session.talker_id > 0L ->
+                                        BiliPaiNavKey.Chat(session.talker_id, sessionType = 1)
+                                    else -> null
+                                }
+                                CompositionLocalProvider(LocalNavigationControlMotionGroup provides conversationMotionGroup) {
+                                    SessionListItem(
+                                        session = session,
+                                        userInfo = userInfo,
+                                        conversationTarget = conversationTarget,
+                                        onClick = {
+                                            val userName = InboxUserInfoResolver.resolveDisplayName(
+                                                cached = userInfo,
+                                                session = session
+                                            )
+                                            val entry = viewModel.entry(session)
+                                            if (!viewModel.openFolder(session)) {
+                                                when {
+                                                    entry?.systemNotice == true -> onTopItemClick(MessageCenterDestination.SystemNotice)
+                                                    entry?.isPrivate == true -> onSessionClick(session.talker_id, 1, userName)
+                                                    !entry?.chatUrl.isNullOrBlank() -> onOpenLink(entry!!.chatUrl)
+                                                    session.talker_id > 0 -> onSessionClick(session.talker_id, session.session_type, userName)
+                                                }
                                             }
-                                        }
-                                    },
-                                    onAvatarClick = viewModel.entry(session)?.profileMid?.takeIf { it > 0L }?.let { mid -> { onOpenLink("bilibili://space/$mid") } },
-                                    onRemove = { pendingRemoveSession = session },
-                                    onMarkRead = { viewModel.markRead(session) },
-                                    isPrivate = imEntry?.isPrivate == true,
-                                    unreadDot = imEntry?.unreadDot == true,
-                                    unreadLabel = imEntry?.unreadLabel.orEmpty(),
-                                    pendantUrl = imEntry?.pendantUrl.orEmpty(),
-                                    officialType = imEntry?.officialType,
-                                    vipColor = imEntry?.vipColor == true,
-                                    userLabel = imEntry?.userLabel.orEmpty(),
-                                    onToggleTop = { viewModel.toggleTop(session) },
-                                    onToggleDnd = { viewModel.toggleDnd(session) },
-                                )
+                                        },
+                                        onAvatarClick = viewModel.entry(session)?.profileMid?.takeIf { it > 0L }?.let { mid -> { onOpenLink("bilibili://space/$mid") } },
+                                        onRemove = { pendingRemoveSession = session },
+                                        onMarkRead = { viewModel.markRead(session) },
+                                        isPrivate = imEntry?.isPrivate == true,
+                                        unreadDot = imEntry?.unreadDot == true,
+                                        unreadLabel = imEntry?.unreadLabel.orEmpty(),
+                                        pendantUrl = imEntry?.pendantUrl.orEmpty(),
+                                        officialType = imEntry?.officialType,
+                                        vipColor = imEntry?.vipColor == true,
+                                        userLabel = imEntry?.userLabel.orEmpty(),
+                                        onToggleTop = { viewModel.toggleTop(session) },
+                                        onToggleDnd = { viewModel.toggleDnd(session) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -359,18 +406,22 @@ fun InboxScreen(
                 }
             }
 
-            uiState.operationError?.let { error ->
+            uiState.operationError?.let { errorEvent ->
+                LaunchedEffect(errorEvent.id, viewModel) {
+                    kotlinx.coroutines.delay(3_000L)
+                    viewModel.consumeOperationError(errorEvent.id)
+                }
                 AppSnackbar(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(16.dp),
                     action = {
-                        AppTextButton(onClick = { viewModel.clearOperationError() }) {
+                        AppTextButton(onClick = { viewModel.consumeOperationError(errorEvent.id) }) {
                             AppText("知道了")
                         }
                     }
                 ) {
-                    AppText(error)
+                    AppText(errorEvent.message)
                 }
             }
         }
@@ -407,16 +458,17 @@ fun InboxScreen(
 private fun MessageCenterTopShortcutRow(
     items: List<MessageCenterTopItem>,
     onItemClick: (MessageCenterDestination) -> Unit
-) {
+) = NavigationControlMotionGroup(landAdjacentOnly = true) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         val columns = 4
+        val rows = remember(items, columns) { items.chunked(columns) }
 
         Column {
-            items.chunked(columns).forEachIndexed { rowIndex, rowItems ->
+            rows.forEachIndexed { rowIndex, rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -434,7 +486,7 @@ private fun MessageCenterTopShortcutRow(
                     }
                 }
 
-                if (rowIndex != items.chunked(columns).lastIndex) {
+                if (rowIndex != rows.lastIndex) {
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             }
@@ -448,13 +500,23 @@ private fun MessageCenterShortcutCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val target = when (item.destination) {
+        MessageCenterDestination.ReplyMe -> BiliPaiNavKey.ReplyMe
+        MessageCenterDestination.AtMe -> BiliPaiNavKey.AtMe
+        MessageCenterDestination.LikeMe -> BiliPaiNavKey.LikeMe
+        MessageCenterDestination.SystemNotice -> BiliPaiNavKey.SystemNotice
+    }
+    val control = rememberSystemWindowNavigationControl(target, AppShapes.container(ContainerLevel.Card), onClick)
     val icon = when (item.destination) {
         MessageCenterDestination.ReplyMe -> androidx.compose.material.icons.Icons.Outlined.ChatBubbleOutline
         MessageCenterDestination.AtMe -> androidx.compose.material.icons.Icons.Outlined.AlternateEmail
-        MessageCenterDestination.LikeMe -> androidx.compose.material.icons.Icons.Outlined.FavoriteBorder
+        MessageCenterDestination.LikeMe -> Icons.Outlined.ThumbUp
         MessageCenterDestination.SystemNotice -> androidx.compose.material.icons.Icons.Outlined.NotificationsNone
     }
-    Column(modifier.appActionClickable(onClick = onClick).padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.then(control.modifier).appActionClickable(onClick = control.onClick).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box {
             AppSurface(modifier = Modifier.size(44.dp), shape = CircleShape, color = AppSurfaceTokens.surfaceContainer()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AppIcon(icon, item.title, tint = AppContentColors.accent(), modifier = Modifier.size(20.dp)) }
@@ -589,7 +651,7 @@ private fun SessionListItemSkeleton(
 }
 
 @Composable
-fun SessionListItem(
+internal fun SessionListItem(
     session: SessionItem,
     userInfo: UserBasicInfo? = null,
     onClick: () -> Unit,
@@ -605,6 +667,7 @@ fun SessionListItem(
     vipColor: Boolean = false,
     userLabel: String = "",
     onAvatarClick: (() -> Unit)? = null,
+    conversationTarget: BiliPaiNavKey? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val useGroupedListCards = rememberAppSemanticVisualPolicy().prefersGroupedListCards
@@ -618,17 +681,20 @@ fun SessionListItem(
         session = session
     )
 
+    val shape = if (useGroupedListCards) AppShapes.container(ContainerLevel.Card) else RectangleShape
+    val conversation = conversationTarget?.let { rememberSystemWindowNavigationControl(it, shape, onClick) }
+    val returnMotion = conversation?.modifier ?: rememberSystemWindowControlNeighborModifier()
     AppSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = appActionWithFeedback(onClick), onLongClick = { showMenu = true })
+            .appCombinedClickable(
+                onClick = appActionWithFeedback(conversation?.onClick ?: onClick),
+                onLongClick = { showMenu = true },
+            )
             .messageSecondaryClick { showMenu = true }
-            .padding(horizontal = if (useGroupedListCards) 12.dp else 0.dp, vertical = if (useGroupedListCards) 3.dp else 0.dp),
-        shape = if (useGroupedListCards) {
-            AppShapes.container(ContainerLevel.Card)
-        } else {
-            RectangleShape
-        },
+            .padding(horizontal = if (useGroupedListCards) 12.dp else 0.dp, vertical = if (useGroupedListCards) 3.dp else 0.dp)
+            .then(returnMotion),
+        shape = shape,
         color = when {
             useGroupedListCards && session.top_ts > 0 -> AppSurfaceTokens.secondaryContainer().copy(alpha = 0.55f)
             useGroupedListCards -> AppSurfaceTokens.surfaceContainer()

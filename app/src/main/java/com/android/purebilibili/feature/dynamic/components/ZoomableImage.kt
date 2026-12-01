@@ -3,9 +3,11 @@ package com.android.purebilibili.feature.dynamic.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -30,10 +33,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.asPainter
 import kotlin.math.abs
 import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import kotlinx.coroutines.Job
@@ -70,6 +75,9 @@ fun ZoomableImage(
     originalImageUrl: String? = null,
     originalQuality: Boolean = false,
     publicContent: Boolean = false,
+    initialImage: coil3.Image? = null,
+    onImageDrawn: () -> Unit = {},
+    onImageError: () -> Unit = {},
 ) {
     // Gesture coroutines outlive recomposition; always use the current host callbacks.
     val latestOnZoomChange by rememberUpdatedState(onZoomChange)
@@ -85,7 +93,11 @@ fun ZoomableImage(
     var offsetY by remember { mutableFloatStateOf(0f) }
     
     // 图片原始尺寸
-    var imageSize by remember { mutableStateOf(IntSize.Zero) }
+    var imageSize by remember { mutableStateOf(initialImage?.let { IntSize(it.width, it.height) } ?: IntSize.Zero) }
+    val imageContext = LocalContext.current
+    val initialPainter = remember(initialImage, imageContext) { initialImage?.asPainter(imageContext) }
+    val latestOnImageDrawn by rememberUpdatedState(onImageDrawn)
+    var drawableReady by remember { mutableStateOf(false) }
     // 容器尺寸
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // The preview surface moves/scales while dragging. Keep dismiss deltas in the root frame,
@@ -119,7 +131,7 @@ fun ZoomableImage(
                 targetValue = 1f,
                 animationSpec = tween(
                     durationMillis = if (reduceMotion) 0 else durationMillis,
-                    easing = CubicBezierEasing(0f, 0f, 0.58f, 1f),
+                    easing = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEaseOut,
                 ),
             ) {
                 scale = startScale + (targetScale - startScale) * value
@@ -131,6 +143,33 @@ fun ZoomableImage(
                 offsetX = offset.x
                 offsetY = offset.y
                 latestOnZoomChange(scale)
+            }
+        }
+    }
+
+    fun animateTransformSpring(targetScale: Float, targetOffset: Offset) {
+        stopMotion()
+        if (reduceMotion) {
+            scale = targetScale
+            offsetX = targetOffset.x
+            offsetY = targetOffset.y
+            latestOnZoomChange(scale)
+            return
+        }
+        val startScale = scale
+        val startOffset = Offset(offsetX, offsetY)
+        motionJob = motionScope.launch {
+            Animatable(0f).animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ) {
+                scale = startScale + (targetScale - startScale) * value
+                offsetX = startOffset.x + (targetOffset.x - startOffset.x) * value
+                offsetY = startOffset.y + (targetOffset.y - startOffset.y) * value
+                latestOnZoomChange(scale.coerceAtLeast(1f))
             }
         }
     }
@@ -340,27 +379,55 @@ fun ZoomableImage(
                                                 containerWidth = containerSize.width,
                                                 containerHeight = containerSize.height
                                             ).maxScale
-                                            scale = (scale * zoomChange).coerceIn(1f, maxScale)
-
-                                            if (oldScale != scale) {
-                                                val zoomFactor = scale / oldScale
-                                                val dx = (1 - zoomFactor) * (centroid.x - containerSize.width / 2f - offsetX)
-                                                val dy = (1 - zoomFactor) * (centroid.y - containerSize.height / 2f - offsetY)
-                                                offsetX += dx
-                                                offsetY += dy
+                                            val rawScale = oldScale * zoomChange
+                                            scale = if (isMultiTouch) {
+                                                when {
+                                                    rawScale < 1f -> (
+                                                        if (oldScale < 1f) oldScale + (rawScale - oldScale) * 0.35f
+                                                        else 1f - (1f - rawScale) * 0.35f
+                                                    ).coerceIn(0.85f, 1f)
+                                                    rawScale > maxScale -> (
+                                                        if (oldScale > maxScale) oldScale + (rawScale - oldScale) * 0.35f
+                                                        else maxScale + (rawScale - maxScale) * 0.35f
+                                                    ).coerceAtMost(maxScale * 1.15f)
+                                                    else -> rawScale
+                                                }
+                                            } else {
+                                                rawScale.coerceIn(1f, maxScale)
                                             }
 
-                                            offsetX += panChange.x
-                                            offsetY += panChange.y
+                                            var deltaX = panChange.x
+                                            var deltaY = panChange.y
+                                            if (oldScale != scale) {
+                                                val zoomFactor = scale / oldScale
+                                                deltaX += (1 - zoomFactor) * (centroid.x - containerSize.width / 2f - offsetX)
+                                                deltaY += (1 - zoomFactor) * (centroid.y - containerSize.height / 2f - offsetY)
+                                            }
 
-                                            val offset = clampZoomableImageOffset(
-                                                Offset(offsetX, offsetY),
-                                                resolveZoomableImagePanBounds(imageSize, containerSize, scale),
+                                            val bounds = resolveZoomableImagePanBounds(
+                                                imageSize,
+                                                containerSize,
+                                                scale.coerceIn(1f, maxScale),
                                             )
-                                            offsetX = offset.x
-                                            offsetY = offset.y
+                                            if (isMultiTouch || scale > 1.01f) {
+                                                val maxOverPanPx = 72f * density
+                                                fun applyRubberBandPan(current: Float, delta: Float, limit: Float): Float {
+                                                    val pullingOutward = (current > limit && delta > 0f) || (current < -limit && delta < 0f)
+                                                    val next = current + if (pullingOutward) delta * 0.35f else delta
+                                                    return next.coerceIn(-limit - maxOverPanPx, limit + maxOverPanPx)
+                                                }
+                                                offsetX = applyRubberBandPan(offsetX, deltaX, bounds.x)
+                                                offsetY = applyRubberBandPan(offsetY, deltaY, bounds.y)
+                                            } else {
+                                                val clamped = clampZoomableImageOffset(
+                                                    Offset(offsetX + deltaX, offsetY + deltaY),
+                                                    bounds,
+                                                )
+                                                offsetX = clamped.x
+                                                offsetY = clamped.y
+                                            }
 
-                                            latestOnZoomChange(scale)
+                                            latestOnZoomChange(scale.coerceAtLeast(1f))
                                         }
 
                                         if (isMultiTouch || scale > 1.01f) {
@@ -387,11 +454,29 @@ fun ZoomableImage(
                             }
                         } while (!gestureCanceled && event.changes.any { it.pressed })
 
-                        if (!gestureCanceled && !isMultiTouch &&
+                        if (!gestureCanceled &&
                             gestureMode == ZoomableImageGestureMode.IMAGE_INTERACTION
                         ) {
-                            val velocity = panVelocityTracker.calculateVelocity()
-                            flingImage(Offset(velocity.x, velocity.y))
+                            val maxScale = resolveZoomableImageScaleLimits(
+                                imageWidth = imageSize.width,
+                                imageHeight = imageSize.height,
+                                containerWidth = containerSize.width,
+                                containerHeight = containerSize.height,
+                            ).maxScale
+                            val clampedScale = scale.coerceIn(1f, maxScale)
+                            val clampedOffset = clampZoomableImageOffset(
+                                Offset(offsetX, offsetY),
+                                resolveZoomableImagePanBounds(imageSize, containerSize, clampedScale),
+                            )
+                            val needsRebound = abs(scale - clampedScale) > 0.001f ||
+                                abs(offsetX - clampedOffset.x) > 0.5f ||
+                                abs(offsetY - clampedOffset.y) > 0.5f
+                            if (needsRebound) {
+                                animateTransformSpring(clampedScale, clampedOffset)
+                            } else if (!isMultiTouch) {
+                                val velocity = panVelocityTracker.calculateVelocity()
+                                flingImage(Offset(velocity.x, velocity.y))
+                            }
                         }
                         if (verticalDismissStarted) {
                             verticalDismissStarted = false
@@ -413,17 +498,25 @@ fun ZoomableImage(
             model = model,
             contentDescription = contentDescription,
             imageLoader = imageLoader,
+            placeholder = initialPainter,
+            error = initialPainter,
             modifier = Modifier
                 .fillMaxSize()
                 .align(Alignment.Center)
                 .testTag(ZOOMABLE_IMAGE_TAG)
+                .drawWithContent {
+                    drawContent()
+                    if (drawableReady && imageSize.width > 0 && imageSize.height > 0) latestOnImageDrawn()
+                }
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offsetX
                     translationY = offsetY
             },
+            onLoading = { drawableReady = it.painter != null },
             onSuccess = { state ->
+                drawableReady = true
                 val originalSize = state.painter.intrinsicSize
                 if (originalSize.width > 0 && originalSize.height > 0) {
                     imageSize = IntSize(originalSize.width.toInt(), originalSize.height.toInt())
@@ -433,6 +526,7 @@ fun ZoomableImage(
                     }
                 }
             },
+            onError = { drawableReady = initialPainter != null; onImageError() },
             // 使用 Fit 模式确保初始完整显示
             contentScale = ContentScale.Fit
         )

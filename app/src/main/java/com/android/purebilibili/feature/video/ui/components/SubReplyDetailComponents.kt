@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
@@ -43,10 +42,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.animation.MaybeDissolvableVideoCard
@@ -74,7 +77,7 @@ const val SUB_REPLY_DETAIL_SORT_TAG = "subreply_detail_sort"
 const val SUB_REPLY_DETAIL_CONVERSATION_TAG_PREFIX = "subreply_detail_conversation_"
 const val SUB_REPLY_DETAIL_ITEM_TAG_PREFIX = "subreply_detail_item_"
 
-private val SUB_REPLY_DIRECTED_MESSAGE_PATTERN = Regex("""^\s*回复\s*@.+?[：:]""")
+const val SUB_REPLY_DETAIL_PARTIAL_TAG = "subreply_detail_partial"
 
 internal data class SubReplyDetailLayoutPolicy(
     val listBottomPaddingDp: Int,
@@ -189,12 +192,12 @@ internal fun shouldShowSubReplyManualLoadMore(
 }
 
 internal fun resolveSubReplyDetailDisplayCount(
-    rootReply: ReplyItem,
+    rootReply: ReplyItem?,
     loadedReplyCount: Int,
     remoteReplyCount: Int = 0
 ): Int {
     return maxOf(
-        resolveReplyThreadCount(rootReply),
+        rootReply?.let(::resolveReplyThreadCount) ?: 0,
         remoteReplyCount,
         loadedReplyCount
     ).coerceAtLeast(0)
@@ -206,7 +209,7 @@ internal fun resolveSubReplyConversationSectionTitle(replyCount: Int): String {
 
 
 internal fun shouldShowSubReplyConversationAction(item: ReplyItem): Boolean {
-    return SUB_REPLY_DIRECTED_MESSAGE_PATTERN.containsMatchIn(item.content.message)
+    return item.root > 0L && item.dialog > 0L && item.parent != item.root
 }
 
 internal fun shouldRenderSubReplyConversationAction(
@@ -257,11 +260,16 @@ internal fun resolveSubReplyDetailListScrollResetKey(
 internal fun resolveSubReplyTargetListIndex(
     rootReplyId: Long,
     visibleReplies: List<ReplyItem>,
-    targetReplyId: Long
+    targetReplyId: Long,
+    threadRows: List<SubReplyThreadRow> = emptyList(),
 ): Int? {
     if (targetReplyId <= 0L) return null
     if (targetReplyId == rootReplyId) return 0
-    val replyIndex = visibleReplies.indexOfFirst { it.rpid == targetReplyId }
+    val replyIndex = if (threadRows.isEmpty()) {
+        visibleReplies.indexOfFirst { it.rpid == targetReplyId }
+    } else {
+        threadRows.indexOfFirst { it.replyId == targetReplyId }
+    }
     return replyIndex.takeIf { it >= 0 }?.plus(1)
 }
 
@@ -332,6 +340,7 @@ internal fun VideoInlineSubReplyDetailContent(
     onCommentLike: (Long) -> Unit,
     onCommentHate: (Long) -> Unit,
     onReportComment: (Long, Int) -> Unit,
+    onToggleTopComment: (ReplyItem) -> Unit = {},
     onUrlClick: (String) -> Unit,
     showIdentityDecorations: Boolean,
     onAvatarClick: (String) -> Unit,
@@ -342,11 +351,11 @@ internal fun VideoInlineSubReplyDetailContent(
     com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = true) {
         onDismiss()
     }
-    if (rootReply == null) {
+    if (rootReply == null && state.items.isEmpty()) {
         SubReplyInitialContent(
             isLoading = state.isLoading,
             error = state.error,
-            onRetry = onLoadMore,
+            onRetry = onRefresh,
             onDismiss = onDismiss,
             modifier = modifier,
         )
@@ -358,10 +367,10 @@ internal fun VideoInlineSubReplyDetailContent(
     val motion = com.android.purebilibili.core.ui.rememberAppBottomSheetMotion()
     val motionEnabled = !motion.reducedMotion &&
         com.android.purebilibili.core.ui.LocalAppThemeConfig.current.uiEntranceAnimationEnabled
-    val entranceProgress = remember(rootReply.rpid) {
+    val entranceProgress = remember(state.threadRootId) {
         Animatable(if (motionEnabled) 1f else 0f)
     }
-    LaunchedEffect(rootReply.rpid, motionEnabled) {
+    LaunchedEffect(state.threadRootId, motionEnabled) {
         if (motionEnabled) {
             entranceProgress.animateTo(0f, animationSpec = motion.dragSettleSpec)
         } else {
@@ -404,6 +413,13 @@ internal fun VideoInlineSubReplyDetailContent(
         onCommentLike = onCommentLike,
         onCommentHate = onCommentHate,
         onReportComment = onReportComment,
+        onToggleTopComment = onToggleTopComment,
+        pinnedReplyIds = commentState.pinnedReplyIds,
+        menuCallbacks = ReplyMenuCallbacks(
+            onReport = { reply, reason -> onReportComment(reply.rpid, reason) },
+            onCheckFraud = onCheckCommentFraud,
+            onToggleTop = onToggleTopComment,
+        ),
         likedComments = commentState.likedComments,
         hatedComments = commentState.hatedComments,
         onUrlClick = onUrlClick,
@@ -419,8 +435,10 @@ internal fun VideoInlineSubReplyDetailContent(
 
 private data class SubReplyDetailPage(
     val key: Triple<Long, Boolean, Long>,
-    val rootReply: ReplyItem,
+    val rootReply: ReplyItem?,
     val replies: List<ReplyItem>,
+    val threadRows: List<SubReplyThreadRow>,
+    val collapsedBranches: Set<Long>,
     val conversationMode: Boolean,
     val listState: LazyListState,
     val isRefreshing: Boolean,
@@ -434,7 +452,7 @@ private data class SubReplyDetailPage(
 
 @Composable
 internal fun SubReplyDetailContent(
-    rootReply: ReplyItem,
+    rootReply: ReplyItem?,
     subReplies: List<ReplyItem>,
     sortMode: SubReplySortMode,
     error: String?,
@@ -465,6 +483,9 @@ internal fun SubReplyDetailContent(
     onCommentLike: ((Long) -> Unit)? = null,
     onCommentHate: ((Long) -> Unit)? = null,
     onReportComment: ((Long, Int) -> Unit)? = null,
+    onToggleTopComment: ((ReplyItem) -> Unit)? = null,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
     likedComments: Set<Long> = emptySet(),
     hatedComments: Set<Long> = emptySet(),
     onUrlClick: ((String) -> Unit)? = null,
@@ -488,31 +509,34 @@ internal fun SubReplyDetailContent(
         LocalConfiguration.current.screenHeightDp
     )
     val context = LocalContext.current
-    val showLoadedReplyCount by com.android.purebilibili.core.store.SettingsManager
-        .getSubReplyLoadedCountEnabled(context)
+    val threadRootId = rootReply?.rpid?.takeIf { it > 0L }
+        ?: subReplies.firstOrNull { it.root > 0L }?.root ?: 0L
+    val showLoadedReplyCount by SettingsManager.getSubReplyLoadedCountEnabled(context)
+        .collectAsStateWithLifecycle(initialValue = false)
+    val threadedRepliesEnabled by remember(context) { SettingsManager.getSubReplyThreadedEnabled(context) }
         .collectAsStateWithLifecycle(initialValue = false)
     val avatarPushEnabled = rememberCommentAvatarPushEnabled()
-    var wasRefreshing by remember(rootReply.rpid) { mutableStateOf(false) }
+    var wasRefreshing by remember(threadRootId) { mutableStateOf(false) }
     LaunchedEffect(isRefreshing, error) {
         if (wasRefreshing && !isRefreshing && error != null) {
             Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
         }
         wasRefreshing = isRefreshing
     }
-    var highlightedTargetId by remember(rootReply.rpid) { mutableLongStateOf(0L) }
-    var targetReplyHandled by rememberSaveable(rootReply.rpid, targetReplyId) { mutableStateOf(false) }
-    var targetReplyMissing by rememberSaveable(rootReply.rpid, targetReplyId) { mutableStateOf(false) }
+    var highlightedTargetId by remember(threadRootId) { mutableLongStateOf(0L) }
+    var targetReplyHandled by rememberSaveable(threadRootId, targetReplyId) { mutableStateOf(false) }
+    var targetReplyMissing by rememberSaveable(threadRootId, targetReplyId) { mutableStateOf(false) }
     LaunchedEffect(highlightedTargetId) {
         if (highlightedTargetId <= 0L) return@LaunchedEffect
         delay(1_400)
         highlightedTargetId = 0L
     }
-    var conversationAnchor by remember(rootReply.rpid) { mutableStateOf<ReplyItem?>(null) }
+    var conversationAnchor by remember(threadRootId) { mutableStateOf<ReplyItem?>(null) }
     // 与 LazyListState 一起恢复，避免重建后用首次进场逻辑覆盖已保存的位置。
-    var previousConversationMode by rememberSaveable(rootReply.rpid) { mutableStateOf<Boolean?>(null) }
-    var previousSortMode by rememberSaveable(rootReply.rpid) { mutableIntStateOf(sortMode.apiMode) }
-    var savedListIndex by rememberSaveable(rootReply.rpid) { mutableIntStateOf(-1) }
-    var savedListOffset by rememberSaveable(rootReply.rpid) { mutableIntStateOf(0) }
+    var previousConversationMode by rememberSaveable(threadRootId) { mutableStateOf<Boolean?>(null) }
+    var previousSortMode by rememberSaveable(threadRootId) { mutableIntStateOf(sortMode.apiMode) }
+    var savedListIndex by rememberSaveable(threadRootId) { mutableIntStateOf(-1) }
+    var savedListOffset by rememberSaveable(threadRootId) { mutableIntStateOf(0) }
     val savedListScroll = if (savedListIndex >= 0) {
         SubReplyDetailSavedScrollPosition(savedListIndex, savedListOffset)
     } else null
@@ -530,8 +554,29 @@ internal fun SubReplyDetailContent(
     val localConversationMode = conversationAnchor != null
     val effectiveConversationMode = isConversationMode || localConversationMode
     val activeConversationId = conversationAnchor?.rpid ?: conversationAnchorId
-    val allRepliesListState = key(rootReply.rpid) { rememberLazyListState() }
-    val conversationListState = key(rootReply.rpid, activeConversationId) { rememberLazyListState() }
+    val showThreadedReplies = threadedRepliesEnabled && rootReply != null && !effectiveConversationMode
+    var collapsedBranches by remember(threadRootId, rootReply?.oid, targetReplyId) {
+        mutableStateOf(emptySet<Long>())
+    }
+    val threadRows = if (showThreadedReplies) {
+        // 内容更新可复用结构，父子关系或列表顺序变化时重新计算连线。
+        val threadLinks = remember(visibleReplies) { visibleReplies.subReplyThreadLinks() }
+        remember(threadRootId, threadLinks) { buildSubReplyThreadRows(threadRootId, threadLinks) }
+    } else {
+        emptyList()
+    }
+    val hidingTarget = remember(threadRows, targetReplyId, targetReplyHandled, collapsedBranches) {
+        if (targetReplyHandled) emptySet()
+        else threadRows.collapsedBranchesHiding(targetReplyId, collapsedBranches)
+    }
+    val displayedCollapsedBranches = remember(collapsedBranches, hidingTarget) { collapsedBranches - hidingTarget }
+    val displayedThreadRows = remember(threadRows, displayedCollapsedBranches) {
+        threadRows.visibleThreadRows(displayedCollapsedBranches)
+    }
+    // A collapsed branch can keep the footer in view while its next pages arrive.
+    val hasHiddenThreadReplies = displayedThreadRows.size < threadRows.size
+    val allRepliesListState = key(threadRootId) { rememberLazyListState() }
+    val conversationListState = key(threadRootId, activeConversationId) { rememberLazyListState() }
     // Keep separate states: the outgoing list must not jump when the next level resets.
     val listState = if (effectiveConversationMode) conversationListState else allRepliesListState
     val detailReplyDisplayCount = remember(rootReply, subReplies.size, remoteReplyCount) {
@@ -542,12 +587,12 @@ internal fun SubReplyDetailContent(
         )
     }
     val listScrollResetKey = remember(
-        rootReply.rpid,
+        threadRootId,
         effectiveConversationMode,
         visibleReplies.firstOrNull()?.rpid
     ) {
         resolveSubReplyDetailListScrollResetKey(
-            rootReplyId = rootReply.rpid,
+            rootReplyId = threadRootId,
             effectiveConversationMode = effectiveConversationMode,
             visibleReplies = visibleReplies
         )
@@ -568,10 +613,10 @@ internal fun SubReplyDetailContent(
             )
         }
     }
-    val shouldLoadMore by remember(listState, isLoading, isEnd, error, localConversationMode) {
+    val shouldLoadMore by remember(listState, isLoading, isEnd, error, localConversationMode, hasHiddenThreadReplies) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
-            error == null && !localConversationMode &&
+            error == null && !localConversationMode && !hasHiddenThreadReplies &&
                 shouldLoadMoreSubReplyList(
                     lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
                     totalItemsCount = layoutInfo.totalItemsCount,
@@ -581,10 +626,10 @@ internal fun SubReplyDetailContent(
         }
     }
     val shouldPrefetchShortList by remember(
-        canScrollForwardState, isLoading, isEnd, error, localConversationMode, visibleReplies.size, detailReplyDisplayCount
+        canScrollForwardState, isLoading, isEnd, error, localConversationMode, hasHiddenThreadReplies
     ) {
         derivedStateOf {
-            error == null && !localConversationMode &&
+            error == null && !localConversationMode && !hasHiddenThreadReplies &&
                 shouldPrefetchSubRepliesWhenListNotScrollable(
                     isLoading = isLoading,
                     isEnd = isEnd,
@@ -611,7 +656,7 @@ internal fun SubReplyDetailContent(
     LaunchedEffect(shouldPrefetchShortList, visibleReplies.size, detailReplyDisplayCount, paginationPage) {
         if (shouldPrefetchShortList) onLoadMore()
     }
-    LaunchedEffect(rootReply.rpid, effectiveConversationMode, activeConversationId, sortMode) {
+    LaunchedEffect(threadRootId, effectiveConversationMode, activeConversationId, sortMode) {
         val previousMode = previousConversationMode
         val currentMode = listScrollResetKey.conversationMode
         when (
@@ -649,29 +694,35 @@ internal fun SubReplyDetailContent(
         previousConversationMode = currentMode
         previousSortMode = sortMode.apiMode
     }
-    LaunchedEffect(rootReply.rpid, targetReplyId, visibleReplies, isLoading, isEnd, effectiveConversationMode, error, paginationPage) {
+    LaunchedEffect(threadRootId, targetReplyId, visibleReplies, displayedThreadRows, isLoading, isEnd, effectiveConversationMode, activeConversationId, rootReply, error, paginationPage) {
         if (targetReplyId <= 0L) {
             highlightedTargetId = 0L
             return@LaunchedEffect
         }
         // This is an entry-time navigation request, not a persistent scroll anchor.
         // Loading/refreshing changes the effect keys but must not replay the jump.
-        if (targetReplyHandled || effectiveConversationMode) return@LaunchedEffect
+        val locateFallbackTarget = rootReply == null && isConversationMode && activeConversationId == targetReplyId
+        if (targetReplyHandled || (effectiveConversationMode && !locateFallbackTarget)) return@LaunchedEffect
+        // The retained target is already present while DialogList is loading. Wait for its
+        // context before consuming the one-shot jump, otherwise it highlights the placeholder.
+        if (locateFallbackTarget && (isLoading || error != null)) return@LaunchedEffect
         val targetIndex = resolveSubReplyTargetListIndex(
-            rootReplyId = rootReply.rpid,
+            rootReplyId = threadRootId,
             visibleReplies = visibleReplies,
-            targetReplyId = targetReplyId
+            targetReplyId = targetReplyId,
+            threadRows = displayedThreadRows,
         )
         when {
             targetIndex != null -> {
                 // Commit the entry jump without a long animation that a page update
                 // could cancel after the navigation request has already been consumed.
                 listState.scrollToItem(targetIndex)
+                collapsedBranches = displayedCollapsedBranches
                 targetReplyHandled = true
                 highlightedTargetId = targetReplyId
             }
-            error == null && !isLoading && !isEnd -> onLoadMore()
-            error == null && !isLoading && isEnd -> {
+            error == null && !isLoading && !isEnd && rootReply != null -> onLoadMore()
+            error == null && !isLoading && isEnd && rootReply != null -> {
                 targetReplyHandled = true
                 targetReplyMissing = true
             }
@@ -700,18 +751,42 @@ internal fun SubReplyDetailContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CommentCascadingContent(
-                    targetState = effectiveConversationMode,
-                    contentKey = { it },
-                    isDeeper = { it },
-                ) { conversationMode ->
-                    AppText(
-                        text = if (conversationMode) "对话详情" else "评论详情",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = appearance.primaryTextColor,
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CommentCascadingContent(
+                        targetState = effectiveConversationMode,
+                        contentKey = { it },
+                        isDeeper = { it },
+                    ) { conversationMode ->
+                        AppText(
+                            text = if (conversationMode) "对话详情" else "评论详情",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = appearance.primaryTextColor,
+                        )
+                    }
+                    if (rootReply == null && (!isLoading || effectiveConversationMode)) {
+                        AppText(
+                            text = "部分结果",
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag(SUB_REPLY_DETAIL_PARTIAL_TAG)
+                                .clearAndSetSemantics {
+                                    contentDescription = if (effectiveConversationMode) {
+                                        "完整楼层暂不可用，当前显示目标回复所在对话；下拉刷新可重试完整楼层"
+                                    } else {
+                                        "完整楼层暂不可用，当前仅显示已读取的目标回复；下拉刷新可重试完整楼层"
+                                    }
+                                },
+                            color = appearance.secondaryTextColor,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
                 AppIconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag(SUB_REPLY_DETAIL_CLOSE_TAG)
@@ -737,9 +812,11 @@ internal fun SubReplyDetailContent(
 
         CommentCascadingContent(
             targetState = SubReplyDetailPage(
-                key = Triple(rootReply.rpid, effectiveConversationMode, activeConversationId),
+                key = Triple(threadRootId, effectiveConversationMode, activeConversationId),
                 rootReply = rootReply,
                 replies = visibleReplies,
+                threadRows = displayedThreadRows,
+                collapsedBranches = displayedCollapsedBranches,
                 conversationMode = effectiveConversationMode,
                 listState = listState,
                 isRefreshing = isRefreshing,
@@ -754,7 +831,7 @@ internal fun SubReplyDetailContent(
             isDeeper = { it.conversationMode },
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { page ->
-            val pageActive = page.key == Triple(rootReply.rpid, effectiveConversationMode, activeConversationId)
+            val pageActive = page.key == Triple(threadRootId, effectiveConversationMode, activeConversationId)
             val rootReply = page.rootReply
             val visibleReplies = page.replies
             val effectiveConversationMode = page.conversationMode
@@ -779,40 +856,69 @@ internal fun SubReplyDetailContent(
                     contentPadding = PaddingValues(bottom = layoutPolicy.listBottomPaddingDp.dp)
                 ) {
                     item(key = "root_reply") {
-                        // The page transition owns reveal; avoid resizing the lazy-list anchor again.
-                        Box(modifier = Modifier.testTag(SUB_REPLY_DETAIL_ROOT_TAG)) {
-                            ReplyItemView(
-                                avatarListState = listState.takeIf { avatarPushEnabled },
-                                avatarItemKey = "root_reply",
-                                item = rootReply,
-                                hideSubPreview = true,
-                                boundAvatarToItem = true,
-                                showIdentityDecorations = showIdentityDecorations,
-                                onClick = {},
-                                onSubClick = { _, _ -> onReplyClick?.invoke(rootReply) },
-                                upMid = upMid,
-                                emoteMap = emoteMap,
-                                showUpFlag = showUpFlag,
-                                onTimestampClick = onTimestampClick,
-                                onImagePreview = onImagePreview,
-                                onReplyClick = { onReplyClick?.invoke(rootReply) },
-                                onDeleteClick = onDeleteComment?.takeIf {
-                                    currentMid > 0 && rootReply.mid == currentMid
-                                }?.let { delete -> { delete(rootReply.rpid) } },
-                                onCheckFraudClick = if (onCheckCommentFraud != null && currentMid > 0 && rootReply.mid == currentMid) {
-                                    { onCheckCommentFraud.invoke(rootReply) }
-                                } else null,
-                                onLikeClick = { onCommentLike?.invoke(rootReply.rpid) },
-                                onHateClick = { onCommentHate?.invoke(rootReply.rpid) },
-                                isLiked = rootReply.rpid in likedComments,
-                                isHated = rootReply.rpid in hatedComments,
-                                onUrlClick = onUrlClick,
-                                maxTimestampMs = maxTimestampMs,
-                                onReportClick = onReportComment?.let { report -> { reason -> report(rootReply.rpid, reason) } },
-                                onAvatarClick = { onAvatarClick?.invoke(it) ?: Unit },
-                            )
+                        val connectRoot = page.threadRows.isNotEmpty()
+                        val sectionStartPadding = if (connectRoot) {
+                            resolveReplyItemLayoutPolicy().dividerStartPaddingDp.dp
+                        } else {
+                            16.dp
                         }
-                        Column {
+                        if (rootReply != null) {
+                            val rootMenuBindings = resolveSubReplyDetailRowBindings(
+                                item = rootReply,
+                                currentMid = currentMid,
+                                upMid = upMid,
+                                pinnedReplyIds = pinnedReplyIds,
+                                menuCallbacks = menuCallbacks,
+                                onReportComment = onReportComment,
+                                onCheckCommentFraud = onCheckCommentFraud,
+                                onToggleTopComment = onToggleTopComment,
+                            )
+                            // The page transition owns reveal; avoid resizing the lazy-list anchor again.
+                            Box(
+                                modifier = Modifier.testTag(SUB_REPLY_DETAIL_ROOT_TAG).then(
+                                    if (connectRoot) Modifier.subReplyRootConnector(
+                                        color = appearance.dividerColor,
+                                        startBelowAvatar = true,
+                                    ) else Modifier,
+                                ),
+                            ) {
+                                ReplyItemView(
+                                    avatarListState = listState.takeIf { avatarPushEnabled && !connectRoot },
+                                    avatarItemKey = "root_reply",
+                                    item = rootReply,
+                                    isPinned = rootMenuBindings.isPinned,
+                                    hideSubPreview = true,
+                                    boundAvatarToItem = true,
+                                    showIdentityDecorations = showIdentityDecorations,
+                                    onClick = {},
+                                    onSubClick = { _, _ -> onReplyClick?.invoke(rootReply) },
+                                    upMid = upMid,
+                                    emoteMap = emoteMap,
+                                    showUpFlag = showUpFlag,
+                                    onTimestampClick = onTimestampClick,
+                                    onImagePreview = onImagePreview,
+                                    onReplyClick = { onReplyClick?.invoke(rootReply) },
+                                    onDeleteClick = onDeleteComment?.takeIf {
+                                        currentMid > 0 && rootReply.mid == currentMid
+                                    }?.let { delete -> { delete(rootReply.rpid) } },
+                                    onCheckFraudClick = rootMenuBindings.onCheckFraudClick,
+                                    onLikeClick = { onCommentLike?.invoke(rootReply.rpid) },
+                                    onHateClick = { onCommentHate?.invoke(rootReply.rpid) },
+                                    isLiked = rootReply.rpid in likedComments,
+                                    isHated = rootReply.rpid in hatedComments,
+                                    onUrlClick = onUrlClick,
+                                    maxTimestampMs = maxTimestampMs,
+                                    onReportClick = rootMenuBindings.onReportClick,
+                                    canToggleTop = rootMenuBindings.canToggleTop,
+                                    onToggleTopClick = rootMenuBindings.onToggleTopClick,
+                                    onAvatarClick = { onAvatarClick?.invoke(it) ?: Unit },
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = if (connectRoot) Modifier.subReplyRootConnector(appearance.dividerColor)
+                            else Modifier,
+                        ) {
                             AppHorizontalDivider(
                                 thickness = layoutPolicy.sectionDividerThicknessDp.dp,
                                 color = appearance.sectionDividerColor
@@ -820,15 +926,22 @@ internal fun SubReplyDetailContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = layoutPolicy.sectionVerticalPaddingDp.dp)
+                                    .padding(
+                                        start = sectionStartPadding,
+                                        end = 16.dp,
+                                        top = layoutPolicy.sectionVerticalPaddingDp.dp,
+                                        bottom = layoutPolicy.sectionVerticalPaddingDp.dp,
+                                    )
                                     .testTag(SUB_REPLY_DETAIL_SECTION_TAG),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 AppText(
-                                    text = if (effectiveConversationMode) {
-                                        resolveSubReplyConversationSectionTitle(replyCount = visibleReplies.size)
-                                    } else {
-                                        resolveSubReplyDetailSectionTitle(
+                                    modifier = if (connectRoot) Modifier.weight(1f) else Modifier,
+                                    text = when {
+                                        effectiveConversationMode ->
+                                            resolveSubReplyConversationSectionTitle(replyCount = visibleReplies.size)
+                                        rootReply == null && !isLoading -> "目标回复"
+                                        else -> resolveSubReplyDetailSectionTitle(
                                             replyCount = detailReplyDisplayCount,
                                             loadedReplyCount = visibleReplies.size,
                                             showLoadedReplyCount = showLoadedReplyCount,
@@ -837,8 +950,8 @@ internal fun SubReplyDetailContent(
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     color = appearance.primaryTextColor
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
-                                if (effectiveConversationMode) {
+                                if (!connectRoot) Spacer(modifier = Modifier.weight(1f))
+                                if (effectiveConversationMode && rootReply != null) {
                                     AppText(
                                         text = "返回全部回复",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -855,7 +968,7 @@ internal fun SubReplyDetailContent(
                                             .wrapContentHeight()
                                             .padding(horizontal = 4.dp, vertical = 6.dp)
                                     )
-                                } else {
+                                } else if (rootReply != null) {
                                     Row(
                                         modifier = Modifier
                                             .testTag(SUB_REPLY_DETAIL_SORT_TAG)
@@ -886,16 +999,23 @@ internal fun SubReplyDetailContent(
                         }
                     }
 
-                    itemsIndexed(
-                        items = visibleReplies,
-                        key = { _, item -> item.rpid }
-                    ) { _, item ->
+                    items(
+                        count = if (page.threadRows.isEmpty()) visibleReplies.size else page.threadRows.size,
+                        key = { index -> page.threadRows.getOrNull(index)?.replyId ?: visibleReplies[index].rpid },
+                        contentType = { "sub_reply" },
+                    ) { index ->
+                        val threadRow = page.threadRows.getOrNull(index)
+                        val item = visibleReplies[threadRow?.sourceIndex ?: index]
                         MaybeDissolvableVideoCard(
                             isDissolving = pageActive && item.rpid in dissolvingIds,
                             onDissolveComplete = { if (pageActive) onDeleteComment?.invoke(item.rpid) },
                             cardId = "subreply_detail_${item.rpid}",
-                            // 小间距防止裁剪；animateItem 放在最前，作用于整个槽位。
-                            modifier = videoCommentItemModifier().padding(bottom = 1.dp)
+                            // 树状行共享连续的连接线，分支增减时跟随列表布局一次落位。
+                            modifier = if (threadRow == null) {
+                                videoCommentItemModifier(animatePlacement = true).padding(bottom = 1.dp)
+                            } else {
+                                Modifier
+                            },
                         ) {
                             val backgroundColor by animateColorAsState(
                                 targetValue = if (item.rpid == highlightedTargetId) {
@@ -906,46 +1026,76 @@ internal fun SubReplyDetailContent(
                                 animationSpec = tween(durationMillis = 280),
                                 label = "subReplyTargetHighlight",
                             )
-                            ReplyItemView(
-                                modifier = Modifier.testTag("$SUB_REPLY_DETAIL_ITEM_TAG_PREFIX${item.rpid}"),
-                                avatarListState = listState.takeIf { avatarPushEnabled },
-                                item = item,
-                                containerColor = backgroundColor,
-                                hideSubPreview = true,
-                                showIdentityDecorations = showIdentityDecorations,
-                                onClick = {},
-                                onSubClick = { _, _ -> onReplyClick?.invoke(item) },
-                                upMid = upMid,
-                                emoteMap = emoteMap,
-                                showUpFlag = showUpFlag,
-                                onTimestampClick = onTimestampClick,
-                                onImagePreview = onImagePreview,
-                                onReplyClick = { onReplyClick?.invoke(item) },
-                                onDeleteClick = (onDissolveStart ?: onDeleteComment)?.takeIf {
-                                    currentMid > 0 && item.mid == currentMid
-                                }?.let { delete -> { delete(item.rpid) } },
-                                onCheckFraudClick = if (onCheckCommentFraud != null && currentMid > 0 && item.mid == currentMid) {
-                                    { onCheckCommentFraud.invoke(item) }
-                                } else null,
-                                onLikeClick = { onCommentLike?.invoke(item.rpid) },
-                                onHateClick = { onCommentHate?.invoke(item.rpid) },
-                                isLiked = item.rpid in likedComments,
-                                isHated = item.rpid in hatedComments,
-                                onUrlClick = onUrlClick,
-                                maxTimestampMs = maxTimestampMs,
-                                onReportClick = onReportComment?.let { report -> { reason -> report(item.rpid, reason) } },
-                                onAvatarClick = { onAvatarClick?.invoke(it) ?: Unit },
-                                onConversationClick = if (shouldRenderSubReplyConversationAction(item, true)) {
-                                    {
-                                        captureListScrollForConversation()
-                                        if (onConversationClick != null) {
-                                            onConversationClick(item)
-                                        } else {
-                                            conversationAnchor = item
-                                        }
+                            SubReplyThreadRowContent(
+                                row = threadRow,
+                                collapsed = item.rpid in page.collapsedBranches,
+                                lineColor = appearance.dividerColor,
+                                actionColor = appearance.actionTint,
+                                onToggle = {
+                                    collapsedBranches = if (item.rpid in page.collapsedBranches) {
+                                        collapsedBranches - item.rpid
+                                    } else {
+                                        collapsedBranches + item.rpid
                                     }
-                                } else null,
-                            )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { indent ->
+                                val itemMenuBindings = resolveSubReplyDetailRowBindings(
+                                    item = item,
+                                    currentMid = currentMid,
+                                    upMid = upMid,
+                                    pinnedReplyIds = pinnedReplyIds,
+                                    menuCallbacks = menuCallbacks,
+                                    onReportComment = onReportComment,
+                                    onCheckCommentFraud = onCheckCommentFraud,
+                                    onToggleTopComment = onToggleTopComment,
+                                )
+                                ReplyItemView(
+                                    modifier = Modifier
+                                        .padding(start = indent)
+                                        .testTag("$SUB_REPLY_DETAIL_ITEM_TAG_PREFIX${item.rpid}"),
+                                    // 树状连线以头像为锚，子回复头像固定在行内。
+                                    avatarListState = listState.takeIf { avatarPushEnabled && threadRow == null },
+                                    item = item,
+                                    isPinned = itemMenuBindings.isPinned,
+                                    containerColor = backgroundColor,
+                                    hideSubPreview = true,
+                                    showIdentityDecorations = showIdentityDecorations,
+                                    onClick = {},
+                                    onSubClick = { _, _ -> onReplyClick?.invoke(item) },
+                                    upMid = upMid,
+                                    emoteMap = emoteMap,
+                                    showUpFlag = showUpFlag,
+                                    onTimestampClick = onTimestampClick,
+                                    onImagePreview = onImagePreview,
+                                    onReplyClick = { onReplyClick?.invoke(item) },
+                                    onDeleteClick = (onDissolveStart ?: onDeleteComment)?.takeIf {
+                                        currentMid > 0 && item.mid == currentMid
+                                    }?.let { delete -> { delete(item.rpid) } },
+                                    onCheckFraudClick = itemMenuBindings.onCheckFraudClick,
+                                    onLikeClick = { onCommentLike?.invoke(item.rpid) },
+                                    onHateClick = { onCommentHate?.invoke(item.rpid) },
+                                    isLiked = item.rpid in likedComments,
+                                    isHated = item.rpid in hatedComments,
+                                    onUrlClick = onUrlClick,
+                                    maxTimestampMs = maxTimestampMs,
+                                    onReportClick = itemMenuBindings.onReportClick,
+                                    canToggleTop = itemMenuBindings.canToggleTop,
+                                    onToggleTopClick = itemMenuBindings.onToggleTopClick,
+                                    onAvatarClick = { onAvatarClick?.invoke(it) ?: Unit },
+                                    enableAiFeedback = true,
+                                    onConversationClick = if (shouldRenderSubReplyConversationAction(item, true)) {
+                                        {
+                                            captureListScrollForConversation()
+                                            if (onConversationClick != null) {
+                                                onConversationClick(item)
+                                            } else {
+                                                conversationAnchor = item
+                                            }
+                                        }
+                                    } else null,
+                                )
+                            }
                         }
                     }
 
@@ -965,7 +1115,7 @@ internal fun SubReplyDetailContent(
                                     text = "$error，点击重试",
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable(onClick = onLoadMore)
+                                        .clickable(onClick = if (rootReply == null && !effectiveConversationMode) onRefresh else onLoadMore)
                                         .sizeIn(minHeight = 48.dp)
                                         .padding(16.dp),
                                     textAlign = TextAlign.Center,
@@ -994,7 +1144,7 @@ internal fun SubReplyDetailContent(
                                     color = appearance.sortTint
                                 )
                             }
-                            isEnd && !isLoading && !isRefreshing -> {
+                            isEnd && !isLoading && !isRefreshing && rootReply != null -> {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1014,5 +1164,39 @@ internal fun SubReplyDetailContent(
             }
         }
     }
+}
+
+private fun resolveSubReplyDetailRowBindings(
+    item: ReplyItem,
+    currentMid: Long,
+    upMid: Long,
+    pinnedReplyIds: Set<Long>,
+    menuCallbacks: ReplyMenuCallbacks?,
+    onReportComment: ((Long, Int) -> Unit)?,
+    onCheckCommentFraud: ((ReplyItem) -> Unit)?,
+    onToggleTopComment: ((ReplyItem) -> Unit)?,
+): ResolvedReplyMenuBindings {
+    if (menuCallbacks != null) {
+        return resolveReplyMenuBindings(
+            item = item,
+            currentMid = currentMid,
+            upMid = upMid,
+            pinnedReplyIds = pinnedReplyIds,
+            callbacks = menuCallbacks,
+        )
+    }
+    return ResolvedReplyMenuBindings(
+        isPinned = item.rpid in pinnedReplyIds,
+        onReportClick = onReportComment?.let { report -> { reason -> report(item.rpid, reason) } },
+        onCheckFraudClick = if (onCheckCommentFraud != null && currentMid > 0L && resolveReplyMemberMid(item) == currentMid) {
+            { onCheckCommentFraud.invoke(item) }
+        } else null,
+        canToggleTop = onToggleTopComment != null && shouldShowReplyTopAction(
+            currentMid = currentMid,
+            upMid = upMid,
+            item = item,
+        ),
+        onToggleTopClick = { onToggleTopComment?.invoke(item) },
+    )
 }
 

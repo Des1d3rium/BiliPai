@@ -1,7 +1,11 @@
 package com.android.purebilibili.feature.profile
 
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import com.android.purebilibili.core.util.responsiveContentWidth
 
+import com.android.purebilibili.navigation.isTabSelectionInProgress
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.data.model.AccountLedgerKind
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
@@ -21,6 +25,7 @@ import com.android.purebilibili.core.ui.resolveFilledButtonContentColor
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.appGentleActionClickable
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 import com.android.purebilibili.core.ui.AppSpacingTokens
 
@@ -30,19 +35,25 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -86,16 +97,22 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.transition.LocalDynamicImagePreviewTextVisible
+import com.android.purebilibili.core.ui.rememberNativeCardContainerTransition
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
@@ -116,6 +133,7 @@ import com.android.purebilibili.core.theme.resolveAccessibleContainerColors
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.core.util.PickGalleryVisualMedia
 import com.android.purebilibili.feature.home.UserState
+import kotlin.math.roundToInt
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewDialog
 import com.android.purebilibili.feature.dynamic.components.isImagePreviewSourceHidden
 import com.android.purebilibili.feature.dynamic.components.prepareImagePreviewSourceTransition
@@ -152,6 +170,9 @@ import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
 import com.android.purebilibili.core.ui.AppSplitLayout
 import com.android.purebilibili.core.ui.TopReadabilityChrome
 import com.android.purebilibili.core.ui.globalWallpaperAwareBackground
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.resolveGlobalWallpaperProtectiveColor
+import com.android.purebilibili.core.ui.wallpaper.sharedGlobalWallpaperBackground
 import com.android.purebilibili.core.ui.LocalBottomBarContentPadding
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.rememberAppBookmarkIcon
@@ -187,6 +208,7 @@ import com.android.purebilibili.core.ui.components.AppPreference
 import com.android.purebilibili.core.ui.components.AppPreferenceGridItem
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
+import com.android.purebilibili.R
 import com.android.purebilibili.core.store.StoredAccountSession
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.data.model.response.FavFolder
@@ -195,10 +217,13 @@ import com.android.purebilibili.data.model.response.SpaceAggregateArchiveItem
 import com.android.purebilibili.data.model.response.SpaceDynamicItem
 import com.android.purebilibili.data.model.response.SpaceVideoItem
 import com.android.purebilibili.feature.dynamic.DynamicDeleteAction
+import com.android.purebilibili.feature.settings.rememberSettingsVector
 import com.android.purebilibili.feature.space.resolveSpaceAggregateVideoId
+import com.android.purebilibili.feature.space.resolveSpaceBannerAlignment
+import com.android.purebilibili.feature.space.resolveSpaceBannerColorFilter
+import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
 import com.android.purebilibili.core.ui.common.contentTabPagerGestures
 import com.android.purebilibili.core.ui.common.rememberContentTabPager
-import com.android.purebilibili.core.ui.common.stationaryPagerHeader
 import com.android.purebilibili.core.ui.components.AppHorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import com.android.purebilibili.feature.settings.AppThemeMode
@@ -226,6 +251,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.unit.times
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import com.android.purebilibili.core.ui.AppShapes
@@ -339,8 +365,9 @@ internal fun resolveProfileSkinBackgroundImagePath(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen(
+internal fun ProfileScreen(
     viewModel: ProfileViewModel = viewModel(),
+    avatarEntrance: ProfileAvatarEntrance? = null,
     isCurrentPage: Boolean = true,
     accountSessionRefreshGeneration: Int = 0,
     initialEditAccount: Boolean = false,
@@ -353,6 +380,7 @@ fun ProfileScreen(
     onCommentSourceClick: (String) -> Unit = {},
     onSearchClick: () -> Unit = {},
     onHistoryClick: () -> Unit,
+    onPersonalRecapClick: (() -> Unit)? = null,
     showHistoryService: Boolean = true,
     onFavoriteClick: () -> Unit,
     onSubscriptionClick: () -> Unit = {},
@@ -389,6 +417,7 @@ fun ProfileScreen(
     ) {
         ProfileScreenContent(
             viewModel = viewModel,
+            avatarEntrance = avatarEntrance,
             isCurrentPage = isCurrentPage,
             accountSessionRefreshGeneration = accountSessionRefreshGeneration,
             initialEditAccount = initialEditAccount,
@@ -399,6 +428,7 @@ fun ProfileScreen(
             onSettingsClick = onSettingsClick,
             onSearchClick = onSearchClick,
             onHistoryClick = onHistoryClick,
+            onPersonalRecapClick = onPersonalRecapClick,
             showHistoryService = showHistoryService,
             onFavoriteClick = onFavoriteClick,
             onSubscriptionClick = onSubscriptionClick,
@@ -425,6 +455,7 @@ fun ProfileScreen(
 @Composable
 private fun ProfileScreenContent(
     viewModel: ProfileViewModel = viewModel(),
+    avatarEntrance: ProfileAvatarEntrance?,
     isCurrentPage: Boolean = true,
     accountSessionRefreshGeneration: Int = 0,
     initialEditAccount: Boolean = false,
@@ -435,6 +466,7 @@ private fun ProfileScreenContent(
     onSettingsClick: () -> Unit,
     onSearchClick: () -> Unit = {},
     onHistoryClick: () -> Unit,
+    onPersonalRecapClick: (() -> Unit)? = null,
     showHistoryService: Boolean = true,
     onFavoriteClick: () -> Unit,
     onSubscriptionClick: () -> Unit = {},
@@ -461,11 +493,16 @@ private fun ProfileScreenContent(
         com.android.purebilibili.core.ui.LocalAppThemeConfig.current.headerBlurEnabled
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val activeAccountMid by viewModel.activeAccountMid.collectAsStateWithLifecycle()
+    val accountIdentity by com.android.purebilibili.core.store.TokenManager.accountIdentity.collectAsStateWithLifecycle()
     val playbackAccountMid by viewModel.playbackAccountMid.collectAsStateWithLifecycle()
     val purposeAccountMids by viewModel.purposeAccountMids.collectAsStateWithLifecycle()
     val view = LocalView.current
     var showAccountSwitchDialog by remember { mutableStateOf(false) }
+    var accountPopupSource by remember { mutableStateOf<com.android.purebilibili.core.ui.components.AppGlassMenuSource?>(null) }
     val windowSizeClass = LocalWindowSizeClass.current
+    val photoState = remember(
+        accountIdentity.mid, windowSizeClass.shouldUseSplitLayout, LocalConfiguration.current.orientation, LocalDensity.current,
+    ) { ProfileAvatarExpansionState() }
     val skinProfileBackgroundPath = remember(
         windowSizeClass.shouldUseSplitLayout,
         skinBackgroundImagePath,
@@ -477,10 +514,28 @@ private fun ProfileScreenContent(
             squaredImagePath = skinSquaredBackgroundImagePath,
         )
     }
+    val preferSkinBackground by remember(context) { SettingsManager.getProfileBgUseSkin(context) }
+        .collectAsStateWithLifecycle(initialValue = false)
+    val hasSkinBackground = skinProfileBackgroundPath != null || !skinVideoBackgroundPath.isNullOrBlank()
+    val useSkinBackground = preferSkinBackground && hasSkinBackground
+    val selectedSkinImagePath = skinProfileBackgroundPath.takeIf { useSkinBackground }
+    val selectedSkinVideoPath = skinVideoBackgroundPath.takeIf { useSkinBackground }
     val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val signedInProfile = state as? ProfileUiState.Success
+    val accountHeaderImages = signedInProfile?.accountHeaderImages
+    val accountHeaderPhotos = remember(accountHeaderImages, isDarkTheme) {
+        resolveProfileAccountHeaderPhotos(accountHeaderImages, isDarkTheme)
+    }
+    var accountHeaderIndex by rememberSaveable(signedInProfile?.user?.mid, accountHeaderPhotos) {
+        mutableIntStateOf(0)
+    }
+    val accountHeaderPhoto = (accountHeaderPhotos.getOrNull(accountHeaderIndex) ?: accountHeaderPhotos.firstOrNull())
+        .takeIf {
+            !useSkinBackground && signedInProfile?.user?.topPhoto.isNullOrEmpty()
+        }
     val isLoggedOut = state is ProfileUiState.LoggedOut
-    val privacyModeEnabled by SettingsManager.getPrivacyModeEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = SettingsManager.isPrivacyModeEnabledSync(context))
+    val privacyModeEnabled by remember(context) { SettingsManager.getPrivacyModeEnabled(context) }
+        .collectAsStateWithLifecycle(initialValue = remember(context) { SettingsManager.isPrivacyModeEnabledSync(context) })
     val profileActionScope = androidx.compose.runtime.rememberCoroutineScope()
     val togglePrivacyMode: () -> Unit = {
         // 固定本次切换目标，避免保存期间状态更新导致提示反转。
@@ -503,12 +558,9 @@ private fun ProfileScreenContent(
         }
     }
     val isImmersiveMobileProfile = !windowSizeClass.shouldUseSplitLayout &&
-        (skinProfileBackgroundPath != null || !skinVideoBackgroundPath.isNullOrBlank() ||
-            (state as? ProfileUiState.Success)?.user?.topPhoto?.isNotEmpty() == true)
+        (useSkinBackground ||
+            signedInProfile?.user?.topPhoto?.isNotEmpty() == true || accountHeaderPhoto != null)
     val shouldControlSystemBars = isLoggedOut || isImmersiveMobileProfile
-    var handledAccountSessionRefreshGeneration by remember(viewModel) {
-        mutableIntStateOf(0)
-    }
     val lightStatusBars = resolveProfileLightStatusBars(
         isImmersive = shouldControlSystemBars,
         useSplitLayout = windowSizeClass.shouldUseSplitLayout,
@@ -568,22 +620,21 @@ private fun ProfileScreenContent(
         }
     }
 
-    DisposableEffect(viewModel, isCurrentPage) {
-        viewModel.setProfilePageActive(isCurrentPage)
+    val profileDataWorkActive = isCurrentPage && com.android.purebilibili.core.ui.rememberVisualWorkActive()
+    DisposableEffect(viewModel, profileDataWorkActive) {
+        viewModel.setProfilePageActive(profileDataWorkActive)
         onDispose { viewModel.setProfilePageActive(false) }
     }
 
-    LaunchedEffect(viewModel, isCurrentPage, accountSessionRefreshGeneration) {
-        if (isCurrentPage) {
-            val force = shouldForceProfileLoadForAccountSessionRefresh(
-                isCurrentPage = isCurrentPage,
-                accountSessionRefreshGeneration = accountSessionRefreshGeneration,
-                handledAccountSessionRefreshGeneration = handledAccountSessionRefreshGeneration
-            )
-            viewModel.loadProfile(force = force)
-            if (force) {
-                handledAccountSessionRefreshGeneration = accountSessionRefreshGeneration
-            }
+    ProfilePageLoadEffect(
+        isActive = profileDataWorkActive,
+        accountSessionRefreshGeneration = accountSessionRefreshGeneration,
+        onLoad = viewModel::loadProfile,
+    )
+
+    LaunchedEffect(viewModel, context) {
+        viewModel.events.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -594,6 +645,7 @@ private fun ProfileScreenContent(
 
     if (showAccountSwitchDialog) {
         AccountSwitchDialog(
+            source = accountPopupSource,
             accounts = accounts,
             activeAccountMid = activeAccountMid,
             playbackAccountMid = playbackAccountMid,
@@ -648,238 +700,106 @@ private fun ProfileScreenContent(
         )
     }
 
-    //  未登录状态使用沉浸式全屏布局，已登录使用正常 Scaffold
-    val currentUiState = state
-    val profileProgressiveChrome = rememberProfileProgressiveTopChrome()
-    val profileHeaderBlurActive = false
-    when (currentUiState) {
-        is ProfileUiState.Loading -> {
-            ProfileLoadingSkeleton(animated = isCurrentPage)
-        }
-        is ProfileUiState.LoggedOut -> {
-            // [Modified] 游客模式：复用统一 UI，但使用虚拟游客数据
-            val guestUser = UserState(
-                isLogin = false,
-                name = "点击登录/注册",
-                face = "", // 空头像，UserInfoSection 会处理为默认或占位符
-                mid = 0,
-                level = 0,
-                coin = 0.0,
-                bcoin = 0.0,
-                isVip = false,
-                vipLabel = "",
-                following = 0,
-                follower = 0,
-
-                dynamic = 0,
-                topPhoto = skinProfileBackgroundPath ?: currentUiState.topPhoto
-            )
-
-
-            Box(modifier = Modifier.fillMaxSize()) {
-                MobileProfileContent(
-                    captureBackground = {
-                        ProfileBackground(
-                            user = guestUser,
-                            viewModel = viewModel,
-                            deferImmersiveRenderBudget = deferImmersiveRenderBudget,
-                            skinVideoBackgroundPath = skinVideoBackgroundPath,
-                            skinVideoPlayMode = skinVideoPlayMode,
-                            playSkinVideo = isCurrentPage && !initialEditAccount,
-                        )
-                    },
-                    progressiveTopChrome = profileProgressiveChrome,
-                    user = guestUser,
-                    onLogout = onGoToLogin, // "退出登录" 变为 "登录"
-                    onAccountManageClick = { showAccountSwitchDialog = true },
-                    onHistoryClick = onGoToLogin, // 游客点击功能需登录
-                    showHistoryService = showHistoryService,
-                    onFavoriteClick = onGoToLogin,
-                    onFollowingClick = { onGoToLogin() },
-                    onDownloadClick = onGoToLogin,
-                    onWatchLaterClick = onGoToLogin,
-                    onInboxClick = onGoToLogin,  //  [新增] 游客点击需登录
-                    onVideoClick = { },  // 游客模式不显示三连
-                    scrollBehavior = if (shouldPinProfileTopBarOnScroll(useSplitLayout = false)) {
-                        TopAppBarDefaults.pinnedScrollBehavior()
-                    } else {
-                        TopAppBarDefaults.enterAlwaysScrollBehavior()
-                    },
-                    onBack = onBack,
-                    onSettingsClick = onSettingsClick,
-                    hazeState = hazeState,
-                    // [New] 传递点击头部去登录的回调 (需修改 MobileProfileContent 支持)
-                    onHeaderClick = onGoToLogin,
-                    paddingValues = PaddingValues(0.dp), // 全屏
-                    scrollToTopRequestId = profileScrollToTopRequestId
-                )
+    CompositionLocalProvider(LocalProfileAccountPopupSource provides { accountPopupSource = it }) {
+        //  未登录状态使用沉浸式全屏布局，已登录使用正常 Scaffold
+        val currentUiState = state
+        val profileProgressiveChrome = rememberProfileProgressiveTopChrome()
+        val profileHeaderBlurActive = false
+        when (currentUiState) {
+            is ProfileUiState.Loading -> {
+                ProfileLoadingSkeleton(animated = isCurrentPage)
             }
+            is ProfileUiState.LoggedOut -> {
+                // [Modified] 游客模式：复用统一 UI，但使用虚拟游客数据
+                val guestUser = UserState(
+                    isLogin = false,
+                    name = "点击登录/注册",
+                    face = "", // 空头像，UserInfoSection 会处理为默认或占位符
+                    mid = 0,
+                    level = 0,
+                    coin = 0.0,
+                    bcoin = 0.0,
+                    isVip = false,
+                    vipLabel = "",
+                    following = 0,
+                    follower = 0,
 
-        }
-        is ProfileUiState.Error -> {
-            // 🔧 [新增] 离线/错误状态 - 显示错误信息并提供重试和离线缓存入口
-            AppScaffold(
-                topBarIconBackdropSource = profileProgressiveChrome.source,
-                containerColor = MaterialTheme.colorScheme.background,
-                topBar = {
-                    BiliPaiImmersiveTopBar(
-                        backdrop = profileProgressiveChrome.backdrop,
-                        enabled = profileProgressiveChrome.enabled,
-                        headerBlurActive = profileHeaderBlurActive,
-                    ) {
-                    Box {
-                        if (!profileProgressiveChrome.enabled) {
-                        TopReadabilityChrome(
-                            height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp,
-                            surfaceColor = MaterialTheme.colorScheme.background,
-                            surfaceAlpha = 0.86f
-                        )
-                        }
-                        AppTopBar(
-                            title = "我的",
-                            style = AppTopBarStyle.CENTERED,
-                            navigationIcon = {
-                                AppIconButton(onClick = onBack) {
-                                    AppIcon(rememberAppBackIcon(), contentDescription = "Back")
-                                }
-                            },
-                            actions = {
-                                AppIconButton(onClick = onSettingsClick) {
-                                    AppIcon(rememberAppSettingsIcon(), contentDescription = "Settings")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = Color.Transparent,
-                                scrolledContainerColor = Color.Transparent
+                    dynamic = 0,
+                    topPhoto = skinProfileBackgroundPath ?: currentUiState.topPhoto
+                )
+
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MobileProfileContent(
+                        captureBackground = {
+                            ProfileBackground(
+                                user = guestUser,
+                                viewModel = viewModel,
+                                deferImmersiveRenderBudget = deferImmersiveRenderBudget,
+                                skinVideoBackgroundPath = skinVideoBackgroundPath,
+                                skinVideoPlayMode = skinVideoPlayMode,
+                                playSkinVideo = isCurrentPage && !initialEditAccount,
                             )
-                        )
-                    }
-                    }
-                }
-            ) { padding ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .profileProgressiveBackdrop(profileProgressiveChrome)
-                        .globalWallpaperAwareBackground(MaterialTheme.colorScheme.background)
-                        .padding(padding)
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    // 错误图标
-                    AppIcon(
-                        rememberAppWarningIcon(),
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = AppContentColors.secondaryText()
+                        },
+                        progressiveTopChrome = profileProgressiveChrome,
+                        user = guestUser,
+                        onLogout = onGoToLogin, // "退出登录" 变为 "登录"
+                        onAccountManageClick = { showAccountSwitchDialog = true },
+                        onHistoryClick = onGoToLogin, // 游客点击功能需登录
+                        showHistoryService = showHistoryService,
+                        onFavoriteClick = onGoToLogin,
+                        onFollowingClick = { onGoToLogin() },
+                        onDownloadClick = onGoToLogin,
+                        onWatchLaterClick = onGoToLogin,
+                        onInboxClick = onGoToLogin,  //  [新增] 游客点击需登录
+                        onVideoClick = { },  // 游客模式不显示三连
+                        scrollBehavior = if (shouldPinProfileTopBarOnScroll(useSplitLayout = false)) {
+                            TopAppBarDefaults.pinnedScrollBehavior()
+                        } else {
+                            TopAppBarDefaults.enterAlwaysScrollBehavior()
+                        },
+                        onBack = onBack,
+                        onSettingsClick = onSettingsClick,
+                        hazeState = hazeState,
+                        // [New] 传递点击头部去登录的回调 (需修改 MobileProfileContent 支持)
+                        onHeaderClick = onGoToLogin,
+                        paddingValues = PaddingValues(0.dp), // 全屏
+                        scrollToTopRequestId = profileScrollToTopRequestId
                     )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    AppText(
-                        text = currentUiState.message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AppContentColors.secondaryText()
-                    )
-
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    // 重试按钮
-                    AppButton(
-                        onClick = { viewModel.loadProfile(force = true) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
-
-                            contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme)
-                        )
-                    ) {
-                        AppIcon(rememberAppRefreshIcon(), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        AppText("重试")
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // 离线缓存入口
-                    AppOutlinedButton(onClick = onDownloadClick) {
-                        AppIcon(rememberAppDownloadIcon(), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        AppText("查看离线缓存")
-                    }
                 }
-            }
-        }
-        is ProfileUiState.Success -> {
-            val decoratedUser = remember(currentUiState.user, skinProfileBackgroundPath) {
-                currentUiState.user.copy(
-                    topPhoto = skinProfileBackgroundPath ?: currentUiState.user.topPhoto
-                )
-            }
-            val scrollBehavior = if (shouldPinProfileTopBarOnScroll(windowSizeClass.shouldUseSplitLayout)) {
-                TopAppBarDefaults.pinnedScrollBehavior()
-            } else {
-                TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-            }
-            val favoriteFolderShortcuts = remember(currentUiState.favoriteFolders, currentUiState.user.mid) {
-                resolveProfileFavoriteFolderShortcuts(
-                    folders = currentUiState.favoriteFolders,
-                    ownerMid = currentUiState.user.mid
-                )
-            }
-            LaunchedEffect(currentUiState.space.signSaveMessage) {
-                currentUiState.space.signSaveMessage?.let { message ->
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    viewModel.clearProfileSpaceMessage()
-                }
-            }
 
-            AppScaffold(
-                topBarIconBackdropSource = profileProgressiveChrome.source,
-                modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-                containerColor = MaterialTheme.colorScheme.background,
-                // [Immersive] Mobile hides default TopBar, Tablet keeps it
-                topBar = {
-                    if (windowSizeClass.shouldUseSplitLayout) {
+            }
+            is ProfileUiState.Error -> {
+                // 🔧 [新增] 离线/错误状态 - 显示错误信息并提供重试和离线缓存入口
+                AppScaffold(
+                    topBarIconBackdropSource = profileProgressiveChrome.source,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
                         BiliPaiImmersiveTopBar(
                             backdrop = profileProgressiveChrome.backdrop,
                             enabled = profileProgressiveChrome.enabled,
-                            headerBlurActive = false,
+                            headerBlurActive = profileHeaderBlurActive,
                         ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                        ) {
+                        Box {
                             if (!profileProgressiveChrome.enabled) {
                             TopReadabilityChrome(
-                                height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 104.dp,
+                                height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp,
                                 surfaceColor = MaterialTheme.colorScheme.background,
-                                surfaceAlpha = 0.82f,
-                                hazeState = null,
-                                hazeEnabled = false
+                                surfaceAlpha = 0.86f
                             )
                             }
                             AppTopBar(
                                 title = "我的",
-                                largeTitle = "我的",
-                                style = AppTopBarStyle.LARGE,
+                                style = AppTopBarStyle.CENTERED,
                                 navigationIcon = {
                                     AppIconButton(onClick = onBack) {
                                         AppIcon(rememberAppBackIcon(), contentDescription = "Back")
                                     }
                                 },
                                 actions = {
-                                    ProfileTopActions(
-                                        compact = false,
-                                        privacyModeEnabled = privacyModeEnabled,
-                                        onSearchClick = onSearchClick,
-                                        onInboxClick = onInboxClick,
-                                        onPrivacyClick = togglePrivacyMode,
-                                        onAccountClick = { showAccountSwitchDialog = true },
-                                        onThemeClick = toggleThemeMode,
-                                        onSettingsClick = onSettingsClick,
-                                        tint = androidx.compose.material3.LocalContentColor.current,
-                                    )
+                                    ProfileNavigationIconButton(BiliPaiNavKey.Settings, onSettingsClick) {
+                                        AppIcon(rememberAppSettingsIcon(), contentDescription = "Settings")
+                                    }
                                 },
                                 colors = TopAppBarDefaults.topAppBarColors(
                                     containerColor = Color.Transparent,
@@ -889,90 +809,238 @@ private fun ProfileScreenContent(
                         }
                         }
                     }
-                },
-                contentWindowInsets = if (!windowSizeClass.shouldUseSplitLayout) WindowInsets(0.dp) else ScaffoldDefaults.contentWindowInsets
-            ) { padding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (windowSizeClass.shouldUseSplitLayout) {
-                                Modifier.profileProgressiveBackdrop(profileProgressiveChrome)
-                            } else {
-                                Modifier
-                            }
-                        ),
-                ) {
-                    if (windowSizeClass.shouldUseSplitLayout) {
-                        ProfileBackground(
-                            user = decoratedUser,
-                            viewModel = viewModel,
-                            deferImmersiveRenderBudget = deferImmersiveRenderBudget,
-                            skinVideoBackgroundPath = skinVideoBackgroundPath,
-                            skinVideoPlayMode = skinVideoPlayMode,
-                            playSkinVideo = isCurrentPage && !initialEditAccount,
+                ) { padding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .profileProgressiveBackdrop(profileProgressiveChrome)
+                            .globalWallpaperAwareBackground(MaterialTheme.colorScheme.background)
+                            .padding(padding)
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        // 错误图标
+                        AppIcon(
+                            rememberAppWarningIcon(),
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = AppContentColors.secondaryText()
                         )
-                    }
 
-                    ProfileSpaceContent(
-                        viewModel = viewModel,
-                        initialEditAccount = initialEditAccount,
-                        user = decoratedUser,
-                        accountFace = currentUiState.user.face,
-                        space = currentUiState.space,
-                        editableAccount = currentUiState.editableAccount,
-                        favoriteFolderShortcuts = favoriteFolderShortcuts,
-                        onTabSelected = viewModel::selectProfileSpaceTab,
-                        onSignSave = viewModel::updateProfileSign,
-                        onLogout = {
-                            viewModel.logout()
-                            onLogoutSuccess()
-                        },
-                        onAccountManageClick = { showAccountSwitchDialog = true },
-                        onHistoryClick = onHistoryClick,
-                        showHistoryService = showHistoryService,
-                        onFavoriteClick = onFavoriteClick,
-                        onSubscriptionClick = onSubscriptionClick,
-                        onFavoriteFolderClick = onFavoriteFolderClick,
-                        onFollowingClick = { onFollowingClick(currentUiState.user.mid) },
-                        onFansClick = { onFansClick(currentUiState.user.mid) },
-                        onDownloadClick = onDownloadClick,
-                        onWatchLaterClick = onWatchLaterClick,
-                        onInboxClick = onInboxClick,
-                        onVideoClick = onVideoClick,
-                        onContributionRetry = viewModel::retryProfileContributions,
-                        onDynamicDeleteClick = { action ->
-                            viewModel.deleteProfileDynamic(action) { _, message ->
-                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onBangumiClick = onBangumiClick,
-                        onBangumiMoreClick = onBangumiMoreClick,
-                        scrollBehavior = scrollBehavior,
-                        onBack = onBack,
-                        onSettingsClick = onSettingsClick,
-                        onSearchClick = onSearchClick,
-                        privacyModeEnabled = privacyModeEnabled,
-                        onPrivacyClick = togglePrivacyMode,
-                        onThemeClick = toggleThemeMode,
-                        hazeState = hazeState,
-                        paddingValues = padding,
-                        isTablet = windowSizeClass.shouldUseSplitLayout,
-                        scrollToTopRequestId = profileScrollToTopRequestId,
-                        progressiveTopChrome = profileProgressiveChrome,
-                        captureBackground = {
-                            if (!windowSizeClass.shouldUseSplitLayout) {
-                                ProfileBackground(
-                                    user = decoratedUser,
-                                    viewModel = viewModel,
-                                    deferImmersiveRenderBudget = deferImmersiveRenderBudget,
-                                    skinVideoBackgroundPath = skinVideoBackgroundPath,
-                                    skinVideoPlayMode = skinVideoPlayMode,
-                                    playSkinVideo = isCurrentPage && !initialEditAccount,
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        AppText(
+                            text = currentUiState.message,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AppContentColors.secondaryText()
+                        )
+
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        // 重试按钮
+                        AppButton(
+                            onClick = { viewModel.loadProfile(force = true) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
+
+                                contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme)
+                            )
+                        ) {
+                            AppIcon(rememberAppRefreshIcon(), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            AppText("重试")
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // 离线缓存入口
+                        AppOutlinedButton(onClick = onDownloadClick) {
+                            AppIcon(rememberAppDownloadIcon(), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            AppText("查看离线缓存")
+                        }
+                    }
+                }
+            }
+            is ProfileUiState.Success -> {
+                val displayedTopPhoto = selectedSkinImagePath
+                    ?: accountHeaderPhoto?.header
+                    ?: currentUiState.user.topPhoto
+                val decoratedUser = remember(currentUiState.user, displayedTopPhoto) {
+                    currentUiState.user.copy(topPhoto = displayedTopPhoto)
+                }
+                val scrollBehavior = if (shouldPinProfileTopBarOnScroll(windowSizeClass.shouldUseSplitLayout)) {
+                    TopAppBarDefaults.pinnedScrollBehavior()
+                } else {
+                    TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+                }
+                val favoriteFolderShortcuts = remember(currentUiState.favoriteFolders, currentUiState.user.mid) {
+                    resolveProfileFavoriteFolderShortcuts(
+                        folders = currentUiState.favoriteFolders,
+                        ownerMid = currentUiState.user.mid
+                    )
+                }
+
+                AppScaffold(
+                    topBarIconBackdropSource = profileProgressiveChrome.source,
+                    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+                    containerColor = if (LocalGlobalWallpaperBackdropVisible.current) {
+                        Color.Transparent
+                    } else MaterialTheme.colorScheme.background,
+                    // [Immersive] Mobile hides default TopBar, Tablet keeps it
+                    topBar = {
+                        if (windowSizeClass.shouldUseSplitLayout) {
+                            BiliPaiImmersiveTopBar(
+                                backdrop = profileProgressiveChrome.backdrop,
+                                enabled = profileProgressiveChrome.enabled,
+                                headerBlurActive = false,
+                            ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                            ) {
+                                if (!profileProgressiveChrome.enabled) {
+                                TopReadabilityChrome(
+                                    height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 104.dp,
+                                    surfaceColor = MaterialTheme.colorScheme.background,
+                                    surfaceAlpha = 0.82f,
+                                    hazeState = null,
+                                    hazeEnabled = false
+                                )
+                                }
+                                AppTopBar(
+                                    title = "我的",
+                                    largeTitle = "我的",
+                                    style = AppTopBarStyle.LARGE,
+                                    navigationIcon = {
+                                        AppIconButton(onClick = onBack) {
+                                            AppIcon(rememberAppBackIcon(), contentDescription = "Back")
+                                        }
+                                    },
+                                    actions = {
+                                        ProfileTopActions(
+                                            compact = false,
+                                            privacyModeEnabled = privacyModeEnabled,
+                                            onSearchClick = onSearchClick,
+                                            onInboxClick = onInboxClick,
+                                            onPrivacyClick = togglePrivacyMode,
+                                            onAccountClick = { showAccountSwitchDialog = true },
+                                            onThemeClick = toggleThemeMode,
+                                            onSettingsClick = onSettingsClick,
+                                            tint = androidx.compose.material3.LocalContentColor.current,
+                                        )
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = Color.Transparent,
+                                        scrolledContainerColor = Color.Transparent
+                                    )
                                 )
                             }
-                        },
-                    )
+                            }
+                        }
+                    },
+                    contentWindowInsets = if (!windowSizeClass.shouldUseSplitLayout) WindowInsets(0.dp) else ScaffoldDefaults.contentWindowInsets
+                ) { padding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (windowSizeClass.shouldUseSplitLayout) {
+                                    Modifier.profileProgressiveBackdrop(profileProgressiveChrome)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                    ) {
+                        if (windowSizeClass.shouldUseSplitLayout) {
+                            ProfileBackground(
+                                user = decoratedUser,
+                                accountHeaderPhoto = accountHeaderPhoto,
+                                viewModel = viewModel,
+                                deferImmersiveRenderBudget = deferImmersiveRenderBudget,
+                                skinVideoBackgroundPath = selectedSkinVideoPath,
+                                skinVideoPlayMode = skinVideoPlayMode,
+                                playSkinVideo = isCurrentPage && !initialEditAccount,
+                            )
+                        }
+
+                        ProfileSpaceContent(
+                            viewModel = viewModel,
+                            avatarEntrance = avatarEntrance,
+                            photoState = photoState,
+                            pageActive = isCurrentPage,
+                            initialEditAccount = initialEditAccount,
+                            user = decoratedUser,
+                            accountFace = currentUiState.user.face,
+                            accountHeaderPhotos = accountHeaderPhotos,
+                            accountHeaderIndex = accountHeaderIndex,
+                            onAccountHeaderIndexChanged = { accountHeaderIndex = it },
+                            preferSkinBackground = preferSkinBackground,
+                            onSkinBackgroundChange = if (hasSkinBackground) {
+                                { enabled ->
+                                    profileActionScope.launch {
+                                        SettingsManager.setProfileBgUseSkin(context, enabled)
+                                    }
+                                }
+                            } else null,
+                            space = currentUiState.space,
+                            editableAccount = currentUiState.editableAccount,
+                            favoriteFolderShortcuts = favoriteFolderShortcuts,
+                            onTabSelected = viewModel::selectProfileSpaceTab,
+                            onSignSave = viewModel::updateProfileSign,
+                            onLogout = {
+                                viewModel.logout()
+                                onLogoutSuccess()
+                            },
+                            onAccountManageClick = { showAccountSwitchDialog = true },
+                            onHistoryClick = onHistoryClick,
+                            onPersonalRecapClick = onPersonalRecapClick,
+                            showHistoryService = showHistoryService,
+                            onFavoriteClick = onFavoriteClick,
+                            onSubscriptionClick = onSubscriptionClick,
+                            onFavoriteFolderClick = onFavoriteFolderClick,
+                            onFollowingClick = { onFollowingClick(currentUiState.user.mid) },
+                            onFansClick = { onFansClick(currentUiState.user.mid) },
+                            onDownloadClick = onDownloadClick,
+                            onWatchLaterClick = onWatchLaterClick,
+                            onInboxClick = onInboxClick,
+                            onVideoClick = onVideoClick,
+                            onContentRetry = viewModel::retrySelectedProfileContent,
+                            onDynamicDeleteClick = { action ->
+                                viewModel.deleteProfileDynamic(action) { _, message ->
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onBangumiClick = onBangumiClick,
+                            onBangumiMoreClick = onBangumiMoreClick,
+                            scrollBehavior = scrollBehavior,
+                            onBack = onBack,
+                            onSettingsClick = onSettingsClick,
+                            onSearchClick = onSearchClick,
+                            privacyModeEnabled = privacyModeEnabled,
+                            onPrivacyClick = togglePrivacyMode,
+                            onThemeClick = toggleThemeMode,
+                            hazeState = hazeState,
+                            paddingValues = padding,
+                            isTablet = windowSizeClass.shouldUseSplitLayout,
+                            scrollToTopRequestId = profileScrollToTopRequestId,
+                            progressiveTopChrome = profileProgressiveChrome,
+                            captureBackground = {
+                                if (!windowSizeClass.shouldUseSplitLayout) {
+                                    ProfileBackground(
+                                        user = decoratedUser,
+                                        accountHeaderPhoto = accountHeaderPhoto,
+                                        viewModel = viewModel,
+                                        deferImmersiveRenderBudget = deferImmersiveRenderBudget,
+                                        skinVideoBackgroundPath = selectedSkinVideoPath,
+                                        skinVideoPlayMode = skinVideoPlayMode,
+                                        playSkinVideo = isCurrentPage && !initialEditAccount,
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -987,28 +1055,29 @@ private fun BoxScope.ProfileBackground(
     skinVideoBackgroundPath: String? = null,
     skinVideoPlayMode: String? = null,
     playSkinVideo: Boolean = true,
+    accountHeaderPhoto: ProfileAccountHeaderPhoto? = null,
 ) {
     val windowSizeClass = LocalWindowSizeClass.current
     val isTablet = windowSizeClass.shouldUseSplitLayout
     val hasSkinVideo = !skinVideoBackgroundPath.isNullOrBlank()
     val hasWallpaper = user.topPhoto.isNotEmpty() || hasSkinVideo
     val headerMotion = LocalProfileBackgroundMotion.current
-    val bgTransform by viewModel.getProfileBgTransform(isTablet).collectAsStateWithLifecycle(initialValue = ProfileWallpaperTransform())
+    val bgTransform by remember(viewModel, isTablet) { viewModel.getProfileBgTransform(isTablet) }.collectAsStateWithLifecycle(initialValue = ProfileWallpaperTransform())
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val colorScheme = MaterialTheme.colorScheme
     val isDarkTheme = colorScheme.surface.luminance() < 0.5f
+    val globalWallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
     val heroHeight = resolveProfileHeroHeightDp(
         screenHeightDp = configuration.screenHeightDp,
         widthSizeClass = windowSizeClass.widthSizeClass
     ).dp
     val backgroundVisible by remember(headerMotion, heroHeight, density) {
         derivedStateOf {
-            // Expanded photos leave the statistics background visible. Pause media
-            // only when scrolling has actually removed the whole header.
             headerMotion == null || headerMotion.scrollOffsetPx() <
-                with(density) { heroHeight.toPx() } + headerMotion.pullOffsetPx()
+                (headerMotion.wallpaperBoundaryPx?.invoke() ?: with(density) { heroHeight.toPx() }) +
+                headerMotion.pullOffsetPx()
         }
     }
     val wallpaperDecodeSize = remember(configuration.screenWidthDp, density.density) {
@@ -1020,15 +1089,16 @@ private fun BoxScope.ProfileBackground(
     val wallpaperModel = remember(user.topPhoto) {
         File(user.topPhoto).takeIf(File::isAbsolute) ?: user.topPhoto
     }
-    val wallpaperRequest = remember(context, wallpaperModel, wallpaperDecodeSize) {
-        ImageRequest.Builder(context)
+    val usesAccountHeader = accountHeaderPhoto != null
+    val wallpaperRequest = remember(context, wallpaperModel, wallpaperDecodeSize, usesAccountHeader) {
+        val builder = ImageRequest.Builder(context)
             .data(wallpaperModel)
             .size(wallpaperDecodeSize.first, wallpaperDecodeSize.second)
             .scale(Scale.FILL)
             // Profile wallpaper is persistent chrome. Fading a local skin asset in from the
             // surface color makes every bottom-tab entry look like a full-screen flash.
             .crossfade(false)
-            .build()
+        if (usesAccountHeader) builder.buildForProfileFusion() else builder.build()
     }
     val heroChrome = remember(hasWallpaper, isDarkTheme, colorScheme.onSurface, colorScheme.onSurfaceVariant) {
         resolveProfileHeroChrome(
@@ -1039,11 +1109,9 @@ private fun BoxScope.ProfileBackground(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .globalWallpaperAwareBackground(colorScheme.surface)
-    )
+    if (!globalWallpaperVisible) {
+        Box(Modifier.fillMaxSize().background(colorScheme.surface))
+    }
 
     Box(
         modifier = Modifier
@@ -1052,7 +1120,19 @@ private fun BoxScope.ProfileBackground(
             .align(Alignment.TopCenter)
     ) {
         if (shouldRenderProfileImmersiveBackground(user.topPhoto.isNotEmpty(), deferImmersiveRenderBudget)) {
-            if (user.topPhoto.isNotEmpty()) {
+            if (accountHeaderPhoto != null) {
+                AsyncImage(
+                    model = wallpaperRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = resolveSpaceBannerAlignment(accountHeaderPhoto.verticalBias),
+                    colorFilter = resolveSpaceBannerColorFilter(
+                        isLight = !isDarkTheme,
+                        hasFilter = accountHeaderPhoto.filterForTheme,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (user.topPhoto.isNotEmpty()) {
                 com.android.purebilibili.core.ui.wallpaper.WallpaperMedia(
                     uri = user.topPhoto,
                     imageModel = wallpaperRequest,
@@ -1122,7 +1202,10 @@ private fun ProfileSkinVideoBackground(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+        respectComponentMotion = false,
+    )
+    val activePlayback = playbackEnabled && animationGate.active
     val repeatMode = remember(playMode) { resolveProfileSkinVideoRepeatMode(playMode) }
     val player = remember(videoPath) {
         com.android.purebilibili.core.lifecycle.AbandonableResource(
@@ -1140,36 +1223,29 @@ private fun ProfileSkinVideoBackground(
         }
     }
 
-    DisposableEffect(lifecycleOwner, player, playbackEnabled) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> if (playbackEnabled) player.play()
-                Lifecycle.Event.ON_STOP -> player.pause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        if (playbackEnabled && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+    DisposableEffect(player, activePlayback) {
+        if (activePlayback) {
             player.play()
         } else {
             player.pause()
         }
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
             player.pause()
         }
     }
 
     SideEffect {
         player.repeatMode = repeatMode
-        if (!playbackEnabled) player.pause()
+        if (!activePlayback) player.pause()
     }
 
     AndroidView(
         factory = { viewContext -> ProfileSkinVideoView(viewContext).apply { this.player = player } },
         update = { it.player = player },
         onRelease = { it.player = null },
-        modifier = modifier.clipToBounds(),
+        modifier = modifier
+            .then(animationGate.modifier)
+            .clipToBounds(),
     )
 }
 
@@ -1177,9 +1253,17 @@ private fun ProfileSkinVideoBackground(
 @Composable
 private fun ProfileSpaceContent(
     viewModel: ProfileViewModel,
+    avatarEntrance: ProfileAvatarEntrance?,
+    photoState: ProfileAvatarExpansionState,
+    pageActive: Boolean,
     initialEditAccount: Boolean = false,
     user: UserState,
     accountFace: String,
+    accountHeaderPhotos: List<ProfileAccountHeaderPhoto>,
+    accountHeaderIndex: Int,
+    onAccountHeaderIndexChanged: (Int) -> Unit,
+    preferSkinBackground: Boolean,
+    onSkinBackgroundChange: ((Boolean) -> Unit)?,
     space: ProfileSpaceUiState,
     editableAccount: ProfileEditableAccountState,
     favoriteFolderShortcuts: List<ProfileFavoriteFolderShortcut>,
@@ -1188,6 +1272,7 @@ private fun ProfileSpaceContent(
     onLogout: () -> Unit,
     onAccountManageClick: () -> Unit,
     onHistoryClick: () -> Unit,
+    onPersonalRecapClick: (() -> Unit)? = null,
     showHistoryService: Boolean,
     onFavoriteClick: () -> Unit,
     onSubscriptionClick: () -> Unit,
@@ -1198,7 +1283,7 @@ private fun ProfileSpaceContent(
     onWatchLaterClick: () -> Unit,
     onInboxClick: () -> Unit,
     onVideoClick: (String) -> Unit,
-    onContributionRetry: () -> Unit,
+    onContentRetry: () -> Unit,
     onDynamicDeleteClick: (DynamicDeleteAction) -> Unit,
     onBangumiClick: (Long, Long) -> Unit,
     onBangumiMoreClick: () -> Unit,
@@ -1233,10 +1318,10 @@ private fun ProfileSpaceContent(
     var showAccountSexDialog by remember(user.mid) { mutableStateOf(false) }
     var showAdjustmentSheet by remember { mutableStateOf(false) }
     var tempSelectedUri by remember { mutableStateOf<Uri?>(null) }
-    val customBackgroundUri by viewModel.getProfileBgUri().collectAsStateWithLifecycle(initialValue = null
+    val customBackgroundUri by remember(viewModel) { viewModel.getProfileBgUri() }.collectAsStateWithLifecycle(initialValue = null
         )
     val context = LocalContext.current
-    val showProfileEditButton by SettingsManager.getShowProfileEditButton(context)
+    val showProfileEditButton by remember(context) { SettingsManager.getShowProfileEditButton(context) }
         .collectAsStateWithLifecycle(initialValue = false)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = PickGalleryVisualMedia()
@@ -1260,7 +1345,18 @@ private fun ProfileSpaceContent(
     var showWallpaperSheet by remember { mutableStateOf(false) }
     var showPhotoPickerDialog by remember { mutableStateOf(false) }
     var showWallpaperActionSheet by remember { mutableStateOf(false) }
+    val accountHeaderUrls = remember(accountHeaderPhotos) { accountHeaderPhotos.map { it.fullCover } }
+    var accountHeaderPreviewIndex by remember(user.mid, accountHeaderUrls) { mutableStateOf<Int?>(null) }
 
+    accountHeaderPreviewIndex?.let { index ->
+        ImagePreviewDialog(
+            images = accountHeaderUrls,
+            initialIndex = index,
+            publicContent = true,
+            onPageSelected = onAccountHeaderIndexChanged,
+            onDismiss = { accountHeaderPreviewIndex = null },
+        )
+    }
     if (showEditDialog) {
         ProfileEditAccountDialog(
             state = editableAccount,
@@ -1372,7 +1468,20 @@ private fun ProfileSpaceContent(
                 showWallpaperActionSheet = false
                 viewModel.clearCustomBackground()
             },
-            isResetEnabled = !customBackgroundUri.isNullOrEmpty()
+            isResetEnabled = preferSkinBackground || !customBackgroundUri.isNullOrEmpty(),
+            preferSkinBackground = preferSkinBackground,
+            onToggleSkinBackground = if (onSkinBackgroundChange == null) null else {
+                {
+                    showWallpaperActionSheet = false
+                    onSkinBackgroundChange(!preferSkinBackground)
+                }
+            },
+            onAccountHeaderClick = if (accountHeaderUrls.isEmpty()) null else {
+                {
+                    showWallpaperActionSheet = false
+                    accountHeaderPreviewIndex = accountHeaderIndex.coerceIn(accountHeaderUrls.indices)
+                }
+            },
         )
     }
     if (showPhotoPickerDialog) {
@@ -1432,29 +1541,14 @@ private fun ProfileSpaceContent(
     }
     val tabletRailScrollState = rememberScrollState()
     val profileTabs = remember { defaultProfileSpaceTabs() }
-    val mobilePageListStates = profileTabs.associate { it.tab to rememberLazyListState() }
-    val tabletPageListStates = profileTabs.associate { it.tab to rememberLazyListState() }
-    val tabletFeedListState = tabletPageListStates.getValue(space.selectedTab)
-    val mobileListState = mobilePageListStates.getValue(space.selectedTab)
+    val tabletFeedListState = rememberLazyListState()
+    val mobileListState = rememberLazyListState()
     val selectedPage = profileTabs.indexOfFirst { it.tab == space.selectedTab }.coerceAtLeast(0)
     val pagerState = rememberContentTabPager(
         pageCount = profileTabs.size,
         selectedPage = selectedPage,
         onPageSelected = { onTabSelected(profileTabs[it].tab) },
-        prepareNeighbors = { sourcePage ->
-            val states = if (isTablet) tabletPageListStates else mobilePageListStates
-            val source = states.getValue(profileTabs[sourcePage].tab)
-            profileTabs.forEachIndexed { index, tab ->
-                if (index != sourcePage) {
-                    // Phone content is one existing sheet item after the hero. Its pixel
-                    // offset must match across pages so the dashboard/rail stay stationary.
-                    states.getValue(tab.tab).requestScrollToItem(
-                        source.firstVisibleItemIndex,
-                        source.firstVisibleItemScrollOffset,
-                    )
-                }
-            }
-        },
+        prepareNeighbors = {},
     )
     val density = LocalDensity.current
     var identityStatsTopPx by remember(density, statusBarTopPadding) {
@@ -1466,6 +1560,8 @@ private fun ProfileSpaceContent(
     val profileCollapseRangeProvider: () -> Float = {
         with(density) {
             (profileStatsTopProvider() - (statusBarTopPadding + 56.dp + 24.dp).toPx())
+                .roundToInt()
+                .toFloat()
                 .coerceAtLeast(1f)
         }
     }
@@ -1477,16 +1573,23 @@ private fun ProfileSpaceContent(
     val photoConfiguration = LocalConfiguration.current
     // Pull-down avatar expansion belongs to the portrait phone header.
     // Both MD3/Miuix and both glass states use this same geometry and gesture logic.
-    val photoExpansionEnabled = !isTablet &&
-        photoConfiguration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE && user.face.isNotBlank()
-    val photoState = remember(user.mid, user.face, isTablet, photoConfiguration.orientation, density) {
-        ProfileAvatarExpansionState()
-    }
+    val useFullWidthPhoto = !isTablet &&
+        photoConfiguration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val photoExpansionEnabled = useFullWidthPhoto && user.face.isNotBlank()
     val photoRangeProvider: () -> Float = {
         (photoState.viewportWidthPx - profileStatsTopProvider()).coerceAtLeast(0f)
     }
+    val avatarEntranceScale = rememberProfileAvatarEntranceScale(
+        entrance = avatarEntrance,
+        pageActive = pageActive,
+        photoState = photoState.takeIf { useFullWidthPhoto },
+        photoUrl = user.face,
+        photoRangeProvider = photoRangeProvider,
+        listState = mobileListState,
+    )
     val photoFractionProvider: () -> Float = { photoState.fraction(photoRangeProvider()) }
     val photoBottomProvider: () -> Float = { profileStatsTopProvider() + photoState.visualOffsetPx }
+    val globalWallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
     val backgroundMotion = ProfileBackgroundMotion(
         scrollOffsetPx = {
             if (mobileListState.firstVisibleItemIndex > 0) Float.POSITIVE_INFINITY
@@ -1499,8 +1602,11 @@ private fun ProfileSpaceContent(
                     (1f - profileExpandedFractionProvider())
             }
         },
+        wallpaperBoundaryPx = profileStatsTopProvider.takeIf { globalWallpaperVisible },
     )
-    val photoConnection = rememberProfileAvatarExpansionConnection(photoState, mobileListState, photoExpansionEnabled, photoRangeProvider)
+    val photoConnection = rememberProfileAvatarExpansionConnection(
+        photoState, mobileListState, photoExpansionEnabled, photoRangeProvider, user.face,
+    )
     val photoScope = rememberCoroutineScope()
     val photoMotion = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
         !com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion() &&
@@ -1510,7 +1616,10 @@ private fun ProfileSpaceContent(
     }
     val photoVisible by remember(photoState) { derivedStateOf { photoState.offsetPx > 0f } }
     androidx.activity.compose.BackHandler(enabled = photoVisible) { collapsePhoto() }
-    LaunchedEffect(photoState, scrollToTopRequestId, space.selectedTab) { photoState.reset() }
+    val photoResetRequest = rememberUpdatedState(scrollToTopRequestId to space.selectedTab)
+    LaunchedEffect(photoState) {
+        snapshotFlow { photoResetRequest.value }.drop(1).collect { photoState.reset() }
+    }
     val profileHeaderFling = rememberProfileHeaderFlingBehavior(mobileListState, profileCollapseRangeProvider)
     val isMobileScrolling by remember(mobileListState) {
         derivedStateOf { mobileListState.isScrollInProgress }
@@ -1529,8 +1638,8 @@ private fun ProfileSpaceContent(
             .nestedScroll(photoConnection)
             .onSizeChanged {
                 if (photoState.viewportWidthPx != it.width) {
-                    photoState.reset()
                     photoState.viewportWidthPx = it.width
+                    photoState.updateExpandedRange(photoRangeProvider())
                 }
             },
     ) {
@@ -1551,13 +1660,26 @@ private fun ProfileSpaceContent(
                         .verticalScroll(tabletRailScrollState),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    val tabletSurfaceChrome = remember(
+                        isDarkTheme,
+                        colorScheme.onSurface,
+                        colorScheme.onSurfaceVariant,
+                    ) {
+                        resolveProfileTabletHeaderSurfaceChrome(
+                            isDarkTheme = isDarkTheme,
+                            onSurfaceColor = colorScheme.onSurface,
+                            onSurfaceVariantColor = colorScheme.onSurfaceVariant,
+                        )
+                    }
                     ProfileSpaceHeader(
                         user = user,
                         editableAccount = editableAccount,
                         onAvatarClick = openAvatarPreview,
                         avatarSourceRect = avatarSourceRect,
+                        avatarEntranceScale = avatarEntranceScale,
                         compact = true,
                         heroChrome = heroChrome,
+                        surfaceChrome = tabletSurfaceChrome,
                         showWallpaperAction = true,
                         showEditProfileButton = showProfileEditButton,
                         onEditClick = { showEditDialog = true },
@@ -1571,6 +1693,7 @@ private fun ProfileSpaceContent(
                         favoriteFolderShortcuts = favoriteFolderShortcuts,
                         onDownloadClick = onDownloadClick,
                         onHistoryClick = onHistoryClick,
+                        onPersonalRecapClick = onPersonalRecapClick,
                         onSubscriptionClick = onSubscriptionClick,
                         onWatchLaterClick = onWatchLaterClick,
                         onFavoriteClick = onFavoriteClick,
@@ -1590,7 +1713,7 @@ private fun ProfileSpaceContent(
                     onBangumiClick = onBangumiClick,
                     onBangumiMoreClick = onBangumiMoreClick,
                     onVideoClick = onVideoClick,
-                    onContributionRetry = onContributionRetry,
+                    onContentRetry = onContentRetry,
                     onHistoryClick = onHistoryClick,
                     showHistoryService = showHistoryService,
                     onDownloadClick = onDownloadClick,
@@ -1606,17 +1729,20 @@ private fun ProfileSpaceContent(
                         bottom = maxOf(48.dp, bottomDockClearance)
                     ),
                     listState = tabletFeedListState,
-                    pageListStates = tabletPageListStates,
                     pagerState = pagerState,
                 )
             }
         } else {
+            Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .profileProgressiveBackdrop(progressiveTopChrome)
                     .then(if (hazeState != null) Modifier.hazeSourceCompat(hazeState) else Modifier)
-                    .globalWallpaperAwareBackground(colorScheme.surface),
+                    .then(
+                        if (globalWallpaperVisible) Modifier.sharedGlobalWallpaperBackground(Color.Transparent)
+                        else Modifier.background(colorScheme.surface)
+                    ),
             ) {
                 Box(
                     modifier = Modifier
@@ -1626,25 +1752,7 @@ private fun ProfileSpaceContent(
                         captureBackground()
                     }
                 }
-                ProfileSpaceTabsHost(
-                    sharedGlassTabs = LocalAppThemeConfig.current.liquidGlassEnabled,
-                    currentPage = { pagerState.currentPage },
-                    tabsVisible = {
-                        mobilePageListStates.getValue(profileTabs[pagerState.currentPage].tab)
-                            .firstVisibleItemIndex <= 1
-                    },
-                    tabs = { tabModifier ->
-                        ProfileSpaceTabs(space.selectedTab, onTabSelected, tabModifier, pagerState)
-                    },
-                    nativeTabs = { page, tabModifier ->
-                        ProfileSpaceTabs(profileTabs[page].tab, onTabSelected, tabModifier, pagerState)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) { tabSlot ->
-                AppHorizontalPager(
-                    state = pagerState,
-                    userScrollEnabled = false,
-                    key = { profileTabs[it].tab },
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .contentTabPagerGestures(
@@ -1652,132 +1760,112 @@ private fun ProfileSpaceContent(
                             enabled = true,
                             contentTopPx = { mobileTabsRootBottomPx - mobileFeedRootTopPx },
                         ),
-                ) { page ->
-                val mobileListState = mobilePageListStates.getValue(profileTabs[page].tab)
-                val space = space.copy(selectedTab = profileTabs[page].tab)
-                val profileHeaderFling = rememberProfileHeaderFlingBehavior(mobileListState, profileCollapseRangeProvider)
-                LazyColumn(
-                    state = mobileListState,
-                    flingBehavior = profileHeaderFling,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned {
-                            if (page == selectedPage) mobileFeedRootTopPx = it.boundsInRoot().top
-                        },
-                    contentPadding = PaddingValues(bottom = paddingValues.calculateBottomPadding() + 120.dp)
                 ) {
-                item {
-                    Box(
-                        Modifier
-                            .stationaryPagerHeader(pagerState, page)
-                            .layout { measurable, constraints ->
-                                val extra = photoState.visualOffsetPx.toInt()
-                                val child = measurable.measure(constraints)
-                                layout(child.width, child.height + extra) { child.placeRelative(0, extra) }
-                            },
+                    LazyColumn(
+                        state = mobileListState,
+                        flingBehavior = profileHeaderFling,
+                        showScrollBar = false,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { mobileFeedRootTopPx = it.boundsInRoot().top },
+                        contentPadding = PaddingValues(bottom = paddingValues.calculateBottomPadding() + 120.dp),
                     ) {
-                    ProfileSpaceHeroHeader(
-                        user = user,
-                        editableAccount = editableAccount,
-                        onAvatarClick = openAvatarPreview,
-                        avatarSourceRect = avatarSourceRect,
-                        heroChrome = heroChrome,
-                        layoutTokens = layoutTokens,
-                        showWallpaperAction = false,
-                        showEditProfileButton = showProfileEditButton,
-                        onEditClick = { showEditDialog = true },
-                        onWallpaperActionClick = { showWallpaperActionSheet = true },
-                        onFollowingClick = onFollowingClick,
-                        onFansClick = onFansClick,
-                        onDynamicsClick = { onTabSelected(ProfileSpaceMainTab.DYNAMIC) },
-                        showIdentity = false,
-                        identityReserve = with(density) { profileStatsTopProvider().toDp() },
-                        topClipProvider = {
-                            with(density) { (statusBarTopPadding + 56.dp).toPx() } +
-                                mobileListState.firstVisibleItemScrollOffset.toFloat() - photoState.visualOffsetPx
-                        },
-                    )
-                }
-                }
-                item {
-                    ProfileContentSheet(
-                        contentChrome = contentChrome,
-                        layoutTokens = layoutTokens
-                    ) {
-                        Box(Modifier.stationaryPagerHeader(pagerState, page)) {
-                        ProfileQuickAccessDashboard(
-                            favoriteFolderShortcuts = favoriteFolderShortcuts,
-                            onDownloadClick = onDownloadClick,
-                            onHistoryClick = onHistoryClick,
-                            onSubscriptionClick = onSubscriptionClick,
-                            onWatchLaterClick = onWatchLaterClick,
-                            onFavoriteClick = onFavoriteClick,
-                            onFavoriteFolderClick = onFavoriteFolderClick,
-                            contentColor = contentChrome.onSurfaceColor,
-                        )
+                        item(key = "hero", contentType = "profile_hero") {
+                            Box(
+                                Modifier.layout { measurable, constraints ->
+                                    val extra = photoState.visualOffsetPx.toInt()
+                                    val child = measurable.measure(constraints)
+                                    layout(child.width, child.height + extra) { child.placeRelative(0, extra) }
+                                },
+                            ) {
+                                ProfileSpaceHeroHeader(
+                                    user = user,
+                                    editableAccount = editableAccount,
+                                    onAvatarClick = openAvatarPreview,
+                                    avatarSourceRect = avatarSourceRect,
+                                    heroChrome = heroChrome,
+                                    layoutTokens = layoutTokens,
+                                    showWallpaperAction = false,
+                                    showEditProfileButton = showProfileEditButton,
+                                    onEditClick = { showEditDialog = true },
+                                    onWallpaperActionClick = { showWallpaperActionSheet = true },
+                                    onFollowingClick = onFollowingClick,
+                                    onFansClick = onFansClick,
+                                    onDynamicsClick = { onTabSelected(ProfileSpaceMainTab.DYNAMIC) },
+                                    showIdentity = false,
+                                    identityReserve = with(density) { profileStatsTopProvider().toDp() },
+                                    topClipProvider = {
+                                        with(density) { (statusBarTopPadding + 56.dp).toPx() } +
+                                            mobileListState.firstVisibleItemScrollOffset.toFloat() - photoState.visualOffsetPx
+                                    },
+                                )
+                            }
                         }
-                        tabSlot(
-                            page,
-                            Modifier.stationaryPagerHeader(pagerState, page).onGloballyPositioned {
-                                if (page == selectedPage) mobileTabsRootBottomPx = it.boundsInRoot().bottom
-                            },
-                        )
-                        ProfileSpaceTabBody(
-                            user = user,
-                            space = space,
-                            showServicesInHome = true,
-                            favoriteFolderShortcuts = favoriteFolderShortcuts,
-                            onFavoriteClick = onFavoriteClick,
-                            onFavoriteFolderClick = onFavoriteFolderClick,
-                            onBangumiClick = onBangumiClick,
-                            onBangumiMoreClick = onBangumiMoreClick,
-                            onVideoClick = onVideoClick,
-                            onContributionRetry = onContributionRetry,
-                            onHistoryClick = onHistoryClick,
-                            showHistoryService = showHistoryService,
-                            onDownloadClick = onDownloadClick,
-                            onWatchLaterClick = onWatchLaterClick,
-                            onInboxClick = onInboxClick,
-                            onAccountManageClick = onAccountManageClick,
-                            onLogout = onLogout,
-                            onDynamicDeleteClick = onDynamicDeleteClick,
-                            contentChrome = contentChrome,
-                            embeddedInPanel = true
-                        )
+                        item(key = "sheet", contentType = "profile_sheet") {
+                            ProfileContentSheet(
+                                contentChrome = contentChrome,
+                                layoutTokens = layoutTokens,
+                            ) {
+                                ProfileQuickAccessDashboard(
+                                    favoriteFolderShortcuts = favoriteFolderShortcuts,
+                                    onDownloadClick = onDownloadClick,
+                                    onHistoryClick = onHistoryClick,
+                                    onPersonalRecapClick = onPersonalRecapClick,
+                                    onSubscriptionClick = onSubscriptionClick,
+                                    onWatchLaterClick = onWatchLaterClick,
+                                    onFavoriteClick = onFavoriteClick,
+                                    onFavoriteFolderClick = onFavoriteFolderClick,
+                                    contentColor = contentChrome.onSurfaceColor,
+                                )
+                                ProfileSpaceTabs(
+                                    selectedTab = space.selectedTab,
+                                    onTabSelected = onTabSelected,
+                                    modifier = Modifier.onGloballyPositioned {
+                                        mobileTabsRootBottomPx = it.boundsInRoot().bottom
+                                    },
+                                    pagerState = pagerState,
+                                )
+                                AppHorizontalPager(
+                                    state = pagerState,
+                                    userScrollEnabled = false,
+                                    verticalAlignment = Alignment.Top,
+                                    key = { profileTabs[it].tab },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { page ->
+                                    val pageSpace = space.copy(selectedTab = profileTabs[page].tab)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 240.dp),
+                                    ) {
+                                        ProfileSpaceTabBody(
+                                            user = user,
+                                            space = pageSpace,
+                                            showServicesInHome = true,
+                                            favoriteFolderShortcuts = favoriteFolderShortcuts,
+                                            onFavoriteClick = onFavoriteClick,
+                                            onFavoriteFolderClick = onFavoriteFolderClick,
+                                            onBangumiClick = onBangumiClick,
+                                            onBangumiMoreClick = onBangumiMoreClick,
+                                            onVideoClick = onVideoClick,
+                                            onContentRetry = onContentRetry,
+                                            onHistoryClick = onHistoryClick,
+                                            showHistoryService = showHistoryService,
+                                            onDownloadClick = onDownloadClick,
+                                            onWatchLaterClick = onWatchLaterClick,
+                                            onInboxClick = onInboxClick,
+                                            onAccountManageClick = onAccountManageClick,
+                                            onLogout = onLogout,
+                                            onDynamicDeleteClick = onDynamicDeleteClick,
+                                            contentChrome = contentChrome,
+                                            embeddedInPanel = true,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                }
-                } // AppHorizontalPager
-                } // ProfileSpaceTabsHost
-
-            }
-            ProfilePinnedSpaceTopBarBackground(
-                progressiveTopChrome = progressiveTopChrome,
-                statusBarTopPadding = statusBarTopPadding,
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-            )
-            ProfilePinnedSpaceTopBar(
-                listState = mobileListState,
-                heroTextColor = heroChrome.textColor,
-                contentColor = contentChrome.onSurfaceColor,
-                statusBarTopPadding = statusBarTopPadding,
-                privacyModeEnabled = privacyModeEnabled,
-                onBack = if (photoVisible) collapsePhoto else onBack,
-                onSearchClick = onSearchClick,
-                onInboxClick = onInboxClick,
-                onPrivacyClick = onPrivacyClick,
-                onAccountManageClick = onAccountManageClick,
-                onThemeClick = onThemeClick,
-                onSettingsClick = onSettingsClick,
-                onWallpaperClick = { showWallpaperActionSheet = true },
-                onEditClick = { showEditDialog = true },
-                photoFractionProvider = photoFractionProvider,
-                // Only transparent actions sit above the avatar; the chrome background stays below it.
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .zIndex(1f),
-            )
             ProfileIdentityHeader(
                 user = user,
                 heroChrome = heroChrome,
@@ -1787,17 +1875,22 @@ private fun ProfileSpaceContent(
                 statsTopProvider = profileStatsTopProvider,
                 collapseRangeProvider = profileCollapseRangeProvider,
                 onIdentityMeasured = { nameHeight, uidHeight ->
-                    identityStatsTopPx = resolveProfileIdentityStatsTopPx(
+                    val statsTop = resolveProfileIdentityStatsTopPx(
                         statusBarTopPx = with(density) { statusBarTopPadding.toPx() },
                         density = density.density,
                         nameHeightPx = nameHeight,
                         uidHeightPx = uidHeight,
                     )
+                    if (identityStatsTopPx != statsTop) {
+                        identityStatsTopPx = statsTop
+                        photoState.updateExpandedRange(photoRangeProvider())
+                    }
                 },
                 listState = mobileListState,
                 flingBehavior = profileHeaderFling,
                 onAvatarClick = openAvatarPreview,
                 avatarSourceRect = avatarSourceRect,
+                avatarEntranceScale = avatarEntranceScale,
                 photoState = photoState.takeIf { photoExpansionEnabled },
                 photoFractionProvider = photoFractionProvider,
                 photoBottomProvider = photoBottomProvider,
@@ -1827,6 +1920,36 @@ private fun ProfileSpaceContent(
                         }
                     },
             )
+            }
+            ProfilePinnedSpaceTopBarBackground(
+                progressiveTopChrome = progressiveTopChrome,
+                statusBarTopPadding = statusBarTopPadding,
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+            )
+            ProfilePinnedSpaceTopBar(
+                listState = mobileListState,
+                heroTextColor = heroChrome.textColor,
+                contentColor = contentChrome.onSurfaceColor,
+                statusBarTopPadding = statusBarTopPadding,
+                privacyModeEnabled = privacyModeEnabled,
+                onBack = if (photoVisible) collapsePhoto else onBack,
+                onSearchClick = onSearchClick,
+                onInboxClick = onInboxClick,
+                onPrivacyClick = onPrivacyClick,
+                onAccountManageClick = onAccountManageClick,
+                onThemeClick = onThemeClick,
+                onSettingsClick = onSettingsClick,
+                onWallpaperClick = { showWallpaperActionSheet = true },
+                onEditClick = { showEditDialog = true },
+                topBarBackdrop = progressiveTopChrome.backdrop,
+                photoFractionProvider = photoFractionProvider,
+                // Only transparent actions sit above the avatar; the chrome background stays below it.
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .zIndex(1f),
+            )
+            }
         }
     }
 }
@@ -1866,6 +1989,7 @@ private fun ProfilePinnedSpaceTopBar(
     onWallpaperClick: () -> Unit,
     onEditClick: () -> Unit,
     modifier: Modifier = Modifier,
+    topBarBackdrop: top.yukonga.miuix.kmp.blur.Backdrop? = null,
     photoFractionProvider: () -> Float = { 0f },
 ) {
     val openLedger = LocalProfileLedgerNavigation.current
@@ -1895,11 +2019,50 @@ private fun ProfilePinnedSpaceTopBar(
         if (showQrAuthorization) {
             OfficialQrAuthorizationDialog(onDismiss = { showQrAuthorization = false })
         }
-        AppIconButton(onClick = { showQrAuthorization = true }) {
-            ProfilePhotoToolbarIcon(Icons.Rounded.QrCodeScanner, "扫码授权登录", topBarIconColor, photoFractionProvider)
+        val liquidGlassEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
+        val resolvedTopBarBackdrop = topBarBackdrop
+            ?: com.android.purebilibili.core.ui.components.LocalAppTopBarIconBackdrop.current
+        val useTopBarBackdropDecoration = liquidGlassEnabled && resolvedTopBarBackdrop != null
+        val haloAlpha = ((1f - topChromeScrim.value) * (1f - photoFractionProvider())).coerceIn(0f, 1f)
+        val iconHaloColor = if (!useTopBarBackdropDecoration && heroTextColor == Color.White) {
+            Color.Black.copy(alpha = 0.28f * haloAlpha)
+        } else {
+            Color.Transparent
+        }
+        CompositionLocalProvider(
+            com.android.purebilibili.core.ui.components.LocalAppTopBarIconBackdrop provides resolvedTopBarBackdrop,
+            com.android.purebilibili.core.ui.components.LocalAppTopBarIconDecorationEnabled provides
+                useTopBarBackdropDecoration,
+        ) {
+        AppIconButton(
+            onClick = onBack,
+            modifier = if (useTopBarBackdropDecoration) {
+                Modifier
+            } else {
+                Modifier
+                    .clip(CircleShape)
+                    .background(iconHaloColor)
+            },
+        ) {
+            ProfilePhotoToolbarIcon(
+                rememberAppBackIcon(),
+                stringResource(R.string.common_back),
+                topBarIconColor,
+                photoFractionProvider,
+            )
         }
         Spacer(modifier = Modifier.weight(1f))
+        Box(
+            modifier = if (useTopBarBackdropDecoration) {
+                Modifier
+            } else {
+                Modifier
+                    .clip(CircleShape)
+                    .background(iconHaloColor)
+            },
+        ) {
         AppWindowActionMenu(
+            onActionSource = LocalProfileAccountPopupSource.current,
             groups = listOf(
                 listOf(
                     AppWindowAction(label = "搜索", onClick = onSearchClick),
@@ -1909,6 +2072,7 @@ private fun ProfilePinnedSpaceTopBar(
                         label = "账号与记录",
                         children = listOf(
                             AppWindowAction(label = "切换账号", onClick = onAccountManageClick),
+                            AppWindowAction(label = "扫码授权登录", onClick = { showQrAuthorization = true }),
                         ) + ledgerMenuActions(openLedger, openComments),
                     ),
                 ),
@@ -1922,11 +2086,12 @@ private fun ProfilePinnedSpaceTopBar(
                         ),
                     ),
                     AppWindowAction(label = "设置", onClick = onSettingsClick),
-                    AppWindowAction(label = "返回", onClick = onBack),
                 ),
             ),
         ) {
             ProfilePhotoToolbarIcon(Icons.Rounded.MoreVert, "更多", topBarIconColor, photoFractionProvider)
+        }
+        }
         }
     }
 }
@@ -1943,7 +2108,7 @@ private fun ProfileSpaceFeedColumn(
     onBangumiClick: (Long, Long) -> Unit,
     onBangumiMoreClick: () -> Unit,
     onVideoClick: (String) -> Unit,
-    onContributionRetry: () -> Unit,
+    onContentRetry: () -> Unit,
     onHistoryClick: () -> Unit,
     showHistoryService: Boolean,
     onDownloadClick: () -> Unit,
@@ -1956,82 +2121,80 @@ private fun ProfileSpaceFeedColumn(
     modifier: Modifier,
     contentPadding: PaddingValues,
     listState: LazyListState,
-    pageListStates: Map<ProfileSpaceMainTab, LazyListState>,
     pagerState: PagerState,
 ) {
     var feedRootTopPx by remember { mutableStateOf(0f) }
     var tabsRootBottomPx by remember { mutableStateOf(Float.POSITIVE_INFINITY) }
     val tabs = remember { defaultProfileSpaceTabs() }
-    ProfileSpaceTabsHost(
-        sharedGlassTabs = LocalAppThemeConfig.current.liquidGlassEnabled,
-        currentPage = { pagerState.currentPage },
-        tabsVisible = {
-            pageListStates.getValue(tabs[pagerState.currentPage].tab).firstVisibleItemIndex == 0
-        },
-        tabs = { tabModifier ->
-            ProfileSpaceTabs(space.selectedTab, onTabSelected, tabModifier, pagerState)
-        },
-        nativeTabs = { page, tabModifier ->
-            ProfileSpaceTabs(tabs[page].tab, onTabSelected, tabModifier, pagerState)
-        },
-        modifier = modifier.fillMaxHeight(),
-    ) { tabSlot ->
-    AppHorizontalPager(
-        state = pagerState,
-        userScrollEnabled = false,
-        key = { tabs[it].tab },
-        modifier = Modifier.fillMaxSize().contentTabPagerGestures(
-            pager = pagerState,
-            enabled = true,
-            contentTopPx = {
-                if (listState.firstVisibleItemIndex > 0) 0f else tabsRootBottomPx - feedRootTopPx
-            },
-        ),
-    ) { page ->
-    val isPageActive = tabs[page].tab == space.selectedTab
-    val space = space.copy(selectedTab = tabs[page].tab)
-    val listState = pageListStates.getValue(space.selectedTab)
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { if (isPageActive) feedRootTopPx = it.boundsInRoot().top },
-        contentPadding = contentPadding
-    ) {
-        item {
-            tabSlot(
-                page,
-                Modifier.stationaryPagerHeader(pagerState, page).onGloballyPositioned {
-                    if (isPageActive) tabsRootBottomPx = it.boundsInRoot().bottom
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .contentTabPagerGestures(
+                pager = pagerState,
+                enabled = true,
+                contentTopPx = {
+                    if (listState.firstVisibleItemIndex > 0) 0f else tabsRootBottomPx - feedRootTopPx
                 },
-            )
-        }
-        item {
-            ProfileSpaceTabBody(
-                user = user,
-                space = space,
-                showServicesInHome = showServicesInHome,
-                favoriteFolderShortcuts = favoriteFolderShortcuts,
-                onFavoriteClick = onFavoriteClick,
-                onFavoriteFolderClick = onFavoriteFolderClick,
-                onBangumiClick = onBangumiClick,
-                onBangumiMoreClick = onBangumiMoreClick,
-                onVideoClick = onVideoClick,
-                onContributionRetry = onContributionRetry,
-                onHistoryClick = onHistoryClick,
-                showHistoryService = showHistoryService,
-                onDownloadClick = onDownloadClick,
-                onWatchLaterClick = onWatchLaterClick,
-                onInboxClick = onInboxClick,
-                onAccountManageClick = onAccountManageClick,
-                onLogout = onLogout,
-                onDynamicDeleteClick = onDynamicDeleteClick,
-                contentChrome = contentChrome
-            )
+            ),
+    ) {
+        LazyColumn(
+            state = listState,
+            showScrollBar = false,
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { feedRootTopPx = it.boundsInRoot().top },
+            contentPadding = contentPadding,
+        ) {
+            item(key = "tabs", contentType = "profile_tabs") {
+                ProfileSpaceTabs(
+                    selectedTab = space.selectedTab,
+                    onTabSelected = onTabSelected,
+                    modifier = Modifier.onGloballyPositioned {
+                        tabsRootBottomPx = it.boundsInRoot().bottom
+                    },
+                    pagerState = pagerState,
+                )
+            }
+            item(key = "body", contentType = "profile_tab_body") {
+                AppHorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = false,
+                    verticalAlignment = Alignment.Top,
+                    key = { tabs[it].tab },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { page ->
+                    val pageSpace = space.copy(selectedTab = tabs[page].tab)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp),
+                    ) {
+                        ProfileSpaceTabBody(
+                            user = user,
+                            space = pageSpace,
+                            showServicesInHome = showServicesInHome,
+                            favoriteFolderShortcuts = favoriteFolderShortcuts,
+                            onFavoriteClick = onFavoriteClick,
+                            onFavoriteFolderClick = onFavoriteFolderClick,
+                            onBangumiClick = onBangumiClick,
+                            onBangumiMoreClick = onBangumiMoreClick,
+                            onVideoClick = onVideoClick,
+                            onContentRetry = onContentRetry,
+                            onHistoryClick = onHistoryClick,
+                            showHistoryService = showHistoryService,
+                            onDownloadClick = onDownloadClick,
+                            onWatchLaterClick = onWatchLaterClick,
+                            onInboxClick = onInboxClick,
+                            onAccountManageClick = onAccountManageClick,
+                            onLogout = onLogout,
+                            onDynamicDeleteClick = onDynamicDeleteClick,
+                            contentChrome = contentChrome,
+                        )
+                    }
+                }
+            }
         }
     }
-    } // AppHorizontalPager
-    } // ProfileSpaceTabsHost
 }
 
 @Composable
@@ -2047,6 +2210,7 @@ private fun ProfileTopActions(
     tint: Color,
     onWallpaperClick: (() -> Unit)? = null,
 ) {
+    val accountAction = rememberProfileAccountPopupAction(onAccountClick)
     val openLedger = LocalProfileLedgerNavigation.current
     val openComments = LocalProfileCommentsNavigation.current
     var showQrAuthorization by remember { mutableStateOf(false) }
@@ -2056,10 +2220,10 @@ private fun ProfileTopActions(
     AppIconButton(onClick = { showQrAuthorization = true }) {
         AppIcon(Icons.Rounded.QrCodeScanner, contentDescription = "扫码授权登录", tint = tint)
     }
-    AppIconButton(onClick = onSearchClick) {
+    ProfileNavigationIconButton(BiliPaiNavKey.Search(), onSearchClick) {
         AppIcon(Icons.Rounded.Search, contentDescription = "搜索", tint = tint)
     }
-    AppIconButton(onClick = onInboxClick) {
+    ProfileNavigationIconButton(BiliPaiNavKey.Inbox, onInboxClick) {
         AppIcon(rememberAppInboxIcon(), contentDescription = "消息", tint = tint)
     }
     if (!compact) {
@@ -2070,17 +2234,18 @@ private fun ProfileTopActions(
                 tint = tint,
             )
         }
-        AppIconButton(onClick = onAccountClick) {
+        AppIconButton(onClick = accountAction.onClick, modifier = accountAction.modifier) {
             AppIcon(rememberAppProfileAddIcon(), contentDescription = "切换账号", tint = tint)
         }
         AppIconButton(onClick = onThemeClick) {
             AppIcon(Icons.Rounded.DarkMode, contentDescription = "切换主题", tint = tint)
         }
-        AppIconButton(onClick = onSettingsClick) {
+        ProfileNavigationIconButton(BiliPaiNavKey.Settings, onSettingsClick) {
             AppIcon(rememberAppSettingsIcon(), contentDescription = "设置", tint = tint)
         }
     } else {
         AppWindowActionMenu(
+            onActionSource = LocalProfileAccountPopupSource.current,
             groups = listOf(
                 buildList {
                     add(
@@ -2111,47 +2276,134 @@ private fun ProfileTopActions(
 }
 
 @Composable
+private fun ProfileNavigationIconButton(
+    target: BiliPaiNavKey,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val control = rememberSystemWindowNavigationControl(target, CircleShape, onClick)
+    AppIconButton(onClick = control.onClick, modifier = control.modifier, content = content)
+}
+
+private data class ProfileQuickAccess(
+    val label: String,
+    val icon: ImageVector,
+    val target: BiliPaiNavKey,
+    val action: () -> Unit,
+)
+
+@Composable
 private fun ProfileQuickAccessDashboard(
     favoriteFolderShortcuts: List<ProfileFavoriteFolderShortcut>,
     onDownloadClick: () -> Unit,
     onHistoryClick: () -> Unit,
+    onPersonalRecapClick: (() -> Unit)? = null,
     onSubscriptionClick: () -> Unit,
     onWatchLaterClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onFavoriteFolderClick: (Long, Long, String) -> Unit,
     contentColor: Color,
-) {
+) = NavigationControlMotionGroup {
     val shortcuts = listOf(
-        Triple("离线缓存", rememberAppDownloadIcon(), onDownloadClick),
-        Triple("历史", rememberAppHistoryIcon(), onHistoryClick),
-        Triple("订阅", rememberAppBookmarkIcon(), onSubscriptionClick),
-        Triple("稍后再看", rememberAppWatchLaterIcon(), onWatchLaterClick),
+        ProfileQuickAccess("离线缓存", rememberAppDownloadIcon(), BiliPaiNavKey.DownloadList, onDownloadClick),
+        ProfileQuickAccess("历史", rememberAppHistoryIcon(), BiliPaiNavKey.History, onHistoryClick),
+        ProfileQuickAccess("订阅", rememberAppBookmarkIcon(), BiliPaiNavKey.FavoriteSubscribed, onSubscriptionClick),
+        ProfileQuickAccess("稍后再看", rememberAppWatchLaterIcon(), BiliPaiNavKey.WatchLater, onWatchLaterClick),
     )
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            shortcuts.forEach { (label, icon, action) ->
+            shortcuts.forEach { (label, icon, target, action) ->
+                val shape = AppShapes.container(ContainerLevel.Card)
+                val control = rememberSystemWindowNavigationControl(target, shape, action)
                 AppSurface(
-                    onClick = action,
-                    modifier = Modifier.weight(1f).heightIn(min = 72.dp),
-                    shape = AppShapes.container(ContainerLevel.Card),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                    onClick = control.onClick,
+                    modifier = Modifier.weight(1f).heightIn(min = 74.dp).then(control.modifier),
+                    shape = shape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AppIcon(icon, contentDescription = null, tint = AppContentColors.accent())
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(AppContentColors.accent().copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AppIcon(
+                                icon,
+                                contentDescription = null,
+                                tint = AppContentColors.accent(),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         AppText(
                             label,
                             style = MaterialTheme.typography.labelMedium,
                             color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        if (onPersonalRecapClick != null) {
+            val recapShape = AppShapes.container(ContainerLevel.Card)
+            val recapControl = rememberSystemWindowNavigationControl(
+                BiliPaiNavKey.PersonalRecap,
+                recapShape,
+                onPersonalRecapClick,
+            )
+            AppSurface(
+                onClick = recapControl.onClick,
+                modifier = Modifier.fillMaxWidth().then(recapControl.modifier),
+                shape = recapShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(AppContentColors.accent().copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppIcon(
+                            imageVector = Icons.Outlined.BarChart,
+                            contentDescription = null,
+                            tint = AppContentColors.accent(),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        AppText(
+                            text = "观看与阅读统计",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                        )
+                        AppText(
+                            text = "时长趋势、常看 UP 主、往日拾遗与完结纪念",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -2206,8 +2458,8 @@ private fun ProfileSpaceHeroHeader(
     val configuration = LocalConfiguration.current
     val windowSizeClass = LocalWindowSizeClass.current
     val colorScheme = MaterialTheme.colorScheme
-    // The separate phone identity overlay owns wallpaper/photo colors. Statistics
-    // use an opaque page surface in both native themes and both glass states.
+    // 头像区保留头图，统计区过渡到正文使用的全局壁纸。
+    val statisticsBackground = profileContentBackgroundColor(colorScheme.surface)
     val statisticsChrome = if (!showIdentity) resolveProfileHeroChrome(
         hasWallpaper = false,
         isDarkTheme = colorScheme.surface.luminance() < 0.5f,
@@ -2227,8 +2479,25 @@ private fun ProfileSpaceHeroHeader(
                 clipRect(top = topClipProvider().coerceIn(0f, size.height)) {
                     if (!showIdentity) {
                         val top = identityReserve.toPx().coerceIn(0f, size.height)
+                        // 头图底缘与正文底色之间做 96dp 柔和羽化过渡，既消除生硬硬切线，也为昵称与 UID 提供可读护底。
+                        val fadeHeight = 96.dp.toPx().coerceAtMost(top)
+                        if (fadeHeight > 0f) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0f to Color.Transparent,
+                                        0.52f to statisticsBackground.copy(alpha = 0.58f),
+                                        1f to statisticsBackground,
+                                    ),
+                                    startY = top - fadeHeight,
+                                    endY = top,
+                                ),
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, top - fadeHeight),
+                                size = androidx.compose.ui.geometry.Size(size.width, fadeHeight),
+                            )
+                        }
                         drawRect(
-                            color = colorScheme.surface,
+                            color = statisticsBackground,
                             topLeft = androidx.compose.ui.geometry.Offset(0f, top),
                             size = androidx.compose.ui.geometry.Size(size.width, size.height - top),
                         )
@@ -2271,9 +2540,7 @@ private fun ProfileContentSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // An opaque, uniform content plane meets the
-            // clipped colored header. It does not inherit the header's gradient.
-            .background(contentChrome.surfaceColor)
+            .background(profileContentBackgroundColor(contentChrome.surfaceColor))
             .padding(
                 top = layoutTokens.contentSheetTopPaddingDp.dp,
                 bottom = layoutTokens.contentSheetBottomPaddingDp.dp
@@ -2284,6 +2551,12 @@ private fun ProfileContentSheet(
 }
 
 @Composable
+private fun profileContentBackgroundColor(surface: Color): Color =
+    if (LocalGlobalWallpaperBackdropVisible.current) {
+        resolveGlobalWallpaperProtectiveColor(surface, lightAlpha = 0.65f, darkAlpha = 0.72f)
+    } else surface
+
+@Composable
 private fun ProfileSpaceHeader(
     user: UserState,
     editableAccount: ProfileEditableAccountState,
@@ -2291,6 +2564,7 @@ private fun ProfileSpaceHeader(
     avatarSourceRect: androidx.compose.runtime.MutableState<Rect?>,
     compact: Boolean,
     heroChrome: ProfileHeroChrome,
+    surfaceChrome: ProfileHeroChrome = heroChrome,
     showWallpaperAction: Boolean,
     showEditProfileButton: Boolean = false,
     onEditClick: () -> Unit,
@@ -2300,10 +2574,12 @@ private fun ProfileSpaceHeader(
     onDynamicsClick: () -> Unit,
     modifier: Modifier = Modifier,
     showIdentity: Boolean = true,
-) {
+    avatarEntranceScale: () -> Float = { 1f },
+) = NavigationControlMotionGroup {
     val openLedger = LocalProfileLedgerNavigation.current
     val textColor = heroChrome.textColor
-    val secondaryColor = heroChrome.secondaryTextColor
+    val surfaceTextColor = surfaceChrome.textColor
+    val secondaryColor = surfaceChrome.secondaryTextColor
     val meta = remember(editableAccount.sign, editableAccount.ipLocation, editableAccount.sex) {
         resolveProfileSpaceIdentityMeta(
             sign = editableAccount.sign,
@@ -2311,15 +2587,15 @@ private fun ProfileSpaceHeader(
             sex = editableAccount.sex
         )
     }
-    val metaChipContainer = heroChrome.metaChipContainerColor
-    val metaChipBorder = heroChrome.metaChipBorderColor
+    val metaChipContainer = surfaceChrome.metaChipContainerColor
+    val metaChipBorder = surfaceChrome.metaChipBorderColor
     var identityExpanded by remember(user.mid, editableAccount.sign, editableAccount.ipLocation, editableAccount.sex) {
         mutableStateOf(false)
     }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (showIdentity) {
@@ -2333,7 +2609,12 @@ private fun ProfileSpaceHeader(
                     contentDescription = "${user.name}的头像，查看大图",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(96.dp)
+                        .size(PROFILE_EXPANDED_AVATAR_SIZE_DP.dp)
+                        .graphicsLayer {
+                            val scale = avatarEntranceScale()
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .imagePreviewSourceBounds(avatarSourceRect)
                         .alpha(if (isImagePreviewSourceHidden(avatarSourceRect.value)) 0f else 1f)
                         .clip(CircleShape)
@@ -2353,38 +2634,10 @@ private fun ProfileSpaceHeader(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    UserLevelBadge(level = user.level)
+                    UserLevelBadge(level = user.level, isSeniorMember = user.isSeniorMember)
                     if (user.isVip) com.android.purebilibili.core.ui.components.UserVipBadge(label = user.vipLabel, compact = true)
                 }
                 AppText("UID ${user.mid}", color = secondaryColor, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ProfileSpaceStat("动态", user.dynamic, textColor, onClick = onDynamicsClick)
-            ProfileSpaceStat("关注", user.following, textColor, onClick = onFollowingClick)
-            ProfileSpaceStat("粉丝", user.follower, textColor, onClick = onFansClick)
-            val identityMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
-                !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
-            val identityArrowRotation = androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (identityExpanded) 180f else 0f,
-                animationSpec = if (identityMotionEnabled) androidx.compose.animation.core.spring(
-                    dampingRatio = 1f, stiffness = 700f,
-                ) else androidx.compose.animation.core.snap(),
-                label = "profileIdentityArrow",
-            )
-            AppIconButton(onClick = { identityExpanded = !identityExpanded }) {
-                AppIcon(
-                    imageVector = rememberAppChevronDownIcon(),
-                    contentDescription = if (identityExpanded) "收起个人资料" else "展开个人资料",
-                    tint = secondaryColor,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .graphicsLayer { rotationZ = identityArrowRotation.value },
-                )
             }
         }
         val levelProgress = remember(
@@ -2398,70 +2651,173 @@ private fun ProfileSpaceHeader(
                 nextExp = user.nextLevelExp,
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        val overviewCardShape = AppShapes.container(ContainerLevel.Card)
+        AppSurface(
+            shape = overviewCardShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AppText(
-                    text = "硬币 ${FormatUtils.formatStat(user.coin.toLong())}",
-                    modifier = if (openLedger != null) Modifier.clickable { openLedger(AccountLedgerKind.COINS) } else Modifier,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = secondaryColor,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProfileSpaceStat(
+                        label = "动态",
+                        value = user.dynamic,
+                        color = surfaceTextColor,
+                        onClick = onDynamicsClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(0.6.dp)
+                            .height(20.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    )
+                    val statShape = AppShapes.container(ContainerLevel.Card)
+                    val following = rememberSystemWindowNavigationControl(BiliPaiNavKey.Following(user.mid), statShape, onFollowingClick)
+                    val fans = rememberSystemWindowNavigationControl(BiliPaiNavKey.Following(user.mid, fans = true), statShape, onFansClick)
+                    ProfileSpaceStat(
+                        label = "关注",
+                        value = user.following,
+                        color = surfaceTextColor,
+                        onClick = following.onClick,
+                        modifier = Modifier.weight(1f).then(following.modifier),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(0.6.dp)
+                            .height(20.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    )
+                    ProfileSpaceStat(
+                        label = "粉丝",
+                        value = user.follower,
+                        color = surfaceTextColor,
+                        onClick = fans.onClick,
+                        modifier = Modifier.weight(1f).then(fans.modifier),
+                    )
+                    val identityMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
+                        !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current
+                    val identityArrowRotation = androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (identityExpanded) 180f else 0f,
+                        animationSpec = if (identityMotionEnabled) androidx.compose.animation.core.spring(
+                            dampingRatio = 1f, stiffness = 700f,
+                        ) else androidx.compose.animation.core.snap(),
+                        label = "profileIdentityArrow",
+                    )
+                    AppIconButton(
+                        onClick = { identityExpanded = !identityExpanded },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        AppIcon(
+                            imageVector = rememberAppChevronDownIcon(),
+                            contentDescription = if (identityExpanded) "收起个人资料" else "展开个人资料",
+                            tint = secondaryColor,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = identityArrowRotation.value },
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.6.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
                 )
-                AppText(
-                    text = "经验 ${levelProgress.currentExp}/${levelProgress.nextExp}",
-                    modifier = if (openLedger != null) Modifier.clickable { openLedger(AccountLedgerKind.EXPERIENCE) } else Modifier,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = secondaryColor,
-                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val coinsControl = rememberSystemWindowNavigationControl(
+                                target = if (openLedger != null) BiliPaiNavKey.AccountLedger(AccountLedgerKind.COINS) else null,
+                                shape = AppShapes.container(ContainerLevel.Pill),
+                                onClick = { openLedger?.invoke(AccountLedgerKind.COINS) },
+                            )
+                            val expControl = rememberSystemWindowNavigationControl(
+                                target = if (openLedger != null) BiliPaiNavKey.AccountLedger(AccountLedgerKind.EXPERIENCE) else null,
+                                shape = AppShapes.container(ContainerLevel.Pill),
+                                onClick = { openLedger?.invoke(AccountLedgerKind.EXPERIENCE) },
+                            )
+                            AppText(
+                                text = "硬币 ${FormatUtils.formatStat(user.coin.toLong())}",
+                                modifier = if (openLedger != null) coinsControl.modifier.clickable(onClick = coinsControl.onClick) else Modifier,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = surfaceTextColor.copy(alpha = 0.86f),
+                            )
+                            AppText(
+                                text = "经验 ${levelProgress.currentExp}/${levelProgress.nextExp}",
+                                modifier = if (openLedger != null) expControl.modifier.clickable(onClick = expControl.onClick) else Modifier,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = secondaryColor,
+                            )
+                        }
+                        AppLinearProgressIndicator(
+                            progress = { levelProgress.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = AppContentColors.accent(),
+                            trackColor = secondaryColor.copy(alpha = 0.18f),
+                        )
+                    }
+
+                    if (showEditProfileButton) {
+                        AppSurface(
+                            onClick = onEditClick,
+                            shape = AppShapes.container(ContainerLevel.Chip),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        ) {
+                            AppText(
+                                text = "编辑资料",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    if (showWallpaperAction) {
+                        ProfileWallpaperMenuButton(
+                            contentColor = surfaceChrome.actionButtonContentColor,
+                            borderColor = surfaceChrome.actionButtonContentColor.copy(alpha = surfaceChrome.actionButtonBorderAlpha),
+                            onClick = onWallpaperActionClick,
+                        )
+                    }
+                }
             }
-            AppLinearProgressIndicator(
-                progress = { levelProgress.progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp),
-                color = AppContentColors.accent(),
-                trackColor = secondaryColor.copy(alpha = 0.22f),
-            )
         }
         ProfileIdentityDrawer(
             meta = meta,
             expanded = identityExpanded,
-            contentColor = textColor,
+            contentColor = surfaceTextColor,
             secondaryColor = secondaryColor,
             containerColor = metaChipContainer,
             borderColor = metaChipBorder,
             onEditClick = onEditClick,
         )
-        if (showEditProfileButton || showWallpaperAction) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (showEditProfileButton) {
-                    AppOutlinedButton(
-                        onClick = onEditClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = heroChrome.actionButtonContentColor),
-                        border = BorderStroke(1.dp, heroChrome.actionButtonContentColor.copy(alpha = heroChrome.actionButtonBorderAlpha)),
-                        shape = AppShapes.container(ContainerLevel.Card)
-                    ) {
-                        AppText("编辑资料")
-                    }
-                }
-                if (showWallpaperAction) {
-                    ProfileWallpaperMenuButton(
-                        contentColor = heroChrome.actionButtonContentColor,
-                        borderColor = heroChrome.actionButtonContentColor.copy(alpha = heroChrome.actionButtonBorderAlpha),
-                        onClick = onWallpaperActionClick,
-                        modifier = if (!showEditProfileButton) Modifier.weight(1f) else Modifier
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -2602,7 +2958,7 @@ private fun ProfileSpaceTabs(
         selectedValue = tabs[selectedIndex].tab,
         onSelectionChange = onTabSelected,
         indicatorPositionProvider = { pagerState.tabIndicatorPosition },
-        isScrollInProgressProvider = { pagerState.isScrollInProgress },
+        isScrollInProgressProvider = { pagerState.isScrollInProgress || pagerState.isTabSelectionInProgress },
         scrollable = false,
         dragSelectionEnabled = tabs.size > 1,
         tapPressRefractionEnabled = true,
@@ -2623,7 +2979,7 @@ private fun ProfileSpaceTabBody(
     onBangumiClick: (Long, Long) -> Unit,
     onBangumiMoreClick: () -> Unit,
     onVideoClick: (String) -> Unit,
-    onContributionRetry: () -> Unit,
+    onContentRetry: () -> Unit,
     onHistoryClick: () -> Unit,
     showHistoryService: Boolean,
     onDownloadClick: () -> Unit,
@@ -2635,6 +2991,27 @@ private fun ProfileSpaceTabBody(
     contentChrome: ProfileContentChrome,
     embeddedInPanel: Boolean = false
 ) {
+    val hasSelectedContent = when (space.selectedTab) {
+        ProfileSpaceMainTab.DYNAMIC -> space.dynamicItems.isNotEmpty()
+        ProfileSpaceMainTab.FAVORITE -> space.favoriteFolders.isNotEmpty()
+        ProfileSpaceMainTab.BANGUMI -> space.bangumiItems.isNotEmpty()
+        else -> true
+    }
+    val contentError = space.contentErrors[space.selectedTab]
+    if (!hasSelectedContent && contentError != null) {
+        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            AppText(contentError)
+            AppTextButton(onClick = onContentRetry) { AppText("重试") }
+        }
+        return
+    }
+    val waitingForInitialContent = space.selectedTab in space.loadingTabs && !hasSelectedContent
+    if (waitingForInitialContent) {
+        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+            AppCircularProgressIndicator()
+        }
+        return
+    }
     when (space.selectedTab) {
         ProfileSpaceMainTab.HOME -> ProfileSpaceHome(
             user = user,
@@ -2665,7 +3042,7 @@ private fun ProfileSpaceTabBody(
             videos = space.contributionVideos,
             loadState = space.contributionLoadState,
             onVideoClick = onVideoClick,
-            onRetry = onContributionRetry
+            onRetry = onContentRetry
         )
         ProfileSpaceMainTab.FAVORITE -> ProfileFavoriteFolderList(user.mid, space.favoriteFolders, onFavoriteFolderClick)
         ProfileSpaceMainTab.BANGUMI -> ProfileBangumiList(
@@ -2792,7 +3169,7 @@ private fun ProfileSpaceServices(
             style = MaterialTheme.typography.titleMedium,
             color = contentChrome.onSurfaceColor,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 20.dp)
+            modifier = Modifier.padding(horizontal = 16.dp)
         )
         ServicesSection(
             onHistoryClick = onHistoryClick,
@@ -2850,22 +3227,42 @@ private fun ProfileBangumiStrip(
     onBangumiClick: (Long, Long) -> Unit,
     contentChrome: ProfileContentChrome
 ) {
+    val moreControl = rememberSystemWindowNavigationControl(
+        target = BiliPaiNavKey.Bangumi(initialType = 1),
+        shape = ButtonDefaults.textShape,
+        onClick = onMoreClick,
+    )
     ProfileSpaceSection(
         title = "追番",
         count = count,
-        onMoreClick = onMoreClick,
-        textColor = contentChrome.onSurfaceColor
+        onMoreClick = moreControl.onClick,
+        textColor = contentChrome.onSurfaceColor,
+        moreModifier = moreControl.modifier,
     ) {
         items.take(8).forEach { item ->
-            ProfileSpacePosterCard(
-                title = item.title,
-                subtitle = item.progress.ifBlank { item.newEp?.indexShow.orEmpty() },
-                imageUrl = item.cover,
-                contentChrome = contentChrome,
-                onClick = { onBangumiClick(item.seasonId, item.firstEp) }
-            )
+            key(item.seasonId, item.firstEp) {
+                ProfileBangumiPosterCard(item, contentChrome, onBangumiClick)
+            }
         }
     }
+}
+
+@Composable
+private fun ProfileBangumiPosterCard(
+    item: FollowBangumiItem,
+    contentChrome: ProfileContentChrome,
+    onBangumiClick: (Long, Long) -> Unit,
+) {
+    ProfileSpacePosterCard(
+        title = item.title,
+        subtitle = item.progress.ifBlank { item.newEp?.indexShow.orEmpty() },
+        imageUrl = item.cover,
+        contentChrome = contentChrome,
+        onClick = { onBangumiClick(item.seasonId, item.firstEp) },
+        transitionTarget = if (item.seasonId > 0L || item.firstEp > 0L) {
+            BiliPaiNavKey.BangumiPlayer(seasonId = item.seasonId, epId = item.firstEp)
+        } else null,
+    )
 }
 
 @Composable
@@ -2928,13 +3325,14 @@ private fun ProfileSpaceSection(
     count: Int,
     onMoreClick: () -> Unit,
     textColor: Color = AppContentColors.primaryText(),
+    moreModifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AppText(
@@ -2944,7 +3342,11 @@ private fun ProfileSpaceSection(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            AppTextButton(onClick = onMoreClick) {
+            AppTextButton(
+                onClick = onMoreClick,
+                modifier = moreModifier,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp),
+            ) {
                 AppText(
                     text = "查看更多",
                     fontWeight = FontWeight.Medium
@@ -2968,19 +3370,38 @@ private fun ProfileSpacePosterCard(
     subtitle: String,
     imageUrl: String,
     contentChrome: ProfileContentChrome,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    transitionTarget: BiliPaiNavKey? = null,
 ) {
     val cardTokens = remember { resolveProfileCardTokens() }
     val cardShape = AppShapes.borderedContainer(ContainerLevel.Card)
     val cardWidth = cardTokens.widthDp.dp
     val coverHeight = resolveProfileCardCoverHeightDp(cardTokens).dp
     val cardHeight = resolveProfileCardHeightDp(cardTokens).dp
+    val transition = if (transitionTarget != null) {
+        val density = LocalDensity.current
+        val direction = LocalLayoutDirection.current
+        val cornerRadius = with(density) {
+            AppShapes.transitionCornerRadiusPx(
+                shape = cardShape,
+                size = Size(cardWidth.toPx(), cardHeight.toPx()),
+                layoutDirection = direction,
+                density = density,
+            ).toDp()
+        }
+        rememberNativeCardContainerTransition(
+            target = transitionTarget,
+            onClick = onClick,
+            cornerRadius = cornerRadius,
+        )
+    } else null
     AppSurface(
         modifier = Modifier
             .width(cardWidth)
             .height(cardHeight)
+            .then(transition?.modifier ?: Modifier)
             .clip(cardShape)
-            .clickable(onClick = onClick),
+            .clickable(onClick = transition?.onClick ?: onClick),
         shape = cardShape,
         color = contentChrome.cardMetadataColor,
         border = BorderStroke(0.5.dp, contentChrome.cardBorderColor),
@@ -3077,13 +3498,9 @@ private fun ProfileBangumiList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items.forEach { item ->
-            ProfileSpacePosterCard(
-                title = item.title,
-                subtitle = item.progress.ifBlank { item.newEp?.indexShow.orEmpty() },
-                imageUrl = item.cover,
-                contentChrome = contentChrome,
-                onClick = { onBangumiClick(item.seasonId, item.firstEp) }
-            )
+            key(item.seasonId, item.firstEp) {
+                ProfileBangumiPosterCard(item, contentChrome, onBangumiClick)
+            }
         }
     }
 }
@@ -3146,6 +3563,7 @@ private fun ProfileVideoList(
                 ) {
                     videos.forEach { video ->
                         key(video.bvid, video.aid) {
+                            val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
                             Box(modifier = Modifier.videoListBoundsAnimation(
                                 scope = this@LookaheadScope,
                                 targetModifier = Modifier.width(cardWidth),
@@ -3177,7 +3595,7 @@ private fun ProfileVideoList(
                                         },
                                         coverOverlayContent = {
                                             com.android.purebilibili.core.ui.components.VideoStatusBadges(
-                                                labels = video.statusLabels,
+                                                labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                                                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
                                             )
                                             com.android.purebilibili.feature.home.components.cards.VideoCardCoverDurationText(
@@ -3707,45 +4125,52 @@ private fun ProfileAccountEditRow(
     avatar: String? = null,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)
+    // 标题与内容参与同一行测量，长资料仅占剩余宽度；所有主题与材质共用。
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppText(title, color = AppContentColors.primaryText(), style = MaterialTheme.typography.bodyLarge)
-        if (!avatar.isNullOrBlank()) {
-            // 头像行与其他行一致：头像与右箭头右对齐，标题保持居左。
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AsyncImage(model = avatar, contentDescription = "B 站账号头像", contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(36.dp).clip(CircleShape))
+        AppText(
+            text = title,
+            color = AppContentColors.primaryText(),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.width(12.dp))
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!avatar.isNullOrBlank()) {
+                AsyncImage(
+                    model = avatar,
+                    contentDescription = "B 站账号头像",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(36.dp).clip(CircleShape),
+                )
                 Spacer(Modifier.width(4.dp))
-                AppIcon(com.android.purebilibili.core.ui.resolveAppChevronForwardIcon(), contentDescription = null,
-                    tint = AppContentColors.secondaryText(), modifier = Modifier.size(20.dp))
+            } else if (value.isNotBlank()) {
+                AppText(
+                    text = value,
+                    color = AppContentColors.secondaryText(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(4.dp))
             }
-        } else {
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (value.isNotBlank()) {
-                    AppText(
-                        text = value,
-                        color = AppContentColors.secondaryText(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                AppIcon(com.android.purebilibili.core.ui.resolveAppChevronForwardIcon(), contentDescription = null,
-                    tint = AppContentColors.secondaryText(), modifier = Modifier.size(20.dp))
-            }
+            AppIcon(
+                com.android.purebilibili.core.ui.resolveAppChevronForwardIcon(),
+                contentDescription = null,
+                tint = AppContentColors.secondaryText(),
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -3866,7 +4291,7 @@ private fun rememberProfileProgressiveTopChrome(): ProfileProgressiveTopChrome {
         enabled = themeConfig.progressiveTopBlurEnabled,
         hasBackdrop = true,
     ) && !isLowBlurBudgetForced()
-    val source = if (enabled) rememberChromeBackdropSource() else null
+    val source = if (enabled || themeConfig.liquidGlassEnabled) rememberChromeBackdropSource() else null
     return remember(source, enabled) { ProfileProgressiveTopChrome(source, enabled) }
 }
 
@@ -3891,6 +4316,7 @@ fun TabletProfileContent(
     onInboxClick: () -> Unit = {},
     paddingValues: PaddingValues
 ) {
+    val accountAction = rememberProfileAccountPopupAction(onAccountManageClick)
     AppSplitLayout(
         modifier = Modifier.fillMaxSize().padding(paddingValues),
         primaryRatio = 0.4f,
@@ -3963,8 +4389,8 @@ fun TabletProfileContent(
 
                     Row(modifier = Modifier.fillMaxWidth()) {
                         AppOutlinedButton(
-                            onClick = onAccountManageClick,
-                            modifier = Modifier.weight(1f)
+                            onClick = accountAction.onClick,
+                            modifier = Modifier.weight(1f).then(accountAction.modifier)
                         ) {
                             AppText("切换账号")
                         }
@@ -4024,7 +4450,7 @@ private fun MobileProfileContent(
     // [New] Adjustment Sheet State
     var showAdjustmentSheet by remember { mutableStateOf(false) }
     var tempSelectedUri by remember { mutableStateOf<Uri?>(null) }
-    val customBackgroundUri by viewModel.getProfileBgUri().collectAsStateWithLifecycle(initialValue = null
+    val customBackgroundUri by remember(viewModel) { viewModel.getProfileBgUri() }.collectAsStateWithLifecycle(initialValue = null
         )
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -4188,6 +4614,7 @@ private fun MobileProfileContent(
             // 📜 滚动内容
             LazyColumn(
                 state = guestListState,
+                showScrollBar = false,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     // [Modified] 顶部留白，适配居中顶部栏（64dp + Status Bar ~ 30-40dp）
@@ -4281,7 +4708,7 @@ private fun MobileProfileContent(
                 AppIconButton(onClick = { showWallpaperActionSheet = true }) {
                     AppIcon(rememberAppPhotoIcon(), contentDescription = "背景装扮", tint = contentColor)
                 }
-                AppIconButton(onClick = onSettingsClick) {
+                ProfileNavigationIconButton(BiliPaiNavKey.Settings, onSettingsClick) {
                     AppIcon(rememberAppSettingsIcon(), contentDescription = "Settings", tint = contentColor)
                 }
             },
@@ -4330,7 +4757,7 @@ fun GuestProfileContent(
             AppIconButton(onClick = onBack) {
                 AppIcon(rememberAppBackIcon(), contentDescription = "Back", tint = Color.White)
             }
-            AppIconButton(onClick = onSettingsClick) {
+            ProfileNavigationIconButton(BiliPaiNavKey.Settings, onSettingsClick) {
                 AppIcon(rememberAppSettingsIcon(), contentDescription = "Settings", tint = Color.White)
             }
         }
@@ -4503,7 +4930,10 @@ private fun ProfileWallpaperActionSheet(
     onOfficialWallpaperClick: () -> Unit,
     onLocalAlbumClick: () -> Unit,
     onResetWallpaperClick: () -> Unit,
-    isResetEnabled: Boolean
+    isResetEnabled: Boolean,
+    onAccountHeaderClick: (() -> Unit)? = null,
+    preferSkinBackground: Boolean = false,
+    onToggleSkinBackground: (() -> Unit)? = null,
 ) {
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4514,6 +4944,7 @@ private fun ProfileWallpaperActionSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -4534,6 +4965,23 @@ private fun ProfileWallpaperActionSheet(
                 icon = rememberAppFolderIcon(),
                 onClick = onLocalAlbumClick
             )
+            if (onAccountHeaderClick != null) {
+                ProfileWallpaperSheetActionRow(
+                    title = stringResource(R.string.profile_view_account_space_header),
+                    icon = rememberSettingsVector(R.drawable.ph_images_24, R.drawable.ms_photo_library_24),
+                    onClick = onAccountHeaderClick,
+                )
+            }
+            if (onToggleSkinBackground != null) {
+                ProfileWallpaperSheetActionRow(
+                    title = stringResource(
+                        if (preferSkinBackground) R.string.profile_disable_skin_background
+                        else R.string.profile_use_skin_background
+                    ),
+                    icon = rememberSettingsVector(R.drawable.ph_palette_24, R.drawable.ms_palette_24),
+                    onClick = onToggleSkinBackground,
+                )
+            }
             ProfileWallpaperSheetActionRow(
                 title = "恢复默认",
                 icon = rememberAppRestoreIcon(),
@@ -4834,7 +5282,7 @@ fun UserInfoText(user: UserState, centered: Boolean = false, forceWhite: Boolean
     )
     Spacer(modifier = Modifier.height(8.dp)) // Increased spacing
     Row(verticalAlignment = Alignment.CenterVertically) {
-        LevelTag(level = user.level)
+        LevelTag(level = user.level, isSeniorMember = user.isSeniorMember)
         Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
         if (user.isVip) {
             // Theme soft pill (same as space header / side drawer), not brand primary pink.
@@ -4859,8 +5307,8 @@ private data class ProfileWallpaperActionItem(
 )
 
 @Composable
-fun LevelTag(level: Int) {
-    UserLevelBadge(level = level)
+fun LevelTag(level: Int, isSeniorMember: Boolean = false) {
+    UserLevelBadge(level = level, isSeniorMember = isSeniorMember)
 }
 
 @Composable
@@ -4981,7 +5429,8 @@ fun ServicesSection(
     isLogin: Boolean = true,
     isTablet: Boolean = false,
     modifier: Modifier = Modifier,
-) {
+) = NavigationControlMotionGroup {
+    val accountAction = rememberProfileAccountPopupAction(onAccountManageClick)
     val queryAicu = com.android.purebilibili.feature.aicu.LocalAicuNavigation.current
     val downloadIcon = rememberAppDownloadIcon()
     val historyIcon = rememberAppHistoryIcon()
@@ -5004,14 +5453,25 @@ fun ServicesSection(
     )
 
     if (isTablet) {
+        val tabletServiceShape = AppShapes.container(ContainerLevel.Card)
+        val downloadControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.DownloadList, tabletServiceShape, onDownloadClick)
+        val historyControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.History, tabletServiceShape, onHistoryClick)
+        val favoriteControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Favorite, tabletServiceShape, onFavoriteClick)
+        val watchLaterControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.WatchLater, tabletServiceShape, onWatchLaterClick)
+        val inboxControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Inbox, tabletServiceShape, onInboxClick)
+        val aicuControl = rememberSystemWindowNavigationControl(
+            BiliPaiNavKey.AicuQuery(),
+            tabletServiceShape,
+            onClick = { queryAicu?.invoke(null) },
+        )
         val items = buildList {
-            add(Triple("离线缓存", downloadIcon, onDownloadClick))
-            if (showHistoryService) add(Triple("历史记录", historyIcon, onHistoryClick))
-            if (showFavoriteService) add(Triple("我的收藏", bookmarkIcon, onFavoriteClick))
-            add(Triple("稍后再看", watchLaterIcon, onWatchLaterClick))
-            add(Triple("消息中心", inboxIcon, onInboxClick))
-            if (queryAicu != null) add(Triple("评论与弹幕查询", historyIcon) { queryAicu(null) })
-            add(Triple("账号切换", accountIcon, onAccountManageClick))
+            add(Triple("离线缓存", downloadIcon, downloadControl))
+            if (showHistoryService) add(Triple("历史记录", historyIcon, historyControl))
+            if (showFavoriteService) add(Triple("我的收藏", bookmarkIcon, favoriteControl))
+            add(Triple("稍后再看", watchLaterIcon, watchLaterControl))
+            add(Triple("消息中心", inboxIcon, inboxControl))
+            if (queryAicu != null) add(Triple("评论与弹幕查询", historyIcon, aicuControl))
+            add(Triple("账号切换", accountIcon, null))
         }
 
         Column(modifier = modifier) {
@@ -5025,15 +5485,17 @@ fun ServicesSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        rowItems.forEach { (title, icon, onClick) ->
+                        rowItems.forEach { (title, icon, control) ->
                             AppPreferenceGridItem(
                                 icon = icon,
                                 title = title,
-                                onClick = onClick,
+                                onClick = if (title == "账号切换") accountAction.onClick else (control?.onClick ?: {}),
                                 iconTint = contentColor,
                                 containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.3f),
                                 contentColor = contentColor,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).then(
+                                    if (title == "账号切换") accountAction.modifier else (control?.modifier ?: Modifier)
+                                )
                             )
                         }
                         if (rowItems.size < 2) {
@@ -5053,6 +5515,17 @@ fun ServicesSection(
         }
 
     } else {
+        val serviceShape = AppShapes.container(ContainerLevel.Card)
+        val downloadControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.DownloadList, serviceShape, onDownloadClick)
+        val historyControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.History, serviceShape, onHistoryClick)
+        val favoriteControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Favorite, serviceShape, onFavoriteClick)
+        val watchLaterControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.WatchLater, serviceShape, onWatchLaterClick)
+        val inboxControl = rememberSystemWindowNavigationControl(BiliPaiNavKey.Inbox, serviceShape, onInboxClick)
+        val aicuControl = rememberSystemWindowNavigationControl(
+            BiliPaiNavKey.AicuQuery(),
+            serviceShape,
+            onClick = { queryAicu?.invoke(null) },
+        )
         val useImmersiveServiceLayout = borderColor != null || embeddedInPanel
         if (useImmersiveServiceLayout) {
             Column(
@@ -5066,7 +5539,8 @@ fun ServicesSection(
                         ProfileServiceRow(
                             icon = historyIcon,
                             title = "评论与弹幕查询",
-                            onClick = { queryAicu(null) },
+                            onClick = aicuControl.onClick,
+                            modifier = aicuControl.modifier,
                             iconTint = secondaryAccent,
                             textColor = contentColor,
                         )
@@ -5075,7 +5549,8 @@ fun ServicesSection(
                     ProfileServiceRow(
                         icon = downloadIcon,
                         title = "离线缓存",
-                        onClick = onDownloadClick,
+                        onClick = downloadControl.onClick,
+                        modifier = downloadControl.modifier,
                         iconTint = AppContentColors.accent(),
                         textColor = contentColor,
                     )
@@ -5084,7 +5559,8 @@ fun ServicesSection(
                         ProfileServiceRow(
                             icon = historyIcon,
                             title = "历史记录",
-                            onClick = onHistoryClick,
+                            onClick = historyControl.onClick,
+                            modifier = historyControl.modifier,
                             iconTint = primaryAccent,
                             textColor = contentColor,
                         )
@@ -5094,7 +5570,8 @@ fun ServicesSection(
                         ProfileServiceRow(
                             icon = bookmarkIcon,
                             title = "我的收藏",
-                            onClick = onFavoriteClick,
+                            onClick = favoriteControl.onClick,
+                            modifier = favoriteControl.modifier,
                             iconTint = tertiaryAccent,
                             textColor = contentColor,
                         )
@@ -5113,7 +5590,8 @@ fun ServicesSection(
                     ProfileServiceRow(
                         icon = watchLaterIcon,
                         title = "稍后再看",
-                        onClick = onWatchLaterClick,
+                        onClick = watchLaterControl.onClick,
+                        modifier = watchLaterControl.modifier,
                         iconTint = tertiaryAccent,
                         textColor = contentColor,
                     )
@@ -5121,7 +5599,8 @@ fun ServicesSection(
                     ProfileServiceRow(
                         icon = inboxIcon,
                         title = "消息中心",
-                        onClick = onInboxClick,
+                        onClick = inboxControl.onClick,
+                        modifier = inboxControl.modifier,
                         iconTint = secondaryAccent,
                         textColor = contentColor,
                     )
@@ -5164,7 +5643,8 @@ fun ServicesSection(
                     AppPreference(
                         icon = downloadIcon,
                         title = "离线缓存",
-                        onClick = onDownloadClick,
+                        onClick = downloadControl.onClick,
+                        contentModifier = downloadControl.modifier,
                         iconTint = AppContentColors.accent(),
                         textColor = contentColor
                     )
@@ -5172,7 +5652,8 @@ fun ServicesSection(
                         AppPreference(
                             icon = historyIcon,
                             title = "历史记录",
-                            onClick = onHistoryClick,
+                            onClick = historyControl.onClick,
+                            contentModifier = historyControl.modifier,
                             iconTint = primaryAccent,
                             textColor = contentColor
                         )
@@ -5181,7 +5662,8 @@ fun ServicesSection(
                         AppPreference(
                             icon = bookmarkIcon,
                             title = "我的收藏",
-                            onClick = onFavoriteClick,
+                            onClick = favoriteControl.onClick,
+                            contentModifier = favoriteControl.modifier,
                             iconTint = tertiaryAccent,
                             textColor = contentColor
                         )
@@ -5197,25 +5679,30 @@ fun ServicesSection(
                     AppPreference(
                         icon = watchLaterIcon,
                         title = "稍后再看",
-                        onClick = onWatchLaterClick,
+                        onClick = watchLaterControl.onClick,
+                        contentModifier = watchLaterControl.modifier,
                         iconTint = tertiaryAccent,
                         textColor = contentColor
                     )
                     AppPreference(
                         icon = inboxIcon,
                         title = "消息中心",
-                        onClick = onInboxClick,
+                        onClick = inboxControl.onClick,
+                        contentModifier = inboxControl.modifier,
                         iconTint = secondaryAccent,
                         textColor = contentColor
                     )
+                    Box(accountAction.modifier) {
+                        AppPreference(
+                            icon = accountIcon,
+                            title = "账号切换",
+                            onClick = accountAction.onClick,
+                            iconTint = secondaryAccent,
+                            textColor = contentColor
+                        )
+                    }
                     AppPreference(
-                        icon = accountIcon,
-                        title = "账号切换",
-                        onClick = onAccountManageClick,
-                        iconTint = secondaryAccent,
-                        textColor = contentColor
-                    )
-                    AppPreference(
+                        icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.ACCOUNT_LOGIN),
                         title = if (isLogin) "退出登录" else "立即登录",
                         onClick = onLogout,
                         textColor = if (isLogin) AppContentColors.error() else AppContentColors.accent(),
@@ -5252,10 +5739,11 @@ private fun ProfileServiceRow(
     onClick: () -> Unit,
     icon: ImageVector,
     iconTint: Color,
-    textColor: Color
+    textColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
             .clickable(onClick = onClick)
@@ -5317,12 +5805,14 @@ private fun ProfileAccountActionArea(
     borderColor: Color?,
     embeddedInPanel: Boolean = false
 ) {
+    val accountAction = rememberProfileAccountPopupAction(onAccountManageClick)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (embeddedInPanel) {
             ProfileServiceRow(
                 icon = accountIcon,
                 title = "账号切换",
-                onClick = onAccountManageClick,
+                onClick = accountAction.onClick,
+                modifier = accountAction.modifier,
                 iconTint = MaterialTheme.colorScheme.secondary,
                 textColor = textColor
             )
@@ -5335,7 +5825,8 @@ private fun ProfileAccountActionArea(
                 ProfileServiceRow(
                     icon = accountIcon,
                     title = "账号切换",
-                    onClick = onAccountManageClick,
+                    onClick = accountAction.onClick,
+                    modifier = accountAction.modifier,
                     iconTint = MaterialTheme.colorScheme.secondary,
                     textColor = textColor
                 )
@@ -5387,7 +5878,7 @@ private fun ProfileFavoriteFolderShortcutGrid(
     compactHorizontal: Boolean = false,
     onMoreClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
-) {
+) = NavigationControlMotionGroup {
     val folderIcon = rememberAppFolderIcon()
     if (compactHorizontal) {
         Row(
@@ -5416,7 +5907,7 @@ private fun ProfileFavoriteFolderShortcutGrid(
                 )
             }
         }
-        return
+        return@NavigationControlMotionGroup
     }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -5455,25 +5946,42 @@ private fun ProfileFavoriteFolderShortcutChip(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val shape = AppShapes.container(ContainerLevel.Card)
+    val control = rememberSystemWindowNavigationControl(
+        BiliPaiNavKey.SeasonSeriesDetail("favorite", shortcut.mediaId, shortcut.ownerMid, shortcut.title),
+        shape,
+        onClick,
+    )
     Row(
         modifier = modifier
-            .heightIn(min = if (compact) 42.dp else 48.dp)
-            .clip(AppShapes.container(ContainerLevel.Card))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = if (compact) 0.22f else 0.28f))
+            .heightIn(min = if (compact) 48.dp else 52.dp)
+            .then(control.modifier)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f))
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f), shape)
             .appGentleActionClickable(
-                shape = AppShapes.container(ContainerLevel.Card),
-                onClick = onClick,
+                shape = shape,
+                onClick = control.onClick,
             )
-            .padding(horizontal = if (compact) 9.dp else 10.dp, vertical = if (compact) 7.dp else 8.dp),
+            .padding(horizontal = if (compact) 10.dp else 11.dp, vertical = if (compact) 8.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AppIcon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.tertiary,
-            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
-        )
-        Spacer(modifier = Modifier.width(if (compact) 7.dp else 8.dp))
+        val accentColor = AppContentColors.accent()
+        Box(
+            modifier = Modifier
+                .size(if (compact) 28.dp else 30.dp)
+                .clip(CircleShape)
+                .background(accentColor.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            AppIcon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(if (compact) 16.dp else 18.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(if (compact) 8.dp else 9.dp))
         Column(modifier = Modifier.weight(1f)) {
             AppText(
                 text = shortcut.title,
@@ -5500,14 +6008,17 @@ private fun ProfileFavoriteFolderMoreChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shape = AppShapes.container(ContainerLevel.Card)
+    val control = rememberSystemWindowNavigationControl(BiliPaiNavKey.Favorite, shape, onClick)
     Box(
         modifier = modifier
             .heightIn(min = 42.dp)
-            .clip(AppShapes.container(ContainerLevel.Card))
+            .then(control.modifier)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.18f))
             .appGentleActionClickable(
-                shape = AppShapes.container(ContainerLevel.Card),
-                onClick = onClick,
+                shape = shape,
+                onClick = control.onClick,
             )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -5535,23 +6046,24 @@ internal fun AccountSwitchDialog(
     onRemove: (Long) -> Unit,
     purposeAccountMids: Map<com.android.purebilibili.core.store.AccountPurpose, Long?>? = null,
     onSetPurpose: ((com.android.purebilibili.core.store.AccountPurpose, Long?) -> Unit)? = null,
+    source: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
 ) {
     val useGlassPurposeControls = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled &&
         android.os.Build.VERSION.SDK_INT >= 33 && com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
+    val haptic = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.CONTROLS)
+    val hapticEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.hapticFeedbackEnabled
     val activeAccount = accounts.firstOrNull { it.mid == activeAccountMid }
     val playbackAccount = accounts.firstOrNull { it.mid == playbackAccountMid }
     val activeIsVip = activeAccount?.isVip == true
     val hasVipCandidate = accounts.any { it.isVip && it.mid != activeAccountMid }
     val showPlaybackGuide = !activeIsVip && hasVipCandidate && playbackAccountMid == null
-    val playbackAccountColors = resolveAccessibleContainerColors(
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        backgroundColor = MaterialTheme.colorScheme.surface,
-        fallbackContentColors = listOf(
-            AppContentColors.primaryText(),
-            MaterialTheme.colorScheme.onBackground,
-        ),
-    )
+    var pendingRemoveMid by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(pendingRemoveMid) {
+        if (pendingRemoveMid != null) {
+            kotlinx.coroutines.delay(3_000L)
+            pendingRemoveMid = null
+        }
+    }
     val playbackGuideColors = resolveAccessibleContainerColors(
         containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -5562,7 +6074,33 @@ internal fun AccountSwitchDialog(
         ),
     )
 
+    val purposeRows = remember {
+        listOf(
+            Triple(
+                com.android.purebilibili.core.store.AccountPurpose.RECOMMENDATION,
+                "推荐与搜索",
+                "推荐流、热门、相关视频与搜索",
+            ),
+            Triple(
+                com.android.purebilibili.core.store.AccountPurpose.WATCH_HISTORY,
+                "记录观看",
+                "仅改变视频与专栏播放进度上报",
+            ),
+            Triple(
+                com.android.purebilibili.core.store.AccountPurpose.PLAYBACK,
+                "视频取流",
+                "画质与大会员流媒体获取",
+            ),
+        )
+    }
+    val hasAnyCustomPurpose = purposeAccountMids != null && (
+        playbackAccountMid != null ||
+            purposeAccountMids[com.android.purebilibili.core.store.AccountPurpose.RECOMMENDATION] != null ||
+            purposeAccountMids[com.android.purebilibili.core.store.AccountPurpose.WATCH_HISTORY] != null
+        )
+
     AccountPurposeDialogSurface(
+        source = source,
         onDismissRequest = onDismiss,
         title = "账号与用途",
         contentLayout = resolveAppContentDialogLayoutPolicy(maxWidthDp = 440, minWidthDp = 320),
@@ -5570,81 +6108,171 @@ internal fun AccountSwitchDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                AppText(
-                    text = "主账号用于点赞、收藏、评论和个人数据；可分别指定推荐、记录观看和视频取流账号。未指定时跟随主账号，指定账号失效时请重新登录。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText()
-                )
-
                 if (onSetPurpose != null && purposeAccountMids == null) {
-                    AppText("正在读取账号用途…", style = MaterialTheme.typography.bodySmall)
+                    AppText(
+                        text = "正在读取账号用途…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText(),
+                    )
                 }
                 if (onSetPurpose != null && purposeAccountMids != null) {
-                    listOf(
-                        com.android.purebilibili.core.store.AccountPurpose.RECOMMENDATION to "推荐与搜索",
-                        com.android.purebilibili.core.store.AccountPurpose.WATCH_HISTORY to "记录观看",
-                        com.android.purebilibili.core.store.AccountPurpose.PLAYBACK to "视频取流",
-                    ).forEach { (purpose, title) ->
-                        val selectedMid = if (purpose == com.android.purebilibili.core.store.AccountPurpose.PLAYBACK) playbackAccountMid else purposeAccountMids[purpose]
-                        val selected = accounts.firstOrNull { it.mid == selectedMid }
-                        val label = if (selectedMid == null) "跟随主账号" else selected?.name?.ifBlank { "UID $selectedMid" } ?: "账号不可用"
-                        val actions = listOf(AppWindowAction(label = "跟随主账号", selected = useGlassPurposeControls && selectedMid == null, onClick = { onSetPurpose(purpose, null) })) +
-                            accounts.filter { it.sessData.isNotBlank() }.map { account ->
-                                AppWindowAction(label = account.name.ifBlank { "UID ${account.mid}" }, selected = useGlassPurposeControls && selectedMid == account.mid, onClick = { onSetPurpose(purpose, account.mid) })
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            AppText(
+                                text = "用途分配",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppContentColors.secondaryText(),
+                            )
+                            if (hasAnyCustomPurpose) {
+                                AppTextButton(
+                                    onClick = {
+                                        if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                        purposeRows.forEach { (purpose, _, _) -> onSetPurpose(purpose, null) }
+                                    },
+                                ) {
+                                    AppText(
+                                        text = "全部跟随主账号",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AppContentColors.accent(),
+                                    )
+                                }
                             }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            AppText(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            if (useGlassPurposeControls) {
-                                AccountPurposeGlassAnchor(label, actions)
-                            } else {
-                                AppWindowActionMenu(groups = listOf(actions)) {
-                                    AppText(label, modifier = Modifier.widthIn(max = 180.dp).padding(12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        AppSurface(
+                            shape = AppShapes.container(ContainerLevel.Card),
+                            color = AppSurfaceTokens.surfaceContainerHigh().copy(
+                                alpha = if (useGlassPurposeControls) 0.42f else 0.72f
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                purposeRows.forEachIndexed { index, (purpose, title, subtitle) ->
+                                    val selectedMid = if (purpose == com.android.purebilibili.core.store.AccountPurpose.PLAYBACK) {
+                                        playbackAccountMid
+                                    } else {
+                                        purposeAccountMids[purpose]
+                                    }
+                                    val selected = accounts.firstOrNull { it.mid == selectedMid }
+                                    val isCustom = selectedMid != null && selected != null
+                                    val isUnavailable = selectedMid != null && selected == null
+                                    val label = when {
+                                        selectedMid == null -> "跟随主账号"
+                                        selected != null -> selected.name.ifBlank { "UID $selectedMid" }
+                                        else -> "账号不可用"
+                                    }
+                                    val actions = listOf(
+                                        AppWindowAction(
+                                            label = "跟随主账号",
+                                            selected = selectedMid == null,
+                                            onClick = {
+                                                if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                onSetPurpose(purpose, null)
+                                            },
+                                        )
+                                    ) + accounts.filter { it.sessData.isNotBlank() }.map { account ->
+                                        val displayName = buildString {
+                                            append(account.name.ifBlank { "UID ${account.mid}" })
+                                            if (account.isVip && purpose == com.android.purebilibili.core.store.AccountPurpose.PLAYBACK) {
+                                                append("（大会员）")
+                                            }
+                                        }
+                                        AppWindowAction(
+                                            label = displayName,
+                                            selected = selectedMid == account.mid,
+                                            onClick = {
+                                                if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                onSetPurpose(purpose, account.mid)
+                                            },
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            AppText(
+                                                text = title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = AppContentColors.primaryText(),
+                                            )
+                                            AppText(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AppContentColors.secondaryText(),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (useGlassPurposeControls) {
+                                            AccountPurposeGlassAnchor(
+                                                label = label,
+                                                actions = actions,
+                                                isCustom = isCustom,
+                                                isUnavailable = isUnavailable,
+                                            )
+                                        } else {
+                                            val valueColor = when {
+                                                isUnavailable -> AppContentColors.error()
+                                                isCustom -> AppContentColors.accent()
+                                                else -> AppContentColors.secondaryText()
+                                            }
+                                            AppWindowActionMenu(groups = listOf(actions)) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .widthIn(max = 160.dp)
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    AppText(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = if (isCustom || isUnavailable) FontWeight.Medium else FontWeight.Normal,
+                                                        color = valueColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    AppIcon(
+                                                        imageVector = Icons.Default.UnfoldMore,
+                                                        contentDescription = null,
+                                                        tint = valueColor,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (index < purposeRows.lastIndex) {
+                                        AppHorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                    AppText("推荐与搜索覆盖推荐流、热门、相关视频及网页搜索；记录观看只改变视频/专栏上报，不改变历史列表、互动账号和隐私模式。", style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
                 }
 
-                if (playbackAccount != null) {
-                    AppSurface(
-                        shape = AppShapes.container(ContainerLevel.Card),
-                        color = playbackAccountColors.containerColor,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppText("🎬", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.width(AppSpacingTokens.Small))
-                            AppText(
-                                text = "正在用「${playbackAccount.name.ifBlank { "UID ${playbackAccount.mid}" }}」${if (playbackAccount.isVip) "的大会员" else "的账号"}播放",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = playbackAccountColors.contentColor,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.width(AppSpacingTokens.Small))
-                            AppTextButton(
-                                onClick = { onSetPlayback(null) }
-                            ) {
-                                AppText(
-                                    text = "取消",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = playbackAccountColors.contentColor
-                                )
-                            }
-                        }
-                    }
-                } else if (showPlaybackGuide) {
+                if (showPlaybackGuide) {
                     val guideAccount = accounts.firstOrNull { it.isVip && it.mid != activeAccountMid }
                     AppSurface(
                         shape = AppShapes.container(ContainerLevel.Card),
@@ -5654,181 +6282,263 @@ internal fun AccountSwitchDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AppText("💎", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.width(AppSpacingTokens.Small))
+                            AppIcon(
+                                imageVector = Icons.Outlined.PlayCircle,
+                                contentDescription = null,
+                                tint = playbackGuideColors.contentColor,
+                                modifier = Modifier.size(18.dp),
+                            )
                             AppText(
                                 text = guideAccount?.let {
-                                    "「${it.name.ifBlank { "UID ${it.mid}" }}」是大会员，设为播放账号即可观看大会员视频"
-                                } ?: "可将大会员账号设为播放账号",
-                                style = MaterialTheme.typography.bodyMedium,
+                                    "可将「${it.name.ifBlank { "UID ${it.mid}" }}」设为视频取流，享大会员画质"
+                                } ?: "可将大会员账号设为视频取流账号",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = playbackGuideColors.contentColor,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
                             )
+                            if (guideAccount != null) {
+                                AppTextButton(
+                                    onClick = {
+                                        if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
+                                        if (onSetPurpose != null) {
+                                            onSetPurpose(com.android.purebilibili.core.store.AccountPurpose.PLAYBACK, guideAccount.mid)
+                                        } else {
+                                            onSetPlayback(guideAccount.mid)
+                                        }
+                                    }
+                                ) {
+                                    AppText(
+                                        text = "一键启用",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = playbackGuideColors.contentColor,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                if (accounts.isEmpty()) {
-                    AppText(
-                        text = "暂无已保存账号，先添加一个账号后即可快速切换。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppContentColors.secondaryText()
-                    )
-                } else {
-                    accounts.forEach { account ->
-                        val isActive = account.mid == activeAccountMid
-                        val isPlayback = account.mid == playbackAccountMid
-                        AppSurface(
-                            shape = AppShapes.container(ContainerLevel.Card),
-                            color = if (isPlayback) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        AppText(
+                            text = if (accounts.isNotEmpty()) "已保存账号（${accounts.size}）" else "已保存账号",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppContentColors.secondaryText(),
+                        )
+                        AppText(
+                            text = "点账号可切换主账号",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppContentColors.secondaryText().copy(alpha = 0.72f),
+                        )
+                    }
+
+                    if (accounts.isEmpty()) {
+                        AppText(
+                            text = "暂无已保存账号，点击下方「添加账号」即可快速切换与分配用途。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
+                        )
+                    } else {
+                        accounts.forEach { account ->
+                            val isActive = account.mid == activeAccountMid
+                            val isPlayback = account.mid == playbackAccountMid
+                            val isRecommend = purposeAccountMids?.get(com.android.purebilibili.core.store.AccountPurpose.RECOMMENDATION) == account.mid
+                            val isHistory = purposeAccountMids?.get(com.android.purebilibili.core.store.AccountPurpose.WATCH_HISTORY) == account.mid
+                            val assignedRoleLabels = buildList {
+                                if (isRecommend) add("推荐")
+                                if (isHistory) add("记录")
+                                if (isPlayback) add("取流")
+                            }
+                            val hasActionRow = !isActive || onSetPurpose == null
+                            val cardShape = AppShapes.container(ContainerLevel.Card)
+                            val confirmingRemove = pendingRemoveMid == account.mid
+
+                            AppSurface(
+                                shape = cardShape,
+                                color = when {
+                                    isActive -> AppContentColors.accent().copy(alpha = if (useGlassPurposeControls) 0.14f else 0.10f)
+                                    assignedRoleLabels.isNotEmpty() -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+                                    else -> AppSurfaceTokens.surfaceContainerHigh().copy(alpha = if (useGlassPurposeControls) 0.36f else 0.65f)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !isActive) {
-                                        onSwitch(account.mid)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AsyncImage(
-                                        model = account.face,
-                                        contentDescription = account.name,
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surface)
+                                    .border(
+                                        width = if (isActive) 1.dp else 0.5.dp,
+                                        color = if (isActive) {
+                                            AppContentColors.accent().copy(alpha = 0.42f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                                        },
+                                        shape = cardShape,
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            AppText(
-                                                text = account.name.ifBlank { "UID ${account.mid}" },
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (isActive) {
-                                                AppSurface(
-                                                    shape = AppShapes.container(ContainerLevel.Tag),
-                                                    color = AppContentColors.accent().copy(alpha = 0.14f)
-                                                ) {
-                                                    AppText(
-                                                        text = "当前",
-                                                        color = AppContentColors.accent(),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            if (isPlayback) {
-                                                AppSurface(
-                                                    shape = AppShapes.container(ContainerLevel.Tag),
-                                                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
-                                                ) {
-                                                    AppText(
-                                                        text = "🎬 播放中",
-                                                        color = MaterialTheme.colorScheme.tertiary,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        AppText(
-                                            text = buildString {
-                                                append("UID ${account.mid}")
-                                                if (account.isVip) {
-                                                    append(" · ")
-                                                    append(account.vipLabel.ifBlank { "大会员" })
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (account.isVip) {
-                                                AppContentColors.accent()
-                                            } else {
-                                                AppContentColors.secondaryText()
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Row(
+                                    .clip(cardShape),
+                            ) {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 6.dp),
-                                    horizontalArrangement = Arrangement.End,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clickable(enabled = !isActive) {
+                                            if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
+                                            onSwitch(account.mid)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    if (onSetPurpose == null) {
-                                        if (isPlayback) {
-                                            AppTextButton(
-                                                onClick = { onSetPlayback(null) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        AsyncImage(
+                                            model = account.face,
+                                            contentDescription = account.name,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surface)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
                                                 AppText(
-                                                    text = "取消播放账号",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = AppContentColors.secondaryText()
+                                                    text = account.name.ifBlank { "UID ${account.mid}" },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
-                                            }
-                                        } else {
-                                            AppTextButton(
-                                                onClick = { onSetPlayback(account.mid) }
-                                            ) {
-                                                AppText(
-                                                    text = if (account.isVip) "设为播放(大会员)" else "设为播放",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = if (account.isVip) {
-                                                        AppContentColors.accent()
-                                                    } else {
-                                                        AppContentColors.secondaryText()
+                                                if (isActive) {
+                                                    AppSurface(
+                                                        shape = AppShapes.container(ContainerLevel.Tag),
+                                                        color = AppContentColors.accent().copy(alpha = 0.16f),
+                                                    ) {
+                                                        AppText(
+                                                            text = "主账号",
+                                                            color = AppContentColors.accent(),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                        )
                                                     }
+                                                }
+                                                if (account.isVip) {
+                                                    AppSurface(
+                                                        shape = AppShapes.container(ContainerLevel.Tag),
+                                                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                                                    ) {
+                                                        AppText(
+                                                            text = account.vipLabel.ifBlank { "大会员" },
+                                                            color = MaterialTheme.colorScheme.tertiary,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                AppText(
+                                                    text = "UID ${account.mid}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = AppContentColors.secondaryText(),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
+                                                assignedRoleLabels.forEach { role ->
+                                                    AppSurface(
+                                                        shape = AppShapes.container(ContainerLevel.Tag),
+                                                        color = AppContentColors.accent().copy(alpha = 0.12f),
+                                                    ) {
+                                                        AppText(
+                                                            text = role,
+                                                            color = AppContentColors.accent(),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    if (!isActive) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        AppTextButton(
-                                            onClick = { onSwitch(account.mid) }
+
+                                    if (hasActionRow) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            AppText(
-                                                text = "切换",
-                                                style = MaterialTheme.typography.labelMedium
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        AppTextButton(
-                                            onClick = { onRemove(account.mid) }
-                                        ) {
-                                            AppText(
-                                                text = "移除",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = AppContentColors.error()
-                                            )
+                                            if (onSetPurpose == null) {
+                                                if (isPlayback) {
+                                                    AppTextButton(onClick = { onSetPlayback(null) }) {
+                                                        AppText(
+                                                            text = "取消播放账号",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = AppContentColors.secondaryText(),
+                                                        )
+                                                    }
+                                                } else {
+                                                    AppTextButton(onClick = { onSetPlayback(account.mid) }) {
+                                                        AppText(
+                                                            text = if (account.isVip) "设为播放(大会员)" else "设为播放",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = if (account.isVip) AppContentColors.accent() else AppContentColors.secondaryText(),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!isActive) {
+                                                AppTextButton(
+                                                    onClick = {
+                                                        if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
+                                                        onSwitch(account.mid)
+                                                    }
+                                                ) {
+                                                    AppText(
+                                                        text = "设为主账号",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(2.dp))
+                                                AppTextButton(
+                                                    onClick = {
+                                                        if (confirmingRemove) {
+                                                            pendingRemoveMid = null
+                                                            onRemove(account.mid)
+                                                        } else {
+                                                            if (hapticEnabled) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                            pendingRemoveMid = account.mid
+                                                        }
+                                                    }
+                                                ) {
+                                                    AppText(
+                                                        text = if (confirmingRemove) "确认移除" else "移除",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = if (confirmingRemove) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = AppContentColors.error(),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -5902,7 +6612,7 @@ fun ProfileTripleActionEntry(
     if (showDialog) {
         AppAlertDialog(
             onDismissRequest = { showDialog = false },
-            title = { AppText("🎉 三连成功！") },
+            title = { AppText("三连成功！") },
             text = { AppText("请选择你想解锁的功能：") },
             confirmButton = {
                 AppTextButton(onClick = {
@@ -6000,7 +6710,7 @@ private fun ObserveProfileScrollToTop(
         if (requestId <= 0) return@LaunchedEffect
         listState?.let { state ->
             if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) {
-                state.animateScrollToItem(0)
+                state.animateScrollToTop()
             }
         }
         scrollState?.let { state ->

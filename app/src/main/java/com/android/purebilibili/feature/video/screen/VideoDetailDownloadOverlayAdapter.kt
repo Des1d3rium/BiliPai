@@ -1,6 +1,7 @@
 // 文件路径: feature/video/screen/VideoDetailScreen.kt
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.feature.download.downloadAudioBackupUrls
 import com.android.purebilibili.core.ui.AppContentColors
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -124,8 +125,17 @@ internal fun VideoDetailDownloadOverlayAdapter(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = AppContentColors.primaryText()
                             )
+                            val batchSubtitle = when {
+                                successForDownload.info.ugc_season != null -> {
+                                    val seasonCount = successForDownload.info.ugc_season?.sections.orEmpty()
+                                        .sumOf { it.episodes.size }
+                                        .coerceAtLeast(batchDownloadCandidates.size)
+                                    "选择合集（共 $seasonCount 个稿件）及内部分 P，统一加入下载"
+                                }
+                                else -> "选择全部分 P（共 ${batchDownloadCandidates.size} P），统一加入下载"
+                            }
                             AppText(
-                                text = "选择分 P、合集视频及其内部分 P，统一加入下载",
+                                text = batchSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppContentColors.secondaryText()
                             )
@@ -138,22 +148,38 @@ internal fun VideoDetailDownloadOverlayAdapter(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
+                            val candidate = com.android.purebilibili.feature.download.resolveBatchDownloadCandidate(
+                                info = successForDownload.info,
+                                targetBvid = successForDownload.info.bvid,
+                                targetCid = successForDownload.info.cid,
+                            )
                             val task = com.android.purebilibili.feature.download.DownloadTask(
+                                aid = successForDownload.info.aid,
                                 bvid = successForDownload.info.bvid,
                                 cid = successForDownload.info.cid,
                                 title = successForDownload.info.title,
+                                episodeLabel = candidate?.label?.takeIf {
+                                    it.isNotBlank() && it != successForDownload.info.title
+                                },
+                                groupKey = candidate?.groupKey?.takeIf { it.isNotBlank() }?.let { "$it:audio" },
+                                groupTitle = candidate?.groupTitle?.takeIf { it.isNotBlank() },
+                                episodeSortIndex = candidate?.episodeSortIndex ?: 0,
+                                episodeCount = candidate?.episodeCount ?: 1,
                                 cover = successForDownload.info.pic,
                                 ownerName = successForDownload.info.owner.name,
                                 ownerFace = successForDownload.info.owner.face,
-                                duration = 0, // 音频不需要 duration?
+                                duration = candidate?.durationSeconds ?: 0,
                                 quality = 0,
                                 qualityDesc = "音频",
                                 videoUrl = "",
-                                audioUrl = successForDownload.audioUrl ?: "",
+                                audioUrl = successForDownload.audioUrl.orEmpty(),
+                                audioBackupUrls = successForDownload.cachedDashAudios
+                                    .downloadAudioBackupUrls(successForDownload.audioUrl.orEmpty()),
                                 isAudioOnly = true,
-                                isVerticalVideo = false,
+                                isVerticalVideo = successForDownload.info.dimension?.isVertical == true,
                                 options = com.android.purebilibili.feature.download.DownloadOptions(
-                                    includeDanmaku = false
+                                    includeDanmaku = false,
+                                    includeSubtitle = false,
                                 )
                             )
                             if (task.audioUrl.isNotEmpty()) {
@@ -206,7 +232,7 @@ internal fun VideoDetailDownloadOverlayAdapter(
                                     // Toast 已经在 saveImageToGallery 内部或者需要外部调用?
                                     // VideoPlayerOverlay 是自己调用的。
                                     // context 是必要的。
-                                    if (success) viewModel.toast("封面已保存到相册")
+                                    if (success) viewModel.notifyCoverSaved(title, coverUrl)
                                     else viewModel.toast("保存失败")
                                 }
                             } else {
@@ -251,6 +277,7 @@ internal fun VideoDetailDownloadOverlayAdapter(
             title = successForDownload.info.title,
             qualityOptions = sortedQualityOptions,
             currentQuality = highestQuality,
+            vipQualityIds = successForDownload.vipQualityIds,
             onQualitySelected = { quality, options ->
                 viewModel.downloadWithQuality(quality, options)
                 showQualitySelection = false
@@ -308,6 +335,7 @@ internal fun VideoDetailDownloadOverlayAdapter(
             qualityOptions = sortedQualityOptions,
             currentQuality = highestQuality,
             downloadedIds = downloadedCandidateIds,
+            groupPartsByVideo = true,
             onConfirm = { quality, options, selectedCandidates ->
                 viewModel.downloadBatchWithQuality(
                     qualityId = quality,

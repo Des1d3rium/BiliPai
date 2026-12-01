@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.download
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 /**
@@ -16,9 +17,11 @@ enum class DownloadStatus {
     PAUSED          // 已暂停
 }
 
+@Immutable
 @Serializable
 data class DownloadOptions(
-    val includeDanmaku: Boolean = true
+    val includeDanmaku: Boolean = true,
+    val includeSubtitle: Boolean = true,
 )
 
 @Serializable
@@ -26,7 +29,8 @@ enum class DownloadAssetKind {
     VIDEO,
     AUDIO,
     COVER,
-    DANMAKU
+    DANMAKU,
+    SUBTITLE,
 }
 
 @Serializable
@@ -38,6 +42,7 @@ enum class DownloadAssetStatus {
     SKIPPED
 }
 
+@Immutable
 @Serializable
 data class DownloadAssetState(
     val kind: DownloadAssetKind,
@@ -47,12 +52,14 @@ data class DownloadAssetState(
     val filePath: String? = null,
     val tempPath: String? = null,
     val errorMessage: String? = null,
-    val segmentCount: Int = 0
+    val segmentCount: Int = 0,
+    val sha256: String? = null,
 )
 
 /**
  * 下载任务数据模型
  */
+@Immutable
 @Serializable
 data class DownloadTask(
     val aid: Long = 0L,
@@ -84,13 +91,28 @@ data class DownloadTask(
     val localCoverPath: String? = null, // 🖼️ [新增] 本地缓存的封面路径
     val customSaveDir: String? = null,   // 📂 [新增] 自定义保存目录（单视频独立路径）
     val exportedFileUri: String? = null, // 📁 [新增] 导出到用户授权目录后的 URI
+    val exportedSubtitleUris: List<String> = emptyList(), // 💬 [新增] 同步导出的外挂字幕 URI
     val isAudioOnly: Boolean = false,    // 🎵 [新增] 仅下载音频
     val isVerticalVideo: Boolean = false,
     val lastPlaybackPositionMs: Long = 0L,
+    val lastPlayedAt: Long = 0L,
     val options: DownloadOptions = DownloadOptions(),
     val assets: List<DownloadAssetState> = emptyList(),
     val localDanmakuSegmentPaths: List<String> = emptyList(),
-    val localDanmakuMetadataPath: String? = null
+    val localDanmakuMetadataPath: String? = null,
+    val localSubtitlePaths: List<String> = emptyList(),
+    val localSubtitleManifestPath: String? = null,
+    val workToken: String? = null,
+    val pgcEpisodeId: Long = 0L,
+    val pgcSeasonId: Long = 0L,
+    val isCourse: Boolean = false,
+    val urlsRefreshedAt: Long = 0L,
+    val downloadAttempts: Int = 0,
+    val videoBackupUrls: List<String> = emptyList(),
+    val audioBackupUrls: List<String> = emptyList(),
+    val automaticRetries: Int = 0,
+    val retryNotBeforeMs: Long = 0L,
+    val queuePriority: Long = 0L,
 ) {
     val id: String get() = if (isAudioOnly) "${bvid}_${cid}_audio" else "${bvid}_${cid}_$quality"
     
@@ -98,6 +120,7 @@ data class DownloadTask(
     val isDownloading: Boolean get() = status == DownloadStatus.DOWNLOADING || status == DownloadStatus.MERGING
     val canResume: Boolean get() = status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED
     val isFailed: Boolean get() = status == DownloadStatus.FAILED
+    val isWaitingForRetry: Boolean get() = status == DownloadStatus.QUEUED && retryNotBeforeMs > 0L
 }
 
 /**

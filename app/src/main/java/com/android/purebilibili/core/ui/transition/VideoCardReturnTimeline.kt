@@ -331,7 +331,6 @@ internal fun resolveVideoCardSecondaryContentVisualFrame(
     isReturnGestureInProgress: Boolean,
     motionTier: MotionTier,
     sourceLayout: VideoCardSourceLayout = VideoCardSourceLayout.STACKED,
-    followProgressEnabled: Boolean = true,
     /**
      * 卡片返回是否**已提交**（`markReturning` / 用户点返回）。见
      * [resolveVideoCardDetailChromeAlpha] 的同名参数：用于堵住 `phase == IDLE`
@@ -348,14 +347,14 @@ internal fun resolveVideoCardSecondaryContentVisualFrame(
     )
     // Only the existing native-viewport path uses the shared envelope. Other material /
     // shared-bounds paths keep their own timing; media and source chrome keep the late handoff.
-    val handoff = if (!followProgressEnabled && depth > 0f) 0f else resolveVideoCardSourceChromeVisualFrame(
+    val handoff = resolveVideoCardSourceChromeVisualFrame(
         morphDepthProgress = depth,
         phase = phase,
         isReturnGestureInProgress = isReturnGestureInProgress,
         sourceLayout = sourceLayout,
     ).handoffProgress
     val alpha = when {
-        preserveNativeViewport && motionTier != MotionTier.Reduced && returning && followProgressEnabled ->
+        preserveNativeViewport && motionTier != MotionTier.Reduced && returning ->
             resolveVideoCardNativeBodyPresence(depth)
         preserveNativeViewport && motionTier != MotionTier.Reduced &&
             phase == VideoCardTransitionBackgroundPhase.OPENING ->
@@ -528,6 +527,19 @@ internal fun canCoexistLiveSurfaceStableCoverAndChromeOnReturn(): Boolean = true
 internal fun resolveVideoCardReturnSettleFromMorphDepth(morphDepthProgress: Float): Float {
     return resolveVisualProgress(morphDepthProgress, VideoCardTransitionBackgroundPhase.RETURNING,
         VideoSharedTransitionDirection.RETURN)
+}
+
+/**
+ * morph 末段预发布落位冲量的深度阈值（1=详情满屏，0=列表落位）。
+ *
+ * 压缩弹簧峰位在启动后约 54ms（ζ=0.8/stiffness 400）：在剩余约 0.5% 行程时发布，
+ * 峰位正好压住落位尾巴的最后几帧，而不是等完全静止后再另起一拍。发布过早会让
+ * 峰位埋在飞行壳下方、卸层时只剩衰减尾；发布过晚则落位与回弹之间出现静止空档。
+ */
+internal const val VIDEO_CARD_RETURN_LANDING_MORPH_DEPTH = 0.005f
+
+internal fun shouldPublishVideoCardReturnLanding(morphDepth: Float): Boolean {
+    return morphDepth in 0f..VIDEO_CARD_RETURN_LANDING_MORPH_DEPTH
 }
 
 /**

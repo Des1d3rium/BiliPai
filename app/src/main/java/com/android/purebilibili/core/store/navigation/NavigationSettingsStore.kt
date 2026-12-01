@@ -3,6 +3,7 @@ package com.android.purebilibili.core.store.navigation
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -33,6 +34,8 @@ private fun normalizeBottomBarLabelItemId(rawId: String): String {
         "listen_video" -> "LISTEN_VIDEO"
         "profile", "mine", "my" -> "PROFILE"
         "favorite", "favourite" -> "FAVORITE"
+        "favorite_subscribed", "favoritesubscribed" -> "FAVORITE_SUBSCRIBED"
+        "subscriptions", "subscription", "rss" -> "SUBSCRIPTIONS"
         "live" -> "LIVE"
         "watchlater", "watch_later" -> "WATCHLATER"
         "settings" -> "SETTINGS"
@@ -66,6 +69,28 @@ internal fun parseBottomBarItemLabels(raw: String): Map<String, String> {
 }
 
 object NavigationSettingsStore {
+    private val keyVideoCompanionEnabled = booleanPreferencesKey("video_companion_enabled")
+    private val keyVideoCompanionSplitFraction = floatPreferencesKey("video_companion_split_fraction")
+
+    fun getVideoCompanionEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { it[keyVideoCompanionEnabled] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setVideoCompanionEnabled(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { it[keyVideoCompanionEnabled] = enabled }
+    }
+
+    fun getVideoCompanionSplitFraction(context: Context): Flow<Float?> = context.settingsDataStore.data
+        .map { it[keyVideoCompanionSplitFraction]?.takeIf { v -> v.isFinite() && v in 0.15f..0.85f } }
+        .distinctUntilChanged()
+
+    suspend fun setVideoCompanionSplitFraction(context: Context, fraction: Float) {
+        if (!fraction.isFinite()) return
+        context.settingsDataStore.edit {
+            it[keyVideoCompanionSplitFraction] = fraction.coerceIn(0.15f, 0.85f)
+        }
+    }
+
     private val keyTabletUseSidebar = booleanPreferencesKey("tablet_use_sidebar")
     private val keySidebarExpanded = booleanPreferencesKey("sidebar_expanded")
     private val keySidebarAccountSwitcherEnabled =
@@ -75,11 +100,6 @@ object NavigationSettingsStore {
     private val keyPredictiveBackExitDirection = stringPreferencesKey("predictive_back_exit_direction")
     private val keyMiuixTransitionBlurEnabled =
         booleanPreferencesKey("miuix_transition_blur_enabled")
-    private val keyVideoSharedReturnGestureFollowEnabled =
-        booleanPreferencesKey("video_shared_return_gesture_follow_enabled")
-    private val keyVideoSharedReturnGestureTranslationEnabled =
-        booleanPreferencesKey("video_shared_return_gesture_translation_enabled")
-    private val keySettingsContainerRealtimeBlurEnabled = booleanPreferencesKey("settings_container_realtime_blur_enabled")
     private val keySettingsContainerMorphEnabled =
         booleanPreferencesKey("settings_container_morph_enabled")
     private val keyFullScreenSwipeBackEnabled =
@@ -233,28 +253,7 @@ object NavigationSettingsStore {
         }
     }
 
-    suspend fun setVideoSharedReturnGestureFollowEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { preferences ->
-            preferences[keyVideoSharedReturnGestureFollowEnabled] = enabled
-        }
-    }
-
-    suspend fun setVideoReturnContentFollowProgressEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { preferences ->
-            preferences[booleanPreferencesKey("video_return_content_follow_progress_enabled")] = enabled
-        }
-    }
-
     /** 设置容器形变开关：开启时设置页入口以条目容器形变展开，关闭走默认导航转场。 */
-    fun getSettingsContainerRealtimeBlurEnabled(context: Context): Flow<Boolean> =
-        context.settingsDataStore.data
-            .map { preferences -> preferences[keySettingsContainerRealtimeBlurEnabled] ?: false }
-            .distinctUntilChanged()
-
-    suspend fun setSettingsContainerRealtimeBlurEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { it[keySettingsContainerRealtimeBlurEnabled] = enabled }
-    }
-
     fun getSettingsContainerMorphEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[keySettingsContainerMorphEnabled] ?: true }
@@ -262,12 +261,6 @@ object NavigationSettingsStore {
     suspend fun setSettingsContainerMorphEnabled(context: Context, enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[keySettingsContainerMorphEnabled] = enabled
-        }
-    }
-
-    suspend fun setVideoSharedReturnGestureTranslationEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { preferences ->
-            preferences[keyVideoSharedReturnGestureTranslationEnabled] = enabled
         }
     }
 

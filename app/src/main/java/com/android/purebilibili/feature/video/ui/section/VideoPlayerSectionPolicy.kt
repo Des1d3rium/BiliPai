@@ -6,13 +6,9 @@ import android.os.Build
 import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppTopTabPresentation
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionPlaybackIntent
-import com.android.purebilibili.feature.video.ui.components.GesturePercentMotionDefaults
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
@@ -187,6 +183,11 @@ internal fun shouldIgnoreVideoPlayerHorizontalEdgeDragStart(
     return offsetX < exclusion || offsetX >= containerWidthPx - exclusion
 }
 
+internal const val INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP = 24
+internal const val INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP = 12
+internal const val FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP = 48
+internal const val FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP = 56
+
 internal data class VideoPlayerGestureVerticalExclusions(
     val topPx: Float,
     val bottomPx: Float
@@ -199,7 +200,8 @@ internal fun resolveVideoPlayerGestureVerticalExclusions(
     requestedBottomControlsExclusionPx: Float,
     inlineTopExclusionPx: Float,
     inlineBottomExclusionPx: Float,
-    fullscreenEdgeExclusionPx: Float
+    fullscreenEdgeExclusionPx: Float,
+    fullscreenBottomExclusionPx: Float = fullscreenEdgeExclusionPx,
 ): VideoPlayerGestureVerticalExclusions {
     if (containerHeightPx <= 0f) {
         return VideoPlayerGestureVerticalExclusions(0f, 0f)
@@ -207,8 +209,8 @@ internal fun resolveVideoPlayerGestureVerticalExclusions(
     val requestedTop = if (isFullscreen) fullscreenEdgeExclusionPx else inlineTopExclusionPx
     val requestedBottom = when {
         isFullscreen && controlsVisible ->
-            maxOf(fullscreenEdgeExclusionPx, requestedBottomControlsExclusionPx)
-        isFullscreen -> fullscreenEdgeExclusionPx
+            maxOf(fullscreenBottomExclusionPx, requestedBottomControlsExclusionPx)
+        isFullscreen -> fullscreenBottomExclusionPx
         else -> inlineBottomExclusionPx
     }
     val maximumCombinedExclusion = containerHeightPx * 0.5f
@@ -532,6 +534,19 @@ internal fun shouldShowDanmakuLayers(
     return true
 }
 
+/**
+ * 弹幕渲染不能依赖窗口焦点：小窗/分屏失焦时窗口仍可见，进度条曾因同一原因停住。
+ * PiP 下 Activity 可能只到 STARTED，仍应继续渲染；真正进后台（STOPPED）才停。
+ */
+internal fun shouldRunDanmakuRenderWork(
+    pageActive: Boolean,
+    resumed: Boolean,
+    started: Boolean,
+    isInPipMode: Boolean
+): Boolean {
+    return pageActive && (resumed || (isInPipMode && started))
+}
+
 internal fun shouldPollVideoPlayerProgress(
     controlsVisible: Boolean,
     gestureVisible: Boolean,
@@ -590,12 +605,14 @@ internal fun resolveHorizontalSeekDeltaMs(
     containerWidthPx: Float,
     gestureSensitivity: Float,
     durationMs: Long,
+    fixedSeekEnabled: Boolean = false,
+    fixedSeekSeconds: Int = 30,
 ): Long? {
     if (containerWidthPx <= 0f || !containerWidthPx.isFinite()) return null
     if (durationMs <= 0L) return null
-    // 对齐官方：满屏宽度 = resolveOfficialSwipeSeekSecondsPerScreen(duration) 秒。
-    // 手势灵敏度作为最终乘数保留（官方没有这个设置，但不影响曲线形状）。
-    val secondsPerScreen = resolveOfficialSwipeSeekSecondsPerScreen(durationMs)
+    // 固定模式的一屏秒数不随视频总时长变化；灵敏度仍作为最终乘数。
+    val secondsPerScreen = if (fixedSeekEnabled) fixedSeekSeconds.toFloat()
+        else resolveOfficialSwipeSeekSecondsPerScreen(durationMs)
     if (secondsPerScreen <= 0f) return null
     val maxDeltaMs = (durationMs.toDouble()).coerceAtLeast(1.0)
     val rawDeltaMs = (
@@ -615,20 +632,6 @@ internal fun shouldEngageHorizontalPlayerSeek(
     val verticalDistance = abs(totalDragDistanceY)
     return horizontalDistance >= 1f &&
         horizontalDistance >= verticalDistance * VIDEO_PLAYER_HORIZONTAL_SEEK_DOMINANCE_RATIO
-}
-
-private fun resolveConfiguredSeekDeltaMs(
-    totalDragDistanceX: Float,
-    containerWidthPx: Float,
-    seekSeconds: Int,
-    gestureSensitivity: Float
-): Long {
-    val effectiveDragRangePx = (containerWidthPx * 0.5f).coerceAtLeast(1f)
-    val maxDeltaMs = seekSeconds * 1000L
-    val rawDeltaMs = (
-        totalDragDistanceX / effectiveDragRangePx * maxDeltaMs * gestureSensitivity
-    ).toLong()
-    return rawDeltaMs.coerceIn(-maxDeltaMs, maxDeltaMs)
 }
 
 internal fun resolveRelativeSeekTargetPosition(
@@ -687,8 +690,186 @@ internal fun shouldTriggerSeekStepHaptic(
     return previousTargetMs / stepMs != currentTargetMs / stepMs
 }
 
-internal fun resolveOrientationSwitchHintText(isFullscreen: Boolean): String {
-    return if (isFullscreen) "已切换到横屏" else "已切换到竖屏"
+internal val LONG_PRESS_SLIDE_SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f)
+internal const val LONG_PRESS_SLIDE_SPEED_STEP_DP = 44f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_MIN = 0.5f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_MAX = 5.0f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_STEP = 0.1f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_DEADZONE_DP = 18f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_STEP_DP = 14f
+internal const val LONG_PRESS_CONTINUOUS_SPEED_APPLY_THROTTLE_MS = 55L
+internal const val LONG_PRESS_CONTINUOUS_SPEED_HAPTIC_THROTTLE_MS = 45L
+
+internal fun resolveLongPressSlideSpeed(
+    initialSpeed: Float,
+    accumulatedDragXPx: Float,
+    stepPx: Float,
+    presets: List<Float> = LONG_PRESS_SLIDE_SPEED_PRESETS,
+): Float {
+    if (presets.isEmpty() || stepPx <= 0f) return initialSpeed
+    val baseIndex = presets.indices.minByOrNull { kotlin.math.abs(presets[it] - initialSpeed) } ?: 0
+    val deltaSteps = (accumulatedDragXPx / stepPx).toInt()
+    val targetIndex = (baseIndex + deltaSteps).coerceIn(0, presets.lastIndex)
+    return presets[targetIndex]
+}
+
+/**
+ * 长按左右无极调速（0.5x–5.0x，步长 0.1x）：
+ * 保留水平起手死区防止下滑锁速时误蹭偏倍速；按 0.1x 量化输出消除浮点尾数误差。
+ */
+internal fun resolveLongPressContinuousSlideSpeed(
+    initialSpeed: Float,
+    accumulatedDragXPx: Float,
+    deadzonePx: Float,
+    stepPx: Float,
+    minSpeed: Float = LONG_PRESS_CONTINUOUS_SPEED_MIN,
+    maxSpeed: Float = LONG_PRESS_CONTINUOUS_SPEED_MAX,
+    step: Float = LONG_PRESS_CONTINUOUS_SPEED_STEP,
+): Float {
+    val safeMin = minOf(minSpeed, maxSpeed)
+    val safeMax = maxOf(minSpeed, maxSpeed)
+    val quantizedBase = (kotlin.math.round(initialSpeed.coerceIn(safeMin, safeMax) / step) * step)
+        .coerceIn(safeMin, safeMax)
+    if (stepPx <= 0f || step <= 0f) return roundSpeedToSingleDecimalIfClose(quantizedBase)
+    val absDrag = kotlin.math.abs(accumulatedDragXPx)
+    val safeDeadzone = deadzonePx.coerceAtLeast(0f)
+    if (absDrag <= safeDeadzone) return roundSpeedToSingleDecimalIfClose(quantizedBase)
+    val effectiveDrag = if (accumulatedDragXPx > 0f) {
+        accumulatedDragXPx - safeDeadzone
+    } else {
+        accumulatedDragXPx + safeDeadzone
+    }
+    val deltaSteps = (effectiveDrag / stepPx).toInt()
+    val rawTarget = quantizedBase + deltaSteps * step
+    val clamped = rawTarget.coerceIn(safeMin, safeMax)
+    return roundSpeedToSingleDecimalIfClose(clamped)
+}
+
+private fun roundSpeedToSingleDecimalIfClose(value: Float): Float {
+    val tenths = kotlin.math.round(value * 10f) / 10f
+    return if (kotlin.math.abs(value - tenths) < 0.005f) tenths else value
+}
+
+internal fun isLongPressSpeedAnchorTick(speed: Float): Boolean {
+    val anchors = floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f)
+    return anchors.any { kotlin.math.abs(speed - it) < 0.02f }
+}
+
+internal fun formatLongPressSpeedLabel(speed: Float): String {
+    val scaled100 = kotlin.math.round(speed * 100f).toInt()
+    val whole = scaled100 / 100
+    val frac = scaled100 % 100
+    return when {
+        frac == 0 -> "${whole}.0x"
+        frac % 10 == 0 -> "${whole}.${frac / 10}x"
+        else -> "${whole}.${frac.toString().padStart(2, '0')}x"
+    }
+}
+
+internal fun normalizeLongPressSpeedFraction(
+    speed: Float,
+    minSpeed: Float = LONG_PRESS_CONTINUOUS_SPEED_MIN,
+    maxSpeed: Float = LONG_PRESS_CONTINUOUS_SPEED_MAX,
+): Float {
+    if (maxSpeed <= minSpeed) return 0f
+    return ((speed - minSpeed) / (maxSpeed - minSpeed)).coerceIn(0f, 1f)
+}
+
+internal data class PinchZoomReleaseResult(
+    val scale: Float,
+    val resetPan: Boolean,
+    val snappedToFill: Boolean,
+)
+
+internal fun resolveFillZoomScale(
+    containerWidth: Int,
+    containerHeight: Int,
+    videoWidth: Int,
+    videoHeight: Int,
+): Float {
+    if (containerWidth <= 0 || containerHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return 1f
+    val containerAspect = containerWidth.toFloat() / containerHeight.toFloat()
+    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
+    val ratio = maxOf(containerAspect / videoAspect, videoAspect / containerAspect)
+    return if (ratio > 1.04f && ratio.isFinite()) ratio.coerceAtMost(3f) else 1f
+}
+
+internal fun resolvePinchZoomReleaseScale(
+    currentScale: Float,
+    fillScale: Float,
+    snapEnabled: Boolean,
+): PinchZoomReleaseResult {
+    val clampedScale = currentScale.coerceIn(1f, 5f)
+    if (!snapEnabled) {
+        return PinchZoomReleaseResult(scale = clampedScale, resetPan = clampedScale <= 1.01f, snappedToFill = false)
+    }
+    if (clampedScale < 1.06f) {
+        return PinchZoomReleaseResult(scale = 1f, resetPan = true, snappedToFill = false)
+    }
+    if (fillScale > 1.05f && kotlin.math.abs(clampedScale - fillScale) <= 0.14f) {
+        return PinchZoomReleaseResult(scale = fillScale, resetPan = true, snappedToFill = true)
+    }
+    return PinchZoomReleaseResult(scale = clampedScale, resetPan = false, snappedToFill = false)
+}
+
+internal fun formatPinchZoomRestoreLabel(scale: Float, showScaleBadge: Boolean): String {
+    if (!showScaleBadge) return "还原画面"
+    return String.format(java.util.Locale.US, "%.1fx · 还原", scale)
+}
+
+internal data class ChapterSkipTarget(
+    val positionMs: Long,
+    val title: String,
+    val isNext: Boolean,
+)
+
+internal fun resolveAdjacentChapterTarget(
+    currentPositionMs: Long,
+    viewPoints: List<com.android.purebilibili.data.model.response.ViewPoint>,
+    forward: Boolean,
+): ChapterSkipTarget? {
+    val chapters = viewPoints
+        .filter { it.from >= 0 }
+        .sortedBy { it.from }
+    if (chapters.isEmpty()) return null
+    if (forward) {
+        val next = chapters.firstOrNull { it.from.toLong() * 1000L > currentPositionMs + 1_500L }
+            ?: return null
+        return ChapterSkipTarget(
+            positionMs = next.from.toLong() * 1000L,
+            title = next.content.trim().ifEmpty { "下一章" },
+            isNext = true,
+        )
+    }
+    val currentIndex = chapters.indexOfLast { it.from.toLong() * 1000L <= currentPositionMs }
+    if (currentIndex < 0) return null
+    val currentStartMs = chapters[currentIndex].from.toLong() * 1000L
+    val targetChapter = if (currentPositionMs - currentStartMs > 3_000L || currentIndex == 0) {
+        chapters[currentIndex]
+    } else {
+        chapters[currentIndex - 1]
+    }
+    return ChapterSkipTarget(
+        positionMs = targetChapter.from.toLong() * 1000L,
+        title = targetChapter.content.trim().ifEmpty { "上一章" },
+        isNext = false,
+    )
+}
+
+internal const val PORTRAIT_SWIPE_DOWN_MINIMIZE_THRESHOLD_DP = 64f
+
+internal fun shouldTriggerPortraitSwipeDownMinimize(
+    enabled: Boolean,
+    isFullscreen: Boolean,
+    isPortraitFullscreen: Boolean,
+    isInPipMode: Boolean,
+    reverseGesture: Boolean,
+    totalDragDistanceY: Float,
+    thresholdPx: Float,
+): Boolean {
+    if (!enabled || isFullscreen || isPortraitFullscreen || isInPipMode || reverseGesture) return false
+    if (thresholdPx <= 0f) return false
+    return totalDragDistanceY >= thresholdPx
 }
 
 /** 上滑/下滑触发全屏的拖动阈值；跟随提示与松手判定共用同一距离。 */
@@ -951,16 +1132,6 @@ internal data class GestureLevelOverlayVisualPolicy(
 )
 
 internal data class VideoGestureMotionSpec(
-    val digitInitialBlurRadiusDp: Float,
-    val digitInitialAlpha: Float,
-    val digitBlurHoldDurationMillis: Int,
-    val digitBlurResetDurationMillis: Int,
-    val digitAlphaResetDurationMillis: Int,
-    val digitEnterFadeDurationMillis: Int,
-    val digitExitFadeDurationMillis: Int,
-    val digitScaleDurationMillis: Int,
-    val digitSlideSpringDampingRatio: Float,
-    val digitSlideSpringStiffness: Float,
     val levelOverlayEnterFadeDurationMillis: Int,
     val levelOverlayEnterTransformDurationMillis: Int,
     val levelOverlayExitDurationMillis: Int,
@@ -980,16 +1151,6 @@ internal data class VideoGestureMotionSpec(
 
 internal fun resolveVideoGestureMotionSpec(): VideoGestureMotionSpec {
     return VideoGestureMotionSpec(
-        digitInitialBlurRadiusDp = GesturePercentMotionDefaults.InitialBlurRadiusDp,
-        digitInitialAlpha = GesturePercentMotionDefaults.InitialAlpha,
-        digitBlurHoldDurationMillis = GesturePercentMotionDefaults.BlurHoldDurationMillis,
-        digitBlurResetDurationMillis = GesturePercentMotionDefaults.BlurResetDurationMillis,
-        digitAlphaResetDurationMillis = GesturePercentMotionDefaults.AlphaResetDurationMillis,
-        digitEnterFadeDurationMillis = GesturePercentMotionDefaults.EnterFadeDurationMillis,
-        digitExitFadeDurationMillis = GesturePercentMotionDefaults.ExitFadeDurationMillis,
-        digitScaleDurationMillis = 0,
-        digitSlideSpringDampingRatio = GesturePercentMotionDefaults.SlideSpringDampingRatio,
-        digitSlideSpringStiffness = GesturePercentMotionDefaults.SlideSpringStiffness,
         levelOverlayEnterFadeDurationMillis = 160,
         levelOverlayEnterTransformDurationMillis = 220,
         levelOverlayExitDurationMillis = 200,
@@ -1039,29 +1200,6 @@ internal fun resolveGestureLevelOverlayVisualPolicy(
             borderAlpha = 0.50f,
             glowAlpha = 0.32f
         )
-    }
-}
-
-internal fun resolveGesturePercentDigits(percent: Int): List<Char?> {
-    val normalized = percent.coerceIn(0, 100)
-    val hundreds = (normalized / 100)
-    val tens = (normalized / 10) % 10
-    val ones = normalized % 10
-    return listOf(
-        hundreds.takeIf { it > 0 }?.let { ('0'.code + it).toChar() },
-        if (hundreds > 0 || tens > 0) ('0'.code + tens).toChar() else null,
-        ('0'.code + ones).toChar()
-    )
-}
-
-internal fun resolveGesturePercentDigitChangeMask(
-    previousPercent: Int,
-    currentPercent: Int
-): List<Boolean> {
-    val previousDigits = resolveGesturePercentDigits(previousPercent)
-    val currentDigits = resolveGesturePercentDigits(currentPercent)
-    return currentDigits.indices.map { index ->
-        previousDigits.getOrNull(index) != currentDigits.getOrNull(index)
     }
 }
 
@@ -1178,15 +1316,11 @@ internal fun shouldForceCoverDuringReturnAnimation(
  * CoverFirst 与返回则继续由封面承担最上层交互/共享 morph。
  */
 internal fun resolveVideoPlayerCoverLayerZIndex(
-    playbackIntent: VideoSharedTransitionPlaybackIntent,
     forceCoverDuringReturnAnimation: Boolean,
     shouldKeepCoverForManualStart: Boolean,
 ): Float {
-    return if (
-        forceCoverDuringReturnAnimation ||
-        shouldKeepCoverForManualStart ||
-        playbackIntent == VideoSharedTransitionPlaybackIntent.CoverFirst
-    ) {
+    // Once playback is requested, the video surface fades in above the same cover.
+    return if (forceCoverDuringReturnAnimation || shouldKeepCoverForManualStart) {
         100f
     } else {
         -1f
@@ -1234,31 +1368,6 @@ internal fun shouldFinishVideoPlayerSurfaceReveal(
     surfaceAlpha: Float,
 ): Boolean = hasStartedSmoothReveal && isPlayerSurfaceReady &&
     surfaceAlpha == 1f
-
-/** 揭开叠化起点（progress=0）封面的降饱和程度；1.0 为完全不动。 */
-private const val VIDEO_PLAYER_COVER_REVEAL_MIN_SATURATION = 0.90f
-
-/**
- * 封面在揭开叠化窗口内的饱和度。
- *
- * 只降饱和、不动亮度：两层相似画面叠化时色彩会轻微叠加强化，把垫底封面
- * 略微去色可以让混合窗口读作「同一画面」，视频接管后色彩自然「活过来」；
- * 若动亮度会重新引入叠加期的亮度凹陷。
- *
- * [progress] 0 = 揭开刚提交，1 = 已落定（返回 null 即不加 colorFilter）。
- */
-internal fun resolveVideoPlayerCoverRevealSaturation(progress: Float): Float {
-    return VIDEO_PLAYER_COVER_REVEAL_MIN_SATURATION +
-        (1f - VIDEO_PLAYER_COVER_REVEAL_MIN_SATURATION) * progress.coerceIn(0f, 1f)
-}
-
-internal fun resolveVideoPlayerCoverRevealColorFilter(progress: Float): ColorFilter? {
-    if (progress >= 0.999f) return null
-    val matrix = ColorMatrix().apply {
-        setToSaturation(resolveVideoPlayerCoverRevealSaturation(progress))
-    }
-    return ColorFilter.colorMatrix(matrix)
-}
 
 internal data class VideoPlayerCoverBootstrapState(
     val isFirstFrameRendered: Boolean,
@@ -1319,16 +1428,18 @@ internal fun shouldCommitSmoothCoverReveal(
  * - **自动播放开启时永远 false**：进场封面只靠首帧 / smooth reveal，不得用 manual-start 逻辑
  *   把 PlayerView 藏掉；否则合集换片 halt 或重进详情时 `playWhenReady` 短暂为 false 会永久卡住封面。
  * - 关闭自动播放且用户尚未点播：整段 CoverFirst。
+ * - 当前媒体已播放：暂停时仍交给播放器显示真实画面和进度。
  * - 用户已点播：仅在尚未真正起播（!playWhenReady 且进度仍在片头）时继续垫封面。
  */
 internal fun shouldKeepCoverForManualStart(
     playWhenReady: Boolean,
     currentPositionMs: Long,
     autoPlayEnabled: Boolean = true,
-    hasManualStartPlaybackIntent: Boolean = false
+    hasManualStartPlaybackIntent: Boolean = false,
+    hasPlayedCurrentMedia: Boolean = false,
 ): Boolean {
     // 自动连播：禁止 manual-start 垫封面与 INVISIBLE surface，否则首帧事件永不来。
-    if (autoPlayEnabled) return false
+    if (autoPlayEnabled || hasPlayedCurrentMedia) return false
     if (!hasManualStartPlaybackIntent) return true
     if (playWhenReady) return false
     return currentPositionMs <= 0L
@@ -1483,30 +1594,10 @@ internal fun shouldShowInlinePlayerView(
     return !isPortraitFullscreen && !forceCoverDuringReturnAnimation
 }
 
-internal fun shouldEnableCoverImageCrossfade(
-    forceCoverDuringReturnAnimation: Boolean,
-    holdEntryCoverUnderlay: Boolean = false,
-): Boolean {
-    return !forceCoverDuringReturnAnimation && !holdEntryCoverUnderlay
-}
-
 internal fun resolvePreferredVideoCoverUrl(
     entryCoverUrl: String,
     detailCoverUrl: String,
-    preferDetailCoverUrl: Boolean = false
-): String {
-    val normalizedDetailCoverUrl = detailCoverUrl.trim()
-    if (preferDetailCoverUrl && normalizedDetailCoverUrl.isNotEmpty()) {
-        return normalizedDetailCoverUrl
-    }
-
-    val normalizedEntryCoverUrl = entryCoverUrl.trim()
-    if (normalizedEntryCoverUrl.isNotEmpty()) return normalizedEntryCoverUrl
-
-    if (normalizedDetailCoverUrl.isNotEmpty()) return normalizedDetailCoverUrl
-
-    return ""
-}
+): String = entryCoverUrl.trim().ifEmpty { detailCoverUrl.trim() }
 
 internal fun shouldEnableCoverOverlaySharedBounds(
     useCoverOverlaySharedBounds: Boolean,
@@ -1702,6 +1793,13 @@ internal fun shouldLoadDanmakuForForegroundHost(
     return hostLifecycleStarted && shouldLoadImmediately
 }
 
+/** 锁屏仅在横屏全屏生效；退回竖屏半屏、进入画中画或切入竖屏全屏时自动解锁，避免无解锁入口卡死。 */
+internal fun shouldClearPlayerScreenLock(
+    isFullscreen: Boolean,
+    isInPipMode: Boolean,
+    isPortraitFullscreen: Boolean,
+): Boolean = !isFullscreen || isInPipMode || isPortraitFullscreen
+
 internal fun rebindPlayerSurfaceIfNeeded(
     playerView: PlayerView,
     player: Player,
@@ -1741,4 +1839,11 @@ internal fun rebindPlayerSurfaceIfNeeded(
             player.setVideoSurfaceView(videoSurface)
         }
     }
+    com.android.purebilibili.feature.video.ui.components.schedulePlayerViewViewportRefresh(
+        playerView = playerView,
+        resizeMode = playerView.resizeMode,
+        videoWidth = player.videoSize.width,
+        videoHeight = player.videoSize.height,
+        force = true,
+    )
 }

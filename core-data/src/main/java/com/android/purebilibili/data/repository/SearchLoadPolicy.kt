@@ -3,6 +3,12 @@ package com.android.purebilibili.data.repository
 import com.android.purebilibili.data.model.response.SearchType
 import com.android.purebilibili.data.model.response.VideoItem
 
+/** 风控也可能以 code=0 返回，不能把验证码响应展示成“没有搜索结果”。 */
+internal fun requireSearchPayload(hasData: Boolean, riskVoucher: String?) {
+    check(riskVoucher.isNullOrBlank()) { "搜索请求需要验证，请在哔哩哔哩网页完成验证后重试" }
+    check(hasData) { "搜索接口未返回结果数据，请重试" }
+}
+
 fun resolveVideoSearchPageInfo(
     requestedPage: Int,
     responsePage: Int,

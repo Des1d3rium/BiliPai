@@ -11,6 +11,8 @@ internal enum class BiliPaiNavEntryContentRole {
     SETTINGS,
     SETTINGS_CATEGORY,
     SETTINGS_SEARCH,
+    PROCESS_MEMORY,
+    PERFORMANCE_HISTORY,
     OPEN_SOURCE_LICENSES,
     APPEARANCE_SETTINGS,
     HOME_SETTINGS,
@@ -21,19 +23,27 @@ internal enum class BiliPaiNavEntryContentRole {
     SPACE_PRIVACY_SETTINGS,
     LOGIN_ACTIVITY_SETTINGS,
     MESSAGE_NOTIFICATION_SETTINGS,
+    CUSTOM_PUSH_SETTINGS,
     PLUGINS_SETTINGS,
+    PLUGIN_CENTER_DETAIL,
+    CONTENT_FILTER_HISTORY,
     JS_PLUGIN_CONTENT,
     EXTERNAL_MEDIA,
     BOTTOM_BAR_SETTINGS,
     SETTINGS_SHARE,
     WEB_DAV_BACKUP,
     TIPS_SETTINGS,
+    KEYBOARD_SHORTCUTS_SETTINGS,
+    GAMEPAD_CONTROL_SETTINGS,
     PROFILE,
     ACCOUNT_LEDGER,
     VIDEO_DETAIL,
     AICU_QUERY,
     HISTORY,
+    PERSONAL_RECAP,
+    PERSONAL_RECAP_UPS,
     FAVORITE,
+    SUBSCRIPTIONS,
     LIKED_VIDEOS,
     WATCH_LATER,
     ONBOARDING,
@@ -85,13 +95,14 @@ internal fun resolveBiliPaiNavEntryContentRole(key: BiliPaiNavKey): BiliPaiNavEn
         BiliPaiNavKey.Home -> BiliPaiNavEntryContentRole.HOME
         BiliPaiNavKey.ListenVideo -> BiliPaiNavEntryContentRole.LISTEN_VIDEO
         BiliPaiNavKey.Dynamic -> BiliPaiNavEntryContentRole.DYNAMIC
-        is BiliPaiNavKey.Search,
-        BiliPaiNavKey.Search -> BiliPaiNavEntryContentRole.SEARCH
+        is BiliPaiNavKey.Search -> BiliPaiNavEntryContentRole.SEARCH
         BiliPaiNavKey.SearchTrending -> BiliPaiNavEntryContentRole.SEARCH_TRENDING
         is BiliPaiNavKey.TopicDetail -> BiliPaiNavEntryContentRole.TOPIC_DETAIL
         BiliPaiNavKey.Settings -> BiliPaiNavEntryContentRole.SETTINGS
         is BiliPaiNavKey.SettingsCategory -> BiliPaiNavEntryContentRole.SETTINGS_CATEGORY
         BiliPaiNavKey.SettingsSearch -> BiliPaiNavEntryContentRole.SETTINGS_SEARCH
+        BiliPaiNavKey.ProcessMemory -> BiliPaiNavEntryContentRole.PROCESS_MEMORY
+        BiliPaiNavKey.PerformanceHistory -> BiliPaiNavEntryContentRole.PERFORMANCE_HISTORY
         BiliPaiNavKey.OpenSourceLicenses -> BiliPaiNavEntryContentRole.OPEN_SOURCE_LICENSES
         BiliPaiNavKey.AppearanceSettings -> BiliPaiNavEntryContentRole.APPEARANCE_SETTINGS
         BiliPaiNavKey.HomeSettings -> BiliPaiNavEntryContentRole.HOME_SETTINGS
@@ -102,25 +113,35 @@ internal fun resolveBiliPaiNavEntryContentRole(key: BiliPaiNavKey): BiliPaiNavEn
         BiliPaiNavKey.SpacePrivacySettings -> BiliPaiNavEntryContentRole.SPACE_PRIVACY_SETTINGS
         BiliPaiNavKey.LoginActivitySettings -> BiliPaiNavEntryContentRole.LOGIN_ACTIVITY_SETTINGS
         BiliPaiNavKey.MessageNotificationSettings -> BiliPaiNavEntryContentRole.MESSAGE_NOTIFICATION_SETTINGS
+        BiliPaiNavKey.CustomPushSettings -> BiliPaiNavEntryContentRole.CUSTOM_PUSH_SETTINGS
         is BiliPaiNavKey.PluginsSettings -> BiliPaiNavEntryContentRole.PLUGINS_SETTINGS
+        is BiliPaiNavKey.BuiltinPluginSettings,
+        is BiliPaiNavKey.JsonPluginEditor,
+        BiliPaiNavKey.PluginSkinCatalog -> BiliPaiNavEntryContentRole.PLUGIN_CENTER_DETAIL
+        BiliPaiNavKey.ContentFilterHistory -> BiliPaiNavEntryContentRole.CONTENT_FILTER_HISTORY
         is BiliPaiNavKey.JsPluginContent -> BiliPaiNavEntryContentRole.JS_PLUGIN_CONTENT
         is BiliPaiNavKey.ExternalMedia -> BiliPaiNavEntryContentRole.EXTERNAL_MEDIA
         BiliPaiNavKey.BottomBarSettings -> BiliPaiNavEntryContentRole.BOTTOM_BAR_SETTINGS
         BiliPaiNavKey.SettingsShare -> BiliPaiNavEntryContentRole.SETTINGS_SHARE
         BiliPaiNavKey.WebDavBackup -> BiliPaiNavEntryContentRole.WEB_DAV_BACKUP
         BiliPaiNavKey.TipsSettings -> BiliPaiNavEntryContentRole.TIPS_SETTINGS
+        BiliPaiNavKey.KeyboardShortcutsSettings -> BiliPaiNavEntryContentRole.KEYBOARD_SHORTCUTS_SETTINGS
+        BiliPaiNavKey.GamepadControlSettings -> BiliPaiNavEntryContentRole.GAMEPAD_CONTROL_SETTINGS
         BiliPaiNavKey.Profile -> BiliPaiNavEntryContentRole.PROFILE
         BiliPaiNavKey.ProfileAccountEdit -> BiliPaiNavEntryContentRole.PROFILE
         is BiliPaiNavKey.AccountLedger -> BiliPaiNavEntryContentRole.ACCOUNT_LEDGER
         is BiliPaiNavKey.VideoDetail -> BiliPaiNavEntryContentRole.VIDEO_DETAIL
         is BiliPaiNavKey.AicuQuery -> BiliPaiNavEntryContentRole.AICU_QUERY
+        BiliPaiNavKey.PersonalRecap -> BiliPaiNavEntryContentRole.PERSONAL_RECAP
+        is BiliPaiNavKey.PersonalRecapUps -> BiliPaiNavEntryContentRole.PERSONAL_RECAP_UPS
         BiliPaiNavKey.History -> BiliPaiNavEntryContentRole.HISTORY
         is BiliPaiNavKey.HistorySearch -> BiliPaiNavEntryContentRole.HISTORY
-        BiliPaiNavKey.Favorite -> BiliPaiNavEntryContentRole.FAVORITE
+        BiliPaiNavKey.Favorite,
+        is BiliPaiNavKey.FavoritePgc -> BiliPaiNavEntryContentRole.FAVORITE
         BiliPaiNavKey.FavoriteSubscribed -> BiliPaiNavEntryContentRole.FAVORITE
+        BiliPaiNavKey.Subscriptions -> BiliPaiNavEntryContentRole.SUBSCRIPTIONS
         is BiliPaiNavKey.FavoriteSearch -> BiliPaiNavEntryContentRole.FAVORITE
-        is BiliPaiNavKey.LikedVideos,
-        BiliPaiNavKey.LikedVideos -> BiliPaiNavEntryContentRole.LIKED_VIDEOS
+        is BiliPaiNavKey.LikedVideos -> BiliPaiNavEntryContentRole.LIKED_VIDEOS
         BiliPaiNavKey.WatchLater -> BiliPaiNavEntryContentRole.WATCH_LATER
         is BiliPaiNavKey.WatchLaterSearch -> BiliPaiNavEntryContentRole.WATCH_LATER
         BiliPaiNavKey.Onboarding -> BiliPaiNavEntryContentRole.ONBOARDING

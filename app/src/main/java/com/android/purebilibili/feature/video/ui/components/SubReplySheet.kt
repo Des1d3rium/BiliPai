@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.CommentWindowNavigation
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -43,6 +45,8 @@ fun SubReplySheet(
     onTimestampClick: ((Long) -> Unit)? = null,
     onImagePreview: ((List<String>, Int, ImagePreviewSourceAnchor?, ImagePreviewTextContent?) -> Unit)? = null,
     onReplyClick: ((ReplyItem) -> Unit)? = null,
+    onConversationClick: ((ReplyItem) -> Unit)? = null,
+    onConversationBack: (() -> Unit)? = null,
     // [新增] 删除评论相关
     currentMid: Long = 0,
     onDissolveStart: ((Long) -> Unit)? = null,
@@ -55,12 +59,16 @@ fun SubReplySheet(
     onUrlClick: ((String) -> Unit)? = null,
     showIdentityDecorations: Boolean = true,
     onAvatarClick: ((String) -> Unit)? = null,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
     onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
+    sheetSurfaceModifier: Modifier = Modifier,
 ) {
     if (state.visible) {
         val rootReply = state.rootReply
         val backState = rememberNavigationEventState(NavigationEventInfo.None)
-        val transition = backState.transitionState as? NavigationEventTransitionState.InProgress
+        val transition = (backState.transitionState as? NavigationEventTransitionState.InProgress)
+            .takeIf { com.android.purebilibili.core.ui.LocalPredictiveBackGestureEnabled.current }
         val backProgress by animateFloatAsState(
             targetValue = transition?.latestEvent?.progress ?: 0f,
             animationSpec = if (transition != null) snap() else tween(180),
@@ -68,7 +76,7 @@ fun SubReplySheet(
         )
         val threadDrag = rememberCommentThreadDrag(
             visible = state.visible,
-            rootReplyId = rootReply?.rpid,
+            rootReplyId = state.threadRootId.takeIf { it > 0L },
             onDismiss = onDismiss,
         )
         val coveredBlurProgress = resolveCommentThreadCoveredBlurProgress(
@@ -83,6 +91,7 @@ fun SubReplySheet(
             }
         }
         val panelColor = rememberVideoCommentAppearance().panelColor
+        val useMiuixSheet = LocalAppUiStyle.current == AppUiStyle.MIUIX
         com.android.purebilibili.core.ui.AppModalBottomSheet(
             onDismissRequest = onDismiss,
             dismissOnBackPress = false,
@@ -90,10 +99,13 @@ fun SubReplySheet(
             containerColor = panelColor,
             // 底部安全区由评论面板统一绘制，保留共享弹层与原生材质默认行为。
             windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top),
-            sheetSurfaceModifier = Modifier
+            // Miuix WindowBottomSheet 内部按 wrapContentHeight + heightIn(max = windowHeight - topInset) 贴底排版；
+            // 若在外层 modifier 施加 fillMaxHeight，会把受限面板在全屏高度内垂直居中，导致顶部侵占状态栏且底部露出半个状态栏高度。
+            sheetSurfaceModifier = sheetSurfaceModifier
+                .then(if (useMiuixSheet) Modifier.fillMaxHeight(maxHeightFraction) else Modifier)
                 .background(panelColor)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-            modifier = Modifier.fillMaxHeight(maxHeightFraction)
+            modifier = (if (useMiuixSheet) Modifier else Modifier.fillMaxHeight(maxHeightFraction))
                 .then(threadDrag.containerModifier)
                 .graphicsLayer {
                     translationY = threadDrag.offsetPx.value +
@@ -107,11 +119,11 @@ fun SubReplySheet(
                     isBackEnabled = true,
                     onBackCompleted = onDismiss,
                 )
-                if (rootReply == null) {
+                if (rootReply == null && state.items.isEmpty()) {
                     SubReplyInitialContent(
                         isLoading = state.isLoading,
                         error = state.error,
-                        onRetry = onLoadMore,
+                        onRetry = onRefresh,
                         onDismiss = onDismiss,
                     )
                 } else {
@@ -137,6 +149,10 @@ fun SubReplySheet(
                     showUpFlag = showUpFlag,
                     onImagePreview = onImagePreview,
                     onReplyClick = onReplyClick,
+                    onConversationClick = onConversationClick,
+                    onConversationBack = onConversationBack,
+                    isConversationMode = state.conversationAnchor != null,
+                    conversationAnchorId = state.conversationAnchor?.rpid ?: 0L,
                     // [新增] 消散动画相关
                     dissolvingIds = state.dissolvingIds,
                     currentMid = currentMid,
@@ -149,6 +165,8 @@ fun SubReplySheet(
                     onUrlClick = onUrlClick,
                     showIdentityDecorations = showIdentityDecorations,
                     onAvatarClick = onAvatarClick,
+                    pinnedReplyIds = pinnedReplyIds,
+                    menuCallbacks = menuCallbacks,
                     targetReplyId = state.targetReplyId
                 )
                 }

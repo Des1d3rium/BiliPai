@@ -31,7 +31,10 @@ sealed class ScreenRoutes(val route: String) {
             "aicu?uid=${uid?.takeIf { it > 0 } ?: 0}&category=${URLEncoder.encode(category, StandardCharsets.UTF_8.name())}"
     }
     object History : ScreenRoutes("history")
+    object PersonalRecap : ScreenRoutes("personal_recap")
     object Favorite : ScreenRoutes("favorite")
+    object FavoriteSubscribed : ScreenRoutes("favorite_subscribed")
+    object Subscriptions : ScreenRoutes("subscriptions")
     object LikedVideos : ScreenRoutes("liked_videos") {
         fun createRoute(
             mid: Long = 0L,
@@ -141,6 +144,7 @@ sealed class ScreenRoutes(val route: String) {
     object LoginActivitySettings : ScreenRoutes("login_activity_settings")
     object PermissionSettings : ScreenRoutes("permission_settings")  //  权限管理
     object MessageNotificationSettings : ScreenRoutes("message_notification_settings")
+    object CustomPushSettings : ScreenRoutes("custom_push_settings")
     object PluginsSettings : ScreenRoutes("plugins_settings?importUrl={importUrl}") {  //  插件中心
         fun createRoute(importUrl: String? = null): String {
             if (importUrl.isNullOrBlank()) return "plugins_settings"
@@ -161,6 +165,8 @@ sealed class ScreenRoutes(val route: String) {
     object SettingsShare : ScreenRoutes("settings_share")
     object WebDavBackup : ScreenRoutes("webdav_backup") // WebDAV 备份中心
     object TipsSettings : ScreenRoutes("tips_settings") // [Feature] 小贴士 & 隐藏操作
+    object KeyboardShortcutsSettings : ScreenRoutes("keyboard_shortcuts_settings") // [Feature] 键盘快捷键帮助
+    object GamepadControlSettings : ScreenRoutes("gamepad_control_settings") // [Feature] 手柄控制设置
     //  [新增] 更多外观设置子页面
 
     object IconSettings : ScreenRoutes("icon_settings")  // 图标设置
@@ -211,9 +217,10 @@ sealed class ScreenRoutes(val route: String) {
     
     //  [新增] 音频模式页面
     object AudioMode : ScreenRoutes("audio_mode") {
-        fun createRoute(bvid: String = "", cid: Long = 0L): String {
+        fun createRoute(bvid: String = "", cid: Long = 0L, resumePositionMs: Long = 0L): String {
             if (bvid.isBlank()) return route
-            return "audio_mode?bvid=$bvid&cid=$cid"
+            val resumeQuery = if (resumePositionMs > 0L) "&resumePositionMs=$resumePositionMs" else ""
+            return "audio_mode?bvid=$bvid&cid=$cid$resumeQuery"
         }
     }
     

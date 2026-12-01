@@ -31,7 +31,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppPullRefreshLoadingIndicator
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
+import com.android.purebilibili.core.plugin.skin.LocalUiSkinState
+import com.android.purebilibili.core.plugin.skin.UiSkinAnimatedAsset
+import com.android.purebilibili.core.plugin.skin.UiSkinSurface
+import com.android.purebilibili.core.plugin.skin.assetPath
 import com.android.purebilibili.feature.home.resolvePullRefreshHintText
+import coil3.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
+import java.io.File
 
 /**
  * Renderer kind for [HomeRefreshIndicator]. iOS keeps its Cupertino spinner with
@@ -53,12 +60,12 @@ fun Md3ScreenshotRefreshIndicator(
         isRefreshing = isRefreshing,
         isStateAnimating = state.isAnimating
     )
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (progress > 0.08f || isRefreshing) 1f else 0f,
         animationSpec = md3RefreshAlphaMotionSpec(),
         label = "md3_screenshot_pull_alpha"
     )
-    val indicatorScale by animateFloatAsState(
+    val indicatorScaleState = animateFloatAsState(
         targetValue = when {
             isRefreshing -> 1f
             progress >= 1f && !state.isAnimating -> 1.04f
@@ -74,9 +81,10 @@ fun Md3ScreenshotRefreshIndicator(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                this.alpha = alpha
-                scaleX = indicatorScale
-                scaleY = indicatorScale
+                this.alpha = alphaState.value
+                val scale = indicatorScaleState.value
+                scaleX = scale
+                scaleY = scale
             },
         contentAlignment = Alignment.Center
     ) {
@@ -85,10 +93,28 @@ fun Md3ScreenshotRefreshIndicator(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            val uiSkinState = LocalUiSkinState.current
+            val skinLoadingAnim = uiSkinState.assetPath(UiSkinSurface.LOADING_INDICATOR) { it.loadingAnimation ?: it.loadingFrame }
+            val skinLoadingFrame = uiSkinState.assetPath(UiSkinSurface.LOADING_INDICATOR) { it.loadingFrame ?: it.loadingAnimation }
             if (isRefreshing) {
-                // Official M3 morphing LoadingIndicator (dynamic primary).
-                AdaptiveLoadingIndicator(
-                    color = AppContentColors.accent(),
+                if (skinLoadingAnim != null) {
+                    UiSkinAnimatedAsset(
+                        path = skinLoadingAnim,
+                        size = 42.dp,
+                        contentDescription = "正在刷新",
+                    )
+                } else {
+                    // Official M3 morphing LoadingIndicator (dynamic primary).
+                    AdaptiveLoadingIndicator(
+                        color = AppContentColors.accent(),
+                    )
+                }
+            } else if (skinLoadingFrame != null && !skinLoadingFrame.endsWith(".json", ignoreCase = true)) {
+                AsyncImage(
+                    model = File(skinLoadingFrame),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(38.dp),
                 )
             } else {
                 Box(
@@ -148,21 +174,21 @@ fun HomeRefreshIndicator(
     )
 
     //  箭头只表达阈值状态，使用高阻尼避免松手前后出现夸张回弹。
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (isOverThreshold) 180f else 0f,
         animationSpec = iosRefreshArrowMotionSpec(),
         label = "arrow_rotation"
     )
 
     //  透明度动画
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (progress > 0.1f || isRefreshing) 1f else 0f,
         animationSpec = iosRefreshAlphaMotionSpec(),
         label = "alpha"
     )
 
     //  缩放跟随手势强度，阈值态只做轻强调，不制造果冻感。
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = when {
             isRefreshing -> 1f
             isOverThreshold -> 1.03f
@@ -176,7 +202,8 @@ fun HomeRefreshIndicator(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                this.alpha = alpha
+                this.alpha = alphaState.value
+                val scale = scaleState.value
                 this.scaleX = scale
                 this.scaleY = scale
             },
@@ -189,17 +216,37 @@ fun HomeRefreshIndicator(
                 .fillMaxWidth()
                 .padding(vertical = AppSpacingTokens.Medium)
         ) {
+            val uiSkinState = LocalUiSkinState.current
+            val skinLoadingAnim = uiSkinState.assetPath(UiSkinSurface.LOADING_INDICATOR) { it.loadingAnimation ?: it.loadingFrame }
+            val skinLoadingFrame = uiSkinState.assetPath(UiSkinSurface.LOADING_INDICATOR) { it.loadingFrame ?: it.loadingAnimation }
             if (isRefreshing) {
-                AppPullRefreshLoadingIndicator()
+                if (skinLoadingAnim != null) {
+                    UiSkinAnimatedAsset(
+                        path = skinLoadingAnim,
+                        size = 34.dp,
+                        contentDescription = "正在刷新",
+                    )
+                } else {
+                    AppPullRefreshLoadingIndicator()
+                }
             } else if (progress > 0.1f) {
-                //  箭头图标（旋转表示状态变化）
-                AppText(
-                    text = "↓",
-                    fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                    fontWeight = FontWeight.Bold,
-                    color = AppContentColors.accent(),
-                    modifier = Modifier.rotate(arrowRotation)
-                )
+                if (skinLoadingFrame != null && !skinLoadingFrame.endsWith(".json", ignoreCase = true)) {
+                    AsyncImage(
+                        model = File(skinLoadingFrame),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(30.dp),
+                    )
+                } else {
+                    //  箭头图标（旋转表示状态变化）
+                    AppText(
+                        text = "↓",
+                        fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                        color = AppContentColors.accent(),
+                        modifier = Modifier.graphicsLayer { rotationZ = arrowRotationState.value }
+                    )
+                }
             }
 
             if (hintText.isNotEmpty()) {

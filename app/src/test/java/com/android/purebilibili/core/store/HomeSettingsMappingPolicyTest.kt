@@ -18,21 +18,42 @@ import kotlin.test.assertTrue
 class HomeSettingsMappingPolicyTest {
 
     @Test
+    fun oldWideColumnPreferenceSeedsBothOrientationsWithoutOverridingNewPortraitChoice() {
+        val wide = intPreferencesKey("grid_column_count")
+        val portrait = intPreferencesKey("grid_column_count_wide_portrait")
+        val prefs = mutablePreferencesOf(wide to 4)
+        val inherited = mapHomeSettingsFromPreferences(prefs)
+        assertEquals(4, inherited.gridColumnCount)
+        assertEquals(4, inherited.gridColumnCountWidePortrait)
+
+        prefs[portrait] = 3
+        val separate = mapHomeSettingsFromPreferences(prefs)
+        assertEquals(4, separate.gridColumnCount)
+        assertEquals(3, separate.gridColumnCountWidePortrait)
+
+        // 自动是独立选择，不能误当成未设置而继续沿用横屏固定值。
+        prefs[portrait] = 0
+        val automaticPortrait = mapHomeSettingsFromPreferences(prefs)
+        assertEquals(4, automaticPortrait.gridColumnCount)
+        assertEquals(0, automaticPortrait.gridColumnCountWidePortrait)
+    }
+
+    @Test
     fun emptyPreferences_useExpectedRuntimeDefaults() {
         val prefs = mutablePreferencesOf()
 
         val result = mapHomeSettingsFromPreferences(prefs)
 
         assertEquals(0, result.displayMode)
-        assertTrue(result.isBottomBarFloating)
+        assertFalse(result.isBottomBarFloating)
         assertEquals(0, result.bottomBarLabelMode)
         assertEquals(SettingsManager.TopTabLabelMode.TEXT_ONLY, result.topTabLabelMode)
         assertFalse(result.partitionSideRailOnRight)
         assertFalse(result.hideTopTabs)
         assertEquals(HomeTopRightAction.SETTINGS, result.homeTopRightAction)
         assertEquals(HomeTopLayoutOrder.SEARCH_THEN_TABS, result.homeTopLayoutOrder)
-        assertTrue(result.isHeaderBlurEnabled)
-        assertEquals(HomeHeaderBlurMode.FOLLOW_PRESET, result.headerBlurMode)
+        assertFalse(result.isHeaderBlurEnabled)
+        assertEquals(HomeHeaderBlurMode.ALWAYS_OFF, result.headerBlurMode)
         assertEquals(HomeHeaderCollapseMode.BOTH, result.homeHeaderCollapseMode)
         assertEquals(HomeBarHideType.SYNC, result.homeBarHideType)
         assertEquals(
@@ -49,8 +70,8 @@ class HomeSettingsMappingPolicyTest {
         assertFalse(result.listScopedSearchEnabled)
         assertEquals(BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP, result.bottomBarSearchAutoExpandMode)
         assertEquals(BottomBarSearchLayoutMode.FULL_DOCK, result.bottomBarSearchLayoutMode)
-        assertTrue(result.androidNativeLiquidGlassEnabled)
-        assertTrue(result.isLiquidGlassEnabled)
+        assertFalse(result.androidNativeLiquidGlassEnabled)
+        assertFalse(result.isLiquidGlassEnabled)
         assertEquals(LiquidGlassStyle.SUKISU, result.liquidGlassStyle)
         assertEquals(LiquidGlassMode.BALANCED, result.liquidGlassMode)
         assertEquals(0.52f, result.liquidGlassStrength)
@@ -64,7 +85,8 @@ class HomeSettingsMappingPolicyTest {
         assertTrue(result.pinchToChangeGridColumnsEnabled)
         assertEquals(HomeFeedCardWidthPreset.AUTO, result.homeFeedCardWidthPreset)
         assertFalse(result.cardAnimationEnabled)
-        assertTrue(result.cardTransitionEnabled)
+        assertFalse(result.cardTransitionEnabled)
+        assertEquals(CardRemovalDissolveMode.STANDARD, result.cardRemovalDissolveMode)
         assertEquals(VideoSharedTransitionSpeed.STANDARD, result.videoSharedTransitionSpeed)
         assertEquals(
             VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS,
@@ -72,16 +94,37 @@ class HomeSettingsMappingPolicyTest {
         )
         assertFalse(result.smartVisualGuardEnabled)
         assertFalse(result.compactVideoStatsOnCover)
-        assertEquals(HomeFeedCardStyle.BILIPAI, result.homeFeedCardStyle)
+        assertEquals(HomeFeedCardStyle.CURRENT, result.homeFeedCardStyle)
         assertEquals(HomeDurationStyle.OUTSIDE_COVER, result.homeDurationStyle)
-        assertEquals(HomeWallpaperEffectMode.SOFT_BLUR, result.homeWallpaperEffectMode)
-        assertEquals(HomeWallpaperEffectScope.HOME_ONLY, result.homeWallpaperEffectScope)
+        assertEquals(HomeWallpaperEffectMode.OFF, result.homeWallpaperEffectMode)
+        assertEquals(HomeWallpaperEffectScope.GLOBAL, result.homeWallpaperEffectScope)
         assertFalse(result.lowQualityHomeCoverInDataSaver)
         assertFalse(result.showHomeUpBadges)
         assertFalse(result.showHomeUpAvatars)
         assertTrue(result.showHomePublishTime)
         assertFalse(result.easterEggEnabled)
         assertFalse(result.crashTrackingConsentShown)
+    }
+
+    @Test
+    fun savedVisualEffectsRemainOptIn() {
+        val result = mapHomeSettingsFromPreferences(
+            mutablePreferencesOf(
+                booleanPreferencesKey("bottom_bar_floating") to true,
+                booleanPreferencesKey("header_blur_enabled") to true,
+                booleanPreferencesKey("card_transition_enabled") to true,
+                booleanPreferencesKey("card_removal_dissolve_enabled") to false,
+                booleanPreferencesKey("android_native_liquid_glass_enabled") to true,
+                booleanPreferencesKey("home_hero_carousel_enabled") to true,
+            )
+        )
+
+        assertTrue(result.isBottomBarFloating)
+        assertTrue(result.isHeaderBlurEnabled)
+        assertTrue(result.cardTransitionEnabled)
+        assertEquals(CardRemovalDissolveMode.OFF, result.cardRemovalDissolveMode)
+        assertTrue(result.androidNativeLiquidGlassEnabled)
+        assertTrue(result.homeHeroCarouselEnabled)
     }
 
     @Test
@@ -122,6 +165,7 @@ class HomeSettingsMappingPolicyTest {
             intPreferencesKey("home_feed_card_style") to HomeFeedCardStyle.OFFICIAL.value,
             booleanPreferencesKey("card_animation_enabled") to true,
             booleanPreferencesKey("card_transition_enabled") to false,
+            booleanPreferencesKey("card_removal_dissolve_quick") to true,
             intPreferencesKey("video_shared_transition_speed") to VideoSharedTransitionSpeed.CUSTOM.value,
             intPreferencesKey("video_shared_transition_custom_duration_millis") to 620,
             booleanPreferencesKey("smart_visual_guard_enabled") to false,
@@ -178,6 +222,7 @@ class HomeSettingsMappingPolicyTest {
         assertEquals(HomeFeedCardWidthPreset.WIDE, result.homeFeedCardWidthPreset)
         assertTrue(result.cardAnimationEnabled)
         assertFalse(result.cardTransitionEnabled)
+        assertEquals(CardRemovalDissolveMode.QUICK, result.cardRemovalDissolveMode)
         assertEquals(VideoSharedTransitionSpeed.CUSTOM, result.videoSharedTransitionSpeed)
         assertEquals(620, result.videoSharedTransitionCustomDurationMillis)
         assertFalse(result.smartVisualGuardEnabled)
@@ -514,7 +559,7 @@ class HomeSettingsMappingPolicyTest {
         )
 
         assertEquals(HomeDurationStyle.OVERLAY_TEXT_ONLY, explicit.homeDurationStyle)
-        assertEquals(HomeFeedCardStyle.BILIPAI, explicit.homeFeedCardStyle)
+        assertEquals(HomeFeedCardStyle.CURRENT, explicit.homeFeedCardStyle)
     }
 
     @Test

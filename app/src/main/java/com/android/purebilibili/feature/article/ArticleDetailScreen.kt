@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.article
 
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -7,7 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.android.purebilibili.core.ui.blur.hazeSourceCompat
 import com.android.purebilibili.core.ui.wallpaper.sharedGlobalWallpaperBackground
+import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -75,7 +77,12 @@ import com.android.purebilibili.feature.dynamic.components.isImagePreviewSourceH
 import com.android.purebilibili.feature.dynamic.components.prepareImagePreviewSourceTransition
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import com.android.purebilibili.core.ui.components.appDesktopFocusableItemVisuals
+import com.android.purebilibili.feature.web.PublicWebLinkText
 
 private const val ARTICLE_BANNER_CORNER_RADIUS_DP = 20f
 private const val ARTICLE_BODY_IMAGE_CORNER_RADIUS_DP = 18f
@@ -120,8 +127,11 @@ fun ArticleDetailScreen(
     }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.AppNavigationSettings())
     val bottomBarMode = navigationSettings.bottomBarVisibilityMode
     val autoHideBottomBar = bottomBarMode == com.android.purebilibili.core.store.SettingsManager.BottomBarVisibilityMode.SCROLL_HIDE
+    val compactBottomBar = chromeConfig.liquidGlassEnabled &&
+        bottomBarMode == com.android.purebilibili.core.store.SettingsManager.BottomBarVisibilityMode.ALWAYS_VISIBLE &&
+        com.android.purebilibili.feature.settings.rememberSettingsHomeConfiguration().linkedDockMergeOnScrollEnabled
     var bottomBarScrollVisible by remember(articleId) { mutableStateOf(true) }
-    LaunchedEffect(bottomBarMode) { bottomBarScrollVisible = true }
+    LaunchedEffect(bottomBarMode, compactBottomBar) { bottomBarScrollVisible = true }
     val bottomBarEnabled = bottomBarMode != com.android.purebilibili.core.store.SettingsManager.BottomBarVisibilityMode.ALWAYS_HIDDEN
     val bottomBarVisible = bottomBarEnabled && (!autoHideBottomBar || bottomBarScrollVisible)
     // 背景只录制正文视口；底栏保持兄弟层，避免玻璃和磨砂采样到自身。
@@ -147,6 +157,7 @@ fun ArticleDetailScreen(
     val comments: com.android.purebilibili.feature.dynamic.DynamicViewModel =
         androidx.lifecycle.viewmodel.compose.viewModel(key = "article-comments:$articleId")
     val articleSubReplyState by comments.subReplyState.collectAsStateWithLifecycle()
+    var subReplyCoveredBlurProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val showArticleInteractionBar = bottomBarVisible && !articleSubReplyState.visible
     var commentJumpToken by rememberSaveable(articleId, openCommentRootRpid, openCommentTargetRpid) {
         mutableIntStateOf(if (openCommentRootRpid > 0L || openCommentTargetRpid > 0L) 1 else 0)
@@ -206,17 +217,31 @@ fun ArticleDetailScreen(
         onBack(sharedReturnReady)
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.android.purebilibili.feature.share.LocalReplyShareContext provides
+            com.android.purebilibili.feature.share.articleReplyShareContext(
+                articleId = articleId,
+                title = screenTitle,
+                cover = (uiState as? ArticleDetailUiState.Success)?.article?.bannerUrl.orEmpty(),
+            ),
+    ) {
     AppScaffold(
-        modifier = modifier,
+        modifier = modifier.commentThreadNavigationBlur {
+            if (articleSubReplyState.visible) subReplyCoveredBlurProgress else 0f
+        },
         blurContentReady = uiState !is ArticleDetailUiState.Loading,
         bottomBar = {
             (uiState as? ArticleDetailUiState.Success)?.article?.let { article ->
                 ArticleInteractionBar(
                     article = article, comments = comments,
+                    onLinkClick = onLinkClick,
                     onCommentClick = { commentJumpToken++ }, onUserClick = onUserClick,
+                    onCoveredBlurProgressChange = { subReplyCoveredBlurProgress = it },
                     openCommentRootRpid = openCommentRootRpid,
                     openCommentTargetRpid = openCommentTargetRpid,
                     visible = showArticleInteractionBar,
+                    mergeOnScroll = autoHideBottomBar && !articleSubReplyState.visible,
+                    compact = if (compactBottomBar) !bottomBarScrollVisible else null,
                     backdrop = bottomBarBackdrop?.backdrop,
                     hazeState = bottomBarHaze,
                 )
@@ -311,6 +336,7 @@ fun ArticleDetailScreen(
                         readingPreferences = readingPreferences,
                         readFromStartToken = readFromStartToken,
                         autoHideBottomBar = autoHideBottomBar,
+                        compactBottomBar = compactBottomBar,
                         bottomBarVisible = bottomBarVisible,
                         onBottomBarVisibilityChange = { bottomBarScrollVisible = it },
                         commentEntry = (openCommentRootRpid > 0L || openCommentTargetRpid > 0L) && !bodyReadingRequested,
@@ -326,6 +352,61 @@ fun ArticleDetailScreen(
                 }
             }
         }
+        }
+    }
+    }
+}
+
+@Composable
+private fun ArticleAuthorByline(
+    article: ArticleDetailUiModel,
+    onUserClick: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) = NavigationControlMotionGroup {
+    val target = article.authorMid.takeIf { it > 0L }?.let { BiliPaiNavKey.Space(it) }
+    val openAuthor = { onUserClick(article.authorMid) }
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        if (article.authorFace.isNotBlank()) {
+            val avatar = rememberSystemWindowNavigationControl(target, CircleShape, openAuthor)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .then(avatar.modifier)
+                    .appDesktopFocusableItemVisuals(enabled = target != null)
+                    .clickable(enabled = target != null, role = Role.Button, onClick = avatar.onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = article.authorFace,
+                    contentDescription = article.authorName,
+                    modifier = Modifier.size(42.dp).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.padding(start = if (article.authorFace.isNotBlank()) 12.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (article.authorName.isNotBlank()) {
+                val name = rememberSystemWindowNavigationControl(
+                    target, AppShapes.container(ContainerLevel.Tag), openAuthor,
+                )
+                AppText(
+                    text = article.authorName,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = name.modifier.clickable(enabled = target != null, onClick = name.onClick),
+                    tapToCopyEnabled = target == null,
+                )
+            }
+            if (article.publishTime.isNotBlank()) {
+                AppText(
+                    text = article.publishTime,
+                    modifier = if (target != null) rememberSystemWindowControlNeighborModifier() else Modifier,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppContentColors.secondaryText(),
+                )
+            }
         }
     }
 }
@@ -345,6 +426,7 @@ private fun ArticleDetailContent(
     readingPreferences: ArticleReadingPreferences,
     readFromStartToken: Int,
     autoHideBottomBar: Boolean,
+    compactBottomBar: Boolean,
     bottomBarVisible: Boolean,
     onBottomBarVisibilityChange: (Boolean) -> Unit,
     commentEntry: Boolean,
@@ -462,14 +544,12 @@ private fun ArticleDetailContent(
     val bottomSafeAreaPadding = resolveArticleDetailBottomPadding(
         navigationBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     )
-    var bannerSourceRect by remember(article.bannerUrl) {
-        mutableStateOf<Rect?>(null)
-    }
+    val bannerSourceRect = com.android.purebilibili.feature.dynamic.components.rememberImagePreviewSourceRect()
     val bodyImageSourceRects = remember(article.blocks) {
-        mutableStateMapOf<Int, Rect>()
+        HashMap<Int, Rect>()
     }
     fun currentPreviewSourceRects(): Map<Int, Rect> = buildMap {
-        if (hasBannerImage) bannerSourceRect?.let { put(0, it) }
+        if (hasBannerImage) bannerSourceRect.value?.let { put(0, it) }
         var pageIndex = bodyImageIndexOffset
         article.blocks.forEachIndexed { blockIndex, block ->
             if (block is ArticleContentBlock.Image) {
@@ -481,12 +561,12 @@ private fun ArticleDetailContent(
     var imagePreviewRequest by remember(article.bannerUrl, article.blocks) {
         mutableStateOf<ArticleImagePreviewRequest?>(null)
     }
-    val bannerSourceHidden = isImagePreviewSourceHidden(bannerSourceRect)
+    val bannerSourceHidden = isImagePreviewSourceHidden(bannerSourceRect.value, article.bannerUrl)
     val baseBannerModifier = Modifier
         .fillMaxWidth()
         .clip(AppShapes.container(ContainerLevel.Floating))
         .onGloballyPositioned { coordinates ->
-            bannerSourceRect = coordinates.boundsInWindow()
+            bannerSourceRect.value = coordinates.boundsInWindow()
         }
         .alpha(if (bannerSourceHidden) 0f else 1f)
         .clickable(
@@ -494,11 +574,11 @@ private fun ArticleDetailContent(
             indication = null,
             enabled = previewImages.isNotEmpty(),
         ) {
-            prepareImagePreviewSourceTransition(bannerSourceRect)
+            prepareImagePreviewSourceTransition(bannerSourceRect.value, article.bannerUrl)
             imagePreviewRequest = ArticleImagePreviewRequest(
                 images = previewImages,
                 initialIndex = 0,
-                sourceRect = bannerSourceRect,
+                sourceRect = bannerSourceRect.value,
                 sourceRects = currentPreviewSourceRects(),
                 sourceCornerRadiusDp = ARTICLE_BANNER_CORNER_RADIUS_DP
             )
@@ -519,19 +599,19 @@ private fun ArticleDetailContent(
         onSharedReturnReadyChange(sharedReturnReady)
     }
 
-    val commentContent = rememberArticleCommentContent(article, comments, onUserClick) { images, index ->
+    val commentContent = rememberArticleCommentContent(article, comments, onUserClick, onLinkClick) { images, index ->
         imagePreviewRequest = ArticleImagePreviewRequest(images, index, null, emptyMap(), 0f)
     }
     val commentListState = rememberLazyListState()
     val bottomChromeOffset = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val bodyScrollConnection = com.android.purebilibili.core.ui.rememberBottomBarScrollHideConnection(
-        chromeScrollOffset = bottomChromeOffset, autoHideEnabled = autoHideBottomBar,
+        chromeScrollOffset = bottomChromeOffset, autoHideEnabled = autoHideBottomBar || compactBottomBar,
         isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < com.android.purebilibili.core.ui.BottomBarScrollHideTopRevealPx },
         isActivePage = true,
         onVisibilityIntent = { onBottomBarVisibilityChange(it == com.android.purebilibili.core.ui.BottomBarScrollHideIntent.SHOW) },
     )
     val commentScrollConnection = com.android.purebilibili.core.ui.rememberBottomBarScrollHideConnection(
-        chromeScrollOffset = bottomChromeOffset, autoHideEnabled = autoHideBottomBar,
+        chromeScrollOffset = bottomChromeOffset, autoHideEnabled = autoHideBottomBar || compactBottomBar,
         isAtTop = { commentListState.firstVisibleItemIndex == 0 && commentListState.firstVisibleItemScrollOffset < com.android.purebilibili.core.ui.BottomBarScrollHideTopRevealPx },
         isActivePage = true,
         onVisibilityIntent = { onBottomBarVisibilityChange(it == com.android.purebilibili.core.ui.BottomBarScrollHideIntent.SHOW) },
@@ -581,6 +661,7 @@ private fun ArticleDetailContent(
                 if (!article.bannerUrl.isNullOrBlank()) {
                     item {
                         AsyncImage(
+                            colorFilter = rememberContentImageDimFilter(),
                             model = article.bannerUrl,
                             contentDescription = article.title,
                             modifier = bannerModifier,
@@ -597,52 +678,7 @@ private fun ArticleDetailContent(
                             fontWeight = FontWeight.Bold
                         )
                         if (article.authorName.isNotBlank() || article.publishTime.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (article.authorFace.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .appDesktopFocusableItemVisuals(enabled = article.authorMid > 0)
-                                            .clickable(
-                                                enabled = article.authorMid > 0,
-                                                role = Role.Button,
-                                            ) {
-                                                if (article.authorMid > 0) onUserClick(article.authorMid)
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        AsyncImage(
-                                            model = article.authorFace,
-                                            contentDescription = article.authorName,
-                                            modifier = Modifier
-                                                .size(42.dp)
-                                                .clip(CircleShape),
-                                            contentScale = ContentScale.Crop,
-                                        )
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier.padding(start = if (article.authorFace.isNotBlank()) 12.dp else 0.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (article.authorName.isNotBlank()) {
-                                        AppText(
-                                            text = article.authorName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            modifier = Modifier.clickable(enabled = article.authorMid > 0) {
-                                                if (article.authorMid > 0) onUserClick(article.authorMid)
-                                            }
-                                        )
-                                    }
-                                    if (article.publishTime.isNotBlank()) {
-                                        AppText(
-                                            text = article.publishTime,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = AppContentColors.secondaryText()
-                                        )
-                                    }
-                                }
-                            }
+                            ArticleAuthorByline(article, onUserClick)
                         }
                         if (shouldShowArticleSummary(article.summary, article.blocks)) {
                             AppText(
@@ -663,7 +699,11 @@ private fun ArticleDetailContent(
                     }
                 }
 
-                itemsIndexed(article.blocks, key = { index, _ -> index }) { index, block ->
+                itemsIndexed(
+                    items = article.blocks,
+                    key = { index, block -> "${block::class.simpleName}_$index" },
+                    contentType = { _, block -> block::class },
+                ) { index, block ->
                     when (block) {
                         is ArticleContentBlock.Heading -> {
                             if (block.spans.isEmpty()) {
@@ -674,19 +714,33 @@ private fun ArticleDetailContent(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             } else {
-                                AppText(
-                                    text = buildArticleAnnotatedString(
+                                val text = remember(
+                                    block.spans,
+                                    articleTextColor,
+                                    headingStyle.fontSize,
+                                    articleLinkListener,
+                                    readingPreferences.fontScale,
+                                    articleBackground,
+                                ) {
+                                    buildArticleAnnotatedString(
                                         spans = block.spans,
                                         defaultColor = articleTextColor,
                                         baseFontSize = headingStyle.fontSize,
                                         linkListener = articleLinkListener,
                                         explicitFontScale = readingPreferences.fontScale,
                                         backgroundColor = articleBackground,
-                                    ),
-                                    style = headingStyle,
-                                    color = articleTextColor,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                    )
+                                }
+                                PublicWebLinkText(text) { previewModifier, onPreviewTextLayout ->
+                                    AppText(
+                                        text = text,
+                                        style = headingStyle,
+                                        color = articleTextColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = previewModifier,
+                                        onTextLayout = onPreviewTextLayout,
+                                    )
+                                }
                             }
                         }
 
@@ -698,18 +752,32 @@ private fun ArticleDetailContent(
                                     color = articleTextColor
                                 )
                             } else {
-                                AppText(
-                                    text = buildArticleAnnotatedString(
+                                val text = remember(
+                                    block.spans,
+                                    articleTextColor,
+                                    bodyStyle.fontSize,
+                                    articleLinkListener,
+                                    readingPreferences.fontScale,
+                                    articleBackground,
+                                ) {
+                                    buildArticleAnnotatedString(
                                         spans = block.spans,
                                         defaultColor = articleTextColor,
                                         baseFontSize = bodyStyle.fontSize,
                                         linkListener = articleLinkListener,
                                         explicitFontScale = readingPreferences.fontScale,
                                         backgroundColor = articleBackground,
-                                    ),
-                                    style = bodyStyle,
-                                    color = articleTextColor,
-                                )
+                                    )
+                                }
+                                PublicWebLinkText(text) { previewModifier, onPreviewTextLayout ->
+                                    AppText(
+                                        text = text,
+                                        style = bodyStyle,
+                                        color = articleTextColor,
+                                        modifier = previewModifier,
+                                        onTextLayout = onPreviewTextLayout,
+                                    )
+                                }
                             }
                         }
 
@@ -722,19 +790,23 @@ private fun ArticleDetailContent(
                                     modifier = Modifier.padding(start = 12.dp)
                                 )
                             } else {
-                                AppText(
-                                    text = buildArticleAnnotatedString(
-                                        spans = block.spans,
-                                        defaultColor = articleQuoteColor,
-                                        baseFontSize = bodyStyle.fontSize,
-                                        linkListener = articleLinkListener,
-                                        explicitFontScale = readingPreferences.fontScale,
-                                        backgroundColor = articleBackground,
-                                    ),
-                                    style = bodyStyle,
-                                    color = articleQuoteColor,
-                                    modifier = Modifier.padding(start = 12.dp)
+                                val text = buildArticleAnnotatedString(
+                                    spans = block.spans,
+                                    defaultColor = articleQuoteColor,
+                                    baseFontSize = bodyStyle.fontSize,
+                                    linkListener = articleLinkListener,
+                                    explicitFontScale = readingPreferences.fontScale,
+                                    backgroundColor = articleBackground,
                                 )
+                                PublicWebLinkText(text) { previewModifier, onPreviewTextLayout ->
+                                    AppText(
+                                        text = text,
+                                        style = bodyStyle,
+                                        color = articleQuoteColor,
+                                        modifier = Modifier.padding(start = 12.dp).then(previewModifier),
+                                        onTextLayout = onPreviewTextLayout,
+                                    )
+                                }
                             }
                         }
 
@@ -785,12 +857,13 @@ private fun ArticleDetailContent(
                         }
 
                         is ArticleContentBlock.Image -> {
-                            val sourceHidden = isImagePreviewSourceHidden(bodyImageSourceRects[index])
+                            val sourceHidden = isImagePreviewSourceHidden(bodyImageSourceRects[index], block.url)
                             val imageAspectRatio = resolveArticleImageAspectRatio(
                                 width = block.width,
                                 height = block.height
                             )
                             AsyncImage(
+                                colorFilter = rememberContentImageDimFilter(),
                                 model = block.url,
                                 contentDescription = "${article.title}-$index",
                                 modifier = Modifier
@@ -812,7 +885,7 @@ private fun ArticleDetailContent(
                                             blocks = article.blocks,
                                             tappedBlockIndex = index
                                         ) ?: return@clickable
-                                        prepareImagePreviewSourceTransition(bodyImageSourceRects[index])
+                                        prepareImagePreviewSourceTransition(bodyImageSourceRects[index], block.url)
                                         imagePreviewRequest = ArticleImagePreviewRequest(
                                             images = previewImages,
                                             initialIndex = payload.initialIndex + bodyImageIndexOffset,

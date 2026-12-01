@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.popup
 
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -8,14 +9,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.android.purebilibili.core.ui.components.AppGlassMenuPlacement
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
-import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToLong
 import kotlin.math.roundToInt
 import kotlin.math.sign
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal data class AppGlassPopupFrame(
@@ -52,17 +52,20 @@ internal object AppGlassPopupMotion {
     const val OpenSeconds = 0.45f
     const val ReturnSeconds = com.android.purebilibili.core.ui.AppGlassPopupMotionSpec.AnchoredReturnMillis / 1000f
     const val ShrinkSeconds = com.android.purebilibili.core.ui.AppGlassPopupMotionSpec.UnanchoredExitMillis / 1000f
-    private val easeOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
-    private val easeIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
-    private val glyphIn = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+    private val easeOut = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEaseOut
+    private val easeIn = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEaseIn
+    private val glyphIn = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEase
     private val easeInOut = AppMotionEasing.IosEaseInOut
 
-    private fun spring(t: Float, stiffness: Float, ratio: Float): Float {
-        val omega = sqrt(stiffness)
-        val damped = omega * sqrt(1f - ratio * ratio)
-        return 1f - exp(-ratio * omega * t) *
-            (cos(damped * t) + ratio * omega / damped * sin(damped * t))
-    }
+    private val openingSpring = FloatSpringSpec(dampingRatio = 0.754f, stiffness = 400f)
+    private val closingSpring = FloatSpringSpec(dampingRatio = 0.8f, stiffness = 165f)
+
+    private fun FloatSpringSpec.progress(seconds: Float): Float = getValueFromNanos(
+        playTimeNanos = (seconds * 1_000f).roundToLong() * 1_000_000L,
+        initialValue = 0f,
+        targetValue = 1f,
+        initialVelocity = 0f,
+    )
 
     private fun cornerBlend(time: Float, start: Float, end: Float): Float {
         val t = ((time - start) / (end - start)).coerceIn(0f, 1f)
@@ -92,7 +95,7 @@ internal object AppGlassPopupMotion {
         if (card.isEmpty || time >= OpenSeconds) return AppGlassPopupFrame(card,
             radius.coerceIn(0f, max(0f, card.minDimension / 2f)), 1f, 1f, 0f)
         val t = time.coerceAtLeast(0f)
-        val progress = spring(t, 400f, 0.754f)
+        val progress = openingSpring.progress(t)
         val reveal = progress.coerceIn(0f, 1f)
         if (anchor.isEmpty) {
             val scale = 0.9f + 0.1f * progress
@@ -207,7 +210,7 @@ internal object AppGlassPopupMotion {
         }
         val t = time.coerceAtLeast(0f)
         val ringing = 1f - easeIn.transform(((t - 0.4f) / 0.1f).coerceIn(0f, 1f))
-        val progress = 1f + (spring(t, 165f, 0.8f) - 1f) * ringing
+        val progress = 1f + (closingSpring.progress(t) - 1f) * ringing
         val from = start.rect
         val away = (from.center.y - anchor.center.y).sign
         val dip = min(0.21f * kotlin.math.abs(from.center.y - anchor.center.y), 22f * density) * pulse(t, 0.072f, 2.4f)
@@ -298,3 +301,59 @@ internal fun resolveAppGlassPopupPosition(
 
 internal fun resolveGlassMenuInitialScroll(item: Rect, viewportHeight: Int, maxScroll: Int): Int =
     (item.center.y - viewportHeight / 2f).roundToInt().coerceIn(0, maxScroll.coerceAtLeast(0))
+
+/** 手势直接驱动完整收拢进度；确认后将当前几何与材质交给原有回收动画。 */
+internal fun popupPredictiveBackFrame(
+    frame: AppGlassPopupFrame,
+    progress: Float,
+    density: Float,
+    anchor: Rect,
+    sourceControl: Boolean,
+): AppGlassPopupFrame {
+    if (progress <= 0f || frame.rect.isEmpty) return frame
+    val fraction = progress.coerceIn(0f, 1f)
+    val remaining = 1f - fraction
+    if (anchor.isEmpty) {
+        val scale = 1f - 0.2f * fraction
+        val half = frame.rect.size * (scale / 2f)
+        return frame.copy(
+            rect = Rect(frame.rect.center - Offset(half.width, half.height),
+                frame.rect.center + Offset(half.width, half.height)),
+            radius = frame.radius * scale,
+            contentScale = frame.contentScale * scale,
+            contentAlpha = frame.contentAlpha * remaining,
+            contentBlur = frame.contentBlur + 8f * density * fraction,
+            surfaceAlpha = frame.surfaceAlpha * remaining,
+            surfaceBlend = frame.surfaceBlend * remaining,
+            sourceAlpha = frame.sourceAlpha * remaining,
+            materialProgress = frame.materialProgress * remaining,
+        )
+    }
+    fun blend(from: Float, to: Float) = from + (to - from) * fraction
+    fun bounds(from: Rect, to: Rect) = Rect(
+        from.topLeft + (to.topLeft - from.topLeft) * fraction,
+        from.bottomRight + (to.bottomRight - from.bottomRight) * fraction,
+    )
+    val diameter = anchor.minDimension * 0.41f
+    val half = Offset(diameter / 2f, diameter / 2f)
+    val body = bounds(frame.rect, Rect(anchor.center - half, anchor.center + half))
+    val sourceStart = frame.sourceRect ?: run {
+        val center = anchor.center + (frame.rect.center - anchor.center) * 0.25f
+        val sourceHalf = Offset(anchor.width, anchor.height) * 0.125f
+        Rect(center - sourceHalf, center + sourceHalf)
+    }
+    return frame.copy(
+        rect = body,
+        radius = body.minDimension / 2f * blend(popupCornerRoundness(frame), 1f),
+        contentScale = blend(frame.contentScale, frame.contentScale * diameter / frame.rect.width),
+        contentAlpha = frame.contentAlpha * remaining,
+        contentBlur = frame.contentBlur + 8f * density * fraction,
+        surfaceAlpha = frame.surfaceAlpha * remaining,
+        sourceRect = if (sourceControl) bounds(sourceStart, anchor) else null,
+        sourceAlpha = if (sourceControl) blend(frame.sourceAlpha, 1f) else 0f,
+        sourceBlur = frame.sourceBlur * remaining,
+        surfaceBlend = frame.surfaceBlend * remaining,
+        materialProgress = frame.materialProgress * remaining,
+        lensProgress = frame.lensProgress?.times(remaining),
+    )
+}

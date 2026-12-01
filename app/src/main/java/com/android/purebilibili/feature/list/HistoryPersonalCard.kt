@@ -11,7 +11,7 @@ import coil3.request.crossfade
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,7 +44,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -72,7 +72,6 @@ import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.rememberNativeVideoCardSnapshotController
 import com.android.purebilibili.core.ui.transition.resolveVideoCardSharedTransitionMotionSpec
 import com.android.purebilibili.core.ui.transition.shouldUseVideoCardShellSharedBounds
-import com.android.purebilibili.core.ui.transition.videoCardShellSharedBoundsOrEmpty
 import com.android.purebilibili.core.ui.transition.withMeasuredCoverDecodeSize
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.util.FormatUtils
@@ -80,6 +79,7 @@ import com.android.purebilibili.data.model.response.HistoryBusiness
 import com.android.purebilibili.data.model.response.HistoryItem
 import com.android.purebilibili.feature.home.components.cards.resolveVideoCardCoverOverlayTextShadow
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoCardFrame
+import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
 import com.android.purebilibili.feature.personal.PersonalCardSelectMask
 
 internal fun resolveHistoryKindLabel(business: HistoryBusiness): String = when (business) {
@@ -103,13 +103,16 @@ internal fun HistoryPersonalCardSkeleton(
     blockColor: (() -> Color)? = null,
     stacked: Boolean = false,
 ) {
-    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState())
+    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+        respectComponentMotion = false,
+    )
+    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
     val blockShape = AppShapes.container(ContainerLevel.Card)
 
     HorizontalVideoCardFrame(
         stacked = stacked,
         fillInfoHeight = !stacked,
-        modifier = modifier
+        modifier = modifier.then(animationGate.modifier)
             .fillMaxWidth(),
         coverContent = {
             ContentSkeletonBlock(
@@ -166,9 +169,11 @@ internal fun HistoryPersonalCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
+    matchRowHeight: Boolean = false,
 ) {
     val video = item.videoItem
     val context = LocalContext.current
+    val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(video.bvid)
     val coverShape = AppShapes.mediaCover()
     val containerTarget = if (batchMode) null else resolveHistoryCardContainerTarget(item)
     val usesVideoTransition = !batchMode && containerTarget == null && item.business != HistoryBusiness.ARTICLE
@@ -176,6 +181,7 @@ internal fun HistoryPersonalCard(
         bvid = video.bvid,
         transitionEnabled = transitionEnabled && usesVideoTransition,
         clipShape = coverShape,
+        stacked = stacked,
     )
     val progressState = remember(item.progress, video.duration, video.view_at) {
         resolveVideoDisplayProgressState(
@@ -223,9 +229,11 @@ internal fun HistoryPersonalCard(
                     coverUrl = stationaryCoverUrl,
                     coverCacheKey = stationaryCoverUrl,
                 ),
+                onClick = onClick,
             )
+        } else {
+            onClick()
         }
-        onClick()
     }
 
     val contentContainer = containerTarget?.let {
@@ -300,6 +308,7 @@ internal fun HistoryPersonalCard(
     if (stacked) {
         PersonalMediaCardFrame(
             stacked = true,
+            stackedSupportingContentAtBottom = matchRowHeight,
             selected = selected,
             modifier = modifier
                 .then(contentContainer?.modifier ?: transition.shellModifier)
@@ -317,12 +326,17 @@ internal fun HistoryPersonalCard(
                 AppText(text = viewedAt, style = contentTypography.author)
             },
             coverContent = {
-                AsyncImage(model = stationaryCoverRequest, contentDescription = null,
-                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                PageAwareAsyncImage(
+                    model = stationaryCoverRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    dimInDarkTheme = true,
+                )
             },
             coverOverlayContent = {
                 VideoStatusBadges(
-                    labels = video.statusLabels,
+                    labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                     modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
                 )
                 AppText(
@@ -352,7 +366,7 @@ internal fun HistoryPersonalCard(
             .clip(coverShape)
             .then(transition.nativeCardSnapshot.modifier)
             .wallpaperAwareMediaCardBackground(AppSurfaceTokens.cardContainer(), coverShape)
-            .combinedClickable(
+            .appCombinedClickable(
                 onClick = triggerClick,
                 onLongClick = onLongClick,
             )
@@ -363,7 +377,8 @@ internal fun HistoryPersonalCard(
         },
         coverOverlayModifier = transition.nativeCardSnapshot.coverOverlayModifier,
         coverContent = {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
@@ -372,7 +387,7 @@ internal fun HistoryPersonalCard(
         },
         coverOverlayContent = {
             VideoStatusBadges(
-                labels = video.statusLabels,
+                labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
             )
             AppText(

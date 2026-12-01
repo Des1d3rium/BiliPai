@@ -6,7 +6,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
@@ -16,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.android.purebilibili.core.ui.common.AppSelectionContainer as SelectionContainer
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +62,7 @@ internal fun AicuRoute(
     initialCategory: AicuCategory,
     onBack: () -> Unit,
     onOpenTarget: (BiliPaiNavKey) -> Unit,
+    onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val factory = remember(context.applicationContext) {
@@ -112,12 +112,11 @@ internal fun AicuRoute(
             owner.lifecycle.removeObserver(observer)
         }
     }
-    DisposableEffect(model) { onDispose { model.cancelQuery() } }
+    DisposableEffect(model) { onDispose { model.leave() } }
     val back = { model.leave(); onBack() }
-    BackHandler(onBack = back)
     AicuScreen(
         state = state,
-        liquidEnabled = settings?.androidNativeLiquidGlassEnabled == true,
+        liquidEnabled = settings?.otherGlassEnabled == true,
         emoteMap = renderEmoteMap,
         onBack = back,
         onUidChange = model::editUid,
@@ -131,6 +130,7 @@ internal fun AicuRoute(
         onAccept = model::acceptDisclaimer,
         onRetryConsent = { model.initialize(uid, initialCategory) },
         onLoadTrending = model::loadTrending,
+        onOpenLink = onOpenLink,
         onOpenRecord = { record ->
             aicuNativeTarget(state.category, record)?.let { target ->
                 model.cancelQuery()
@@ -171,6 +171,7 @@ internal fun AicuScreen(
     onRetryConsent: () -> Unit,
     onLoadTrending: () -> Unit,
     onOpenRecord: (AicuRecord) -> Unit,
+    onOpenLink: (String) -> Unit,
     onCopyRecord: (AicuRecord) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -250,7 +251,14 @@ internal fun AicuScreen(
                             val records = state.page?.records.orEmpty()
                             val showRoom = state.category == AicuCategory.LIVE_DANMAKU && (index == 0 || records[index - 1].groupKey != record.groupKey)
                             if (showRoom) AppText("${record.roomName.ifBlank { "直播间 ${record.roomId}" }} · ${record.upName}", modifier = Modifier.padding(vertical = 8.dp))
-                            AicuRecordCard(record, state.category, emoteMap, { onOpenRecord(record) }, { onCopyRecord(record) })
+                            AicuRecordCard(
+                                record = record,
+                                category = state.category,
+                                emoteMap = emoteMap,
+                                onOpen = { onOpenRecord(record) },
+                                onOpenLink = onOpenLink,
+                                onCopy = { onCopyRecord(record) },
+                            )
                         }
                         if (loadedPage != null) item("pagination") {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -457,6 +465,7 @@ private fun AicuRecordCard(
     category: AicuCategory,
     emoteMap: Map<String, String>,
     onOpen: () -> Unit,
+    onOpenLink: (String) -> Unit,
     onCopy: () -> Unit,
 ) {
     val target = remember(category, record) { aicuNativeTarget(category, record) }
@@ -474,6 +483,7 @@ private fun AicuRecordCard(
                 fontSize = MaterialTheme.typography.bodyLarge.fontSize,
                 color = AppContentColors.primaryText(),
                 emoteMap = emoteMap,
+                onUrlClick = onOpenLink,
             )
             if (target != null && category == AicuCategory.COMMENT && (record.objectType == 12 || (record.rank == 2 && record.rootId.toLongOrNull() == null))) {
                 AppText("缺少完整评论定位信息，将打开原内容。", style = MaterialTheme.typography.bodySmall)

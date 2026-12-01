@@ -1,6 +1,12 @@
 package com.android.purebilibili.feature.video.ui.components
 
 import com.android.purebilibili.core.ui.components.appActionClickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -9,6 +15,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.android.purebilibili.core.store.FullscreenActionCountSettings
@@ -22,20 +29,32 @@ import androidx.compose.runtime.*
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppListItem
+import com.android.purebilibili.core.ui.components.AppSurface
+import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.isMiuixNonGlassEnabled
+import com.android.purebilibili.core.ui.rememberAppQualityIcon
+import com.android.purebilibili.core.ui.rememberAppSpeedIcon
 
 
 /** 只在同窗玻璃设置容器实际接管后移除内容的原生实色底板。 */
 internal val LocalPlayerGlassSettingsSurface = compositionLocalOf { false }
+internal const val PLAYER_TOP_SHORTCUT_TITLE = "顶部快捷位"
 
 internal fun playerNativeMenuConfig(config: com.android.purebilibili.core.ui.AppThemeConfig) =
-    config.copy(nativeMiuixPopupsEnabled = false)
-/** 播放器保留原生面板结构，内部菜单跟随应用玻璃开关；关闭玻璃不启用独立 Miuix 菜单。 */
+    config.copy(nativeMiuixPopupsEnabled = false, liquidGlassEnabled = config.popupGlassEnabled)
+/** 保留播放器自有弹窗宿主。设置面板可显式传入用户选择的组件风格。 */
 @Composable
-internal fun PlayerNativeMenuTheme(content: @Composable () -> Unit) {
+internal fun PlayerNativeMenuTheme(
+    uiStyle: AppUiStyle = AppUiStyle.MATERIAL3,
+    content: @Composable () -> Unit,
+) {
     val config = LocalAppThemeConfig.current
     CompositionLocalProvider(
         LocalAppThemeConfig provides playerNativeMenuConfig(config),
-        LocalAppUiStyle provides AppUiStyle.MATERIAL3,
+        LocalAppUiStyle provides (if (config.popupGlassEnabled) AppUiStyle.MATERIAL3 else uiStyle),
         content = content,
     )
 }
@@ -46,8 +65,10 @@ internal fun PlayerNativeSettingsHost(
     bottomPaddingDp: Int = 0,
     isFullscreen: Boolean = false,
     playerBounds: androidx.compose.ui.unit.IntRect? = null,
+    title: String = "更多操作",
     content: @Composable () -> Unit,
 ) {
+    val uiStyle = LocalAppUiStyle.current
     val windowSize = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val config = LocalConfiguration.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -77,7 +98,7 @@ internal fun PlayerNativeSettingsHost(
     if (com.android.purebilibili.core.ui.components.AppGlassMenu(
             expanded = true,
             onDismissRequest = onDismiss,
-            title = "更多操作",
+            title = title,
             placement = if (com.android.purebilibili.core.ui.components.LocalAppGlassMenuSource.current?.isAvailable == true) {
                 com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
             } else if (isFullscreen) com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.END
@@ -89,7 +110,7 @@ internal fun PlayerNativeSettingsHost(
             showScrollbar = false,
             useAvailableHeight = true,
         ) {
-            PlayerNativeMenuTheme {
+            PlayerNativeMenuTheme(uiStyle) {
                 CompositionLocalProvider(LocalPlayerGlassSettingsSurface provides true) {
                     Box(Modifier.width(menuWidth).heightIn(max = glassMaxHeight)) { content() }
                 }
@@ -97,8 +118,8 @@ internal fun PlayerNativeSettingsHost(
         }) return
     // 播放器提供避让宿主时，横屏更多操作与选集共用侧面板；其他入口保留原有弹窗。
     if (sidePanel) {
-        PlayerNativeMenuTheme {
-            PlayerDetailPanel("更多操作", isFullscreen, playerBounds, onDismiss) { requestDismiss ->
+        PlayerNativeMenuTheme(uiStyle) {
+            PlayerDetailPanel(title, isFullscreen, playerBounds, onDismiss) { requestDismiss ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -106,7 +127,7 @@ internal fun PlayerNativeSettingsHost(
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("更多操作", fontSize = 16.sp)
+                    Text(title, style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
                     PanelAction(Icons.Outlined.Close, "关闭", requestDismiss)
                 }
@@ -115,9 +136,9 @@ internal fun PlayerNativeSettingsHost(
         }
         return
     }
-    PlayerNativeMenuTheme {
-        DanmakuSettingsPanelHost(false, policy, onDismiss) {
-            Surface(
+    PlayerNativeMenuTheme(uiStyle) {
+        DanmakuSettingsPanelHost(false, policy, onDismiss, uiStyle = uiStyle) {
+            AppSurface(
                 modifier = Modifier
                     .padding(12.dp)
                     .padding(bottom = bottomPaddingDp.dp)
@@ -131,56 +152,93 @@ internal fun PlayerNativeSettingsHost(
 }
 
 @Composable
-internal fun PlayerSettingsRow(title: String, subtitle: String? = null, onClick: (() -> Unit)?) {
+internal fun PlayerSettingsRow(
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)?,
+) {
+    val icon = when (title) {
+        "弹幕设置" -> null
+        "稍后再看（添加 / 移出）" -> Icons.Outlined.WatchLater
+        "查看笔记" -> Icons.Outlined.EditNote
+        "离线缓存" -> Icons.Outlined.FolderZip
+        "保存字幕" -> Icons.Outlined.Download
+        "保存封面" -> Icons.Outlined.Image
+        "定时关闭" -> Icons.Outlined.HourglassTop
+        "播放地址" -> Icons.Outlined.Link
+        "重载视频" -> Icons.Outlined.Refresh
+        "画质增强" -> Icons.Outlined.StayCurrentLandscape
+        "播放器音量" -> Icons.Outlined.VolumeUp
+        "画面变换" -> Icons.Outlined.Flip
+        "恢复默认" -> Icons.Outlined.Restore
+        "CDN 设置" -> Icons.Outlined.Cloud
+        "选择画质" -> Icons.Outlined.PlayCircle
+        "选择音质" -> Icons.Outlined.Album
+        "首选编码格式" -> Icons.Outlined.AvTimer
+        "播完后行为" -> Icons.Outlined.Repeat
+        "弹幕列表" -> Icons.Outlined.Comment
+        "字幕设置" -> Icons.Outlined.Subtitles
+        "加载字幕" -> Icons.Outlined.FileOpen
+        "播放信息" -> Icons.Outlined.Info
+        "手势说明与开关" -> Icons.Outlined.TouchApp
+        "左右滑动" -> Icons.Outlined.SwapHoriz
+        "左侧上下滑动" -> Icons.Outlined.LightMode
+        "右侧上下滑动" -> Icons.Outlined.VolumeUp
+        "长按画面" -> Icons.Outlined.Speed
+        "双指缩放 / 调速" -> Icons.Outlined.Fullscreen
+        "底边上滑" -> Icons.Outlined.ExpandLess
+        "举报" -> Icons.Outlined.ErrorOutline
+        FullscreenActionCountSettings.TITLE -> ImageVector.vectorResource(com.android.purebilibili.R.drawable.ic_settings_action_counts_24)
+        com.android.purebilibili.core.store.FullscreenTopBarSettings.TITLE -> ImageVector.vectorResource(com.android.purebilibili.R.drawable.ms_widgets_24)
+        PLAYER_MENU_EDITOR_TITLE -> ImageVector.vectorResource(com.android.purebilibili.R.drawable.ms_reorder_24)
+        PLAYER_PLAYBACK_SETTINGS_TITLE -> Icons.Outlined.Tune
+        PLAYER_TOP_SHORTCUT_TITLE -> Icons.Outlined.VerticalAlignTop
+        PLAYER_QUALITY_PLACEMENT_TITLE -> rememberAppQualityIcon()
+        PLAYER_SPEED_PLACEMENT_TITLE, "播放倍速" -> rememberAppSpeedIcon()
+        "返回" -> Icons.Outlined.ArrowBack
+        else -> when {
+            title.startsWith("长按倍速滑动调节") -> Icons.Outlined.Tune
+            else -> Icons.Outlined.Settings
+        }
+    }
+    val nativeMiuix = isMiuixNonGlassEnabled()
+    val iconTint = if (nativeMiuix) AppContentColors.secondaryText() else MaterialTheme.colorScheme.onSurfaceVariant
+    val leading: @Composable () -> Unit = {
+        if (icon == null) {
+            PiliPlusDanmakuSettingsIcon(size = 20.dp, tint = iconTint)
+        } else {
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = iconTint)
+        }
+    }
+    val rowModifier = Modifier.fillMaxWidth()
+        .then(if (onClick != null) Modifier.appActionClickable(onClick = onClick) else Modifier)
+    if (nativeMiuix) {
+        AppListItem(
+            modifier = rowModifier,
+            headlineContent = { AppText(title) },
+            supportingContent = subtitle?.takeIf { it.isNotBlank() }?.let { summary -> { AppText(summary) } },
+            leadingContent = leading,
+            trailingContent = trailing,
+        )
+        return
+    }
+
     Row(
-        modifier = Modifier.fillMaxWidth()
-            .then(if (onClick != null) Modifier.appActionClickable(onClick = onClick) else Modifier)
-            .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = rowModifier
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (title == "弹幕设置") {
-            PiliPlusDanmakuSettingsIcon(size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-        Icon(
-            imageVector = when (title) {
-                "稍后再看（添加 / 移出）" -> Icons.Outlined.WatchLater
-                "查看笔记" -> Icons.Outlined.EditNote
-                "离线缓存" -> Icons.Outlined.FolderZip
-                "保存字幕" -> Icons.Outlined.Download
-                "保存封面" -> Icons.Outlined.Image
-                "定时关闭" -> Icons.Outlined.HourglassTop
-                "播放地址" -> Icons.Outlined.Link
-                "重载视频" -> Icons.Outlined.Refresh
-                "画质增强" -> Icons.Outlined.StayCurrentLandscape
-                "播放器音量" -> Icons.Outlined.VolumeUp
-                "画面变换" -> Icons.Outlined.Flip
-                "恢复默认" -> Icons.Outlined.Restore
-                "CDN 设置" -> Icons.Outlined.Cloud
-                "选择画质" -> Icons.Outlined.PlayCircle
-                "选择音质" -> Icons.Outlined.Album
-                "首选编码格式" -> Icons.Outlined.AvTimer
-                "播完后行为" -> Icons.Outlined.Repeat
-                "弹幕列表" -> Icons.Outlined.Comment
-                "字幕设置" -> Icons.Outlined.Subtitles
-                "加载字幕" -> Icons.Outlined.FileOpen
-                "播放信息" -> Icons.Outlined.Info
-                "举报" -> Icons.Outlined.ErrorOutline
-                FullscreenActionCountSettings.TITLE -> ImageVector.vectorResource(com.android.purebilibili.R.drawable.ic_settings_action_counts_24)
-                "返回" -> Icons.Outlined.ArrowBack
-                else -> Icons.Outlined.Settings
-            },
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        }
+        leading()
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             if (!subtitle.isNullOrBlank()) Text(
-                subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        trailing?.invoke()
     }
 }
 
@@ -190,37 +248,62 @@ internal fun PlayerSettingsPopupRow(
     current: String,
     options: List<String>,
     enabledOptions: List<Boolean> = List(options.size) { true },
+    enabled: Boolean = true,
     onSelected: (Int) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     // 玻璃设置面板内展开选项，不再为内部行创建第二层玻璃弹窗。
     if (LocalPlayerGlassSettingsSurface.current) {
+        val chevronRotation by animateFloatAsState(
+            targetValue = if (expanded) 180f else 0f,
+            label = "PlayerSettingsInlineChevron",
+        )
         Column(Modifier.fillMaxWidth()) {
-            PlayerSettingsRow(title, current) { expanded = !expanded }
-            if (expanded) {
-                options.forEachIndexed { index, label ->
-                    PlayerSettingsSelectionRow(
-                        title = label,
-                        selected = label == current,
-                        enabled = enabledOptions.getOrElse(index) { true },
-                        allowSelectedClick = true,
-                        onClick = { expanded = false; if (label != current) onSelected(index) },
+            PlayerSettingsRow(
+                title = title,
+                subtitle = current,
+                trailing = {
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { rotationZ = chevronRotation },
                     )
+                },
+                onClick = if (enabled) ({ expanded = !expanded }) else null,
+            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    options.forEachIndexed { index, label ->
+                        PlayerSettingsSelectionRow(
+                            title = label,
+                            selected = label == current,
+                            enabled = enabled && enabledOptions.getOrElse(index) { true },
+                            allowSelectedClick = true,
+                            onClick = { expanded = false; if (label != current) onSelected(index) },
+                        )
+                    }
                 }
             }
         }
         return
     }
-    com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { expanded = true }) {
-        PlayerSettingsRow(title, current) { expanded = true }
+    com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { if (enabled) expanded = true }) {
+        PlayerSettingsRow(title, current, onClick = if (enabled) ({ expanded = true }) else null)
         com.android.purebilibili.core.ui.components.AppDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
             options.forEachIndexed { index, label ->
                 com.android.purebilibili.core.ui.components.AppDropdownMenuItem(
-                    text = { Text(label, fontSize = 14.sp) },
-                    enabled = enabledOptions.getOrElse(index) { true },
+                    text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+                    enabled = enabled && enabledOptions.getOrElse(index) { true },
                     onClick = {
                         expanded = false
                         if (label != current) onSelected(index)
@@ -241,11 +324,27 @@ internal fun PlayerSettingsSelectionRow(
     allowSelectedClick: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .appActionClickable(enabled = enabled) { if (!selected || allowSelectedClick) onClick() }
+    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+        AppListItem(
+            modifier = rowModifier,
+            headlineContent = {
+                AppText(title, color = if (enabled) AppContentColors.primaryText() else AppContentColors.disabled())
+            },
+            supportingContent = subtitle?.let { summary -> { AppText(summary) } },
+            trailingContent = if (selected) ({
+                AppIcon(Icons.Outlined.Done, null, tint = AppContentColors.accent())
+            }) else null,
+        )
+        return
+    }
     ListItem(
-        headlineContent = { Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)) },
-        supportingContent = if (subtitle != null) ({ Text(subtitle, fontSize = 12.sp) }) else null,
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)) },
+        supportingContent = if (subtitle != null) ({ Text(subtitle, style = MaterialTheme.typography.bodySmall) }) else null,
         trailingContent = { if (selected) Icon(Icons.Outlined.Done, null, tint = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.fillMaxWidth().appActionClickable(enabled = enabled) { if (!selected || allowSelectedClick) onClick() },
+        modifier = rowModifier,
         // 玻璃容器接管时透出父容器；其他场景保留原生列表底色。
         colors = ListItemDefaults.colors(
             containerColor = if (LocalPlayerGlassSettingsSurface.current) Color.Transparent
@@ -272,7 +371,7 @@ internal fun PlayerSettingsToggleRow(
         Text(
             text = title,
             modifier = Modifier.weight(1f),
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
         AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)

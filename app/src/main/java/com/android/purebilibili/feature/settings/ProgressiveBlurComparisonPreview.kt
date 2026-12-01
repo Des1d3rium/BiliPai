@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,7 +69,7 @@ internal fun ProgressiveBlurComparisonPreviewEntry(
             .semantics { contentDescription = description },
     ) {
         AppIcon(
-            painter = painterResource(R.drawable.ms_play_circle_outline_24),
+            painter = painterResource(settingsIconResource(R.drawable.ph_play_circle_24, R.drawable.ms_play_circle_outline_24)),
             contentDescription = null,
             tint = AppContentColors.secondaryText(),
             modifier = Modifier.size(20.dp),
