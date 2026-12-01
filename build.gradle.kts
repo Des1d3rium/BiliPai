@@ -7,7 +7,7 @@ buildscript {
         mavenCentral()
     }
     dependencies {
-        classpath("com.android.tools:r8:9.5.28")
+        classpath("com.android.tools:r8:9.5.34")
     }
 }
 
